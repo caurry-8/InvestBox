@@ -4,7 +4,7 @@ import cors from "cors";
 import express from "express";
 import type { ErrorRequestHandler, RequestHandler } from "express";
 
-import { config } from "./config.js";
+import { config, SERVICE_VERSION } from "./config.js";
 import { healthRouter } from "./routes/health.js";
 
 /** 未匹配到任何路由时返回 404。 */
@@ -38,7 +38,7 @@ export function createApp(): express.Express {
     res.json({
       name: APP_NAME,
       phase: PHASE,
-      version: "0.1.0",
+      version: SERVICE_VERSION,
       endpoints: ["/health", "/health/db"],
     });
   });
