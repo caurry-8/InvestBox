@@ -1,0 +1,29 @@
+# InvestBox 本地开发用的 PostgreSQL
+# 注意：本机当前未安装 Docker，此文件为配置预留，Phase 0 不强制使用。
+#   docker compose up -d postgres
+services:
+  postgres:
+    image: postgres:17-alpine
+    container_name: investbox-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-investbox}
+      POSTGRES_USER: ${POSTGRES_USER:-investbox}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-change_me}
+    ports:
+      - "${POSTGRES_PORT:-5432}:5432"
+    volumes:
+      - investbox_pgdata:/var/lib/postgresql/data
+      - ./database/init:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test:
+        [
+          "CMD-SHELL",
+          "pg_isready -U ${POSTGRES_USER:-investbox} -d ${POSTGRES_DB:-investbox}",
+        ]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+volumes:
+  investbox_pgdata:

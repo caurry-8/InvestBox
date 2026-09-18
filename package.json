@@ -1,0 +1,22 @@
+{
+  "name": "investbox",
+  "version": "0.1.0",
+  "private": true,
+  "description": "InvestBox — AI 股票研究与智能选股平台（当前阶段仅支持 A 股）",
+  "engines": {
+    "node": ">=20.9.0"
+  },
+  "workspaces": [
+    "apps/*",
+    "packages/*"
+  ],
+  "scripts": {
+    "postinstall": "npm run build:shared",
+    "build:shared": "npm run build --workspace @investbox/shared",
+    "dev:web": "npm run build:shared && npm run dev --workspace @investbox/web",
+    "dev:api": "npm run build:shared && npm run dev --workspace @investbox/api",
+    "build": "npm run build:shared && npm run build --workspace @investbox/api && npm run build --workspace @investbox/web",
+    "lint": "npm run lint --workspace @investbox/api && npm run lint --workspace @investbox/web",
+    "typecheck": "npm run build:shared && npm run typecheck --workspace @investbox/api && npm run typecheck --workspace @investbox/web"
+  }
+}
