@@ -15,3 +15,8 @@ select = ["E", "F", "I", "UP", "B", "SIM"]
 testpaths = ["tests"]
 pythonpath = ["."]
 addopts = "-q"
+# pytest 默认会在会话开始 / 结束时批量清理历史临时目录，受限环境下会触发
+# 目录批量删除保护。测试统一使用 tests/conftest.py 中的 `tmp_dir` 夹具，
+# 不再使用 pytest 自带的 tmp_path，这里同时把保留策略设为「全部保留」。
+tmp_path_retention_policy = "all"
+tmp_path_retention_count = 200

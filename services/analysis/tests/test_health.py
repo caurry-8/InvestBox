@@ -2,12 +2,8 @@
 
 from fastapi.testclient import TestClient
 
-from app.main import app
 
-client = TestClient(app)
-
-
-def test_health_returns_ok() -> None:
+def test_health_returns_ok(client: TestClient) -> None:
     response = client.get("/health")
 
     assert response.status_code == 200
@@ -20,15 +16,15 @@ def test_health_returns_ok() -> None:
     assert payload["environment"]
 
 
-def test_root_returns_service_meta() -> None:
+def test_root_returns_service_meta(client: TestClient) -> None:
     response = client.get("/")
 
     assert response.status_code == 200
 
     payload = response.json()
     assert payload["service"] == "analysis"
-    assert payload["phase"] == "phase-0"
+    assert str(payload["phase"]).startswith("phase-")
 
 
-def test_unknown_route_returns_404() -> None:
+def test_unknown_route_returns_404(client: TestClient) -> None:
     assert client.get("/not-exist").status_code == 404

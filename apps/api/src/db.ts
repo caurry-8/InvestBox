@@ -3,6 +3,7 @@ import pg from "pg";
 import type { HealthCheck } from "@investbox/shared";
 
 import { config } from "./config.js";
+import { describeError } from "./utils/errors.js";
 
 const { Pool } = pg;
 
@@ -25,28 +26,6 @@ export const pool = new Pool({
 pool.on("error", (error) => {
   console.error("[api] PostgreSQL 连接池发生错误：", error.message);
 });
-
-/**
- * 把未知异常转成可读信息。
- * 当 `localhost` 同时解析出 IPv4 / IPv6 时，Node 抛出的是 message 为空的
- * AggregateError，直接取 message 会得到空字符串，因此需要单独处理。
- */
-function describeError(error: unknown): string {
-  if (error instanceof AggregateError) {
-    const details = error.errors.map(describeError).filter((item) => item.length > 0);
-    return details.length > 0 ? details.join("; ") : "连接被拒绝";
-  }
-
-  if (error instanceof Error) {
-    const code = (error as NodeJS.ErrnoException).code;
-    if (code) {
-      return error.message ? `${code}: ${error.message}` : code;
-    }
-    return error.message || error.name;
-  }
-
-  return String(error);
-}
 
 /**
  * 探测数据库连通性。

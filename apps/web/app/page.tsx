@@ -1,6 +1,8 @@
 import type { Market } from "@investbox/shared";
 import { APP_NAME, ENABLED_MARKETS, MARKET_LABELS, PHASE } from "@investbox/shared";
 
+import { StockSearch } from "@/components/stock-search";
+
 import styles from "./page.module.css";
 
 const ALL_MARKETS: readonly Market[] = ["CN", "HK", "US"];
@@ -24,8 +26,8 @@ const SERVICES = [
 ] as const;
 
 /**
- * Phase 0 占位首页。
- * 仅用于确认前端可正常启动，不含任何股票数据或业务功能。
+ * 首页。
+ * Phase 1：提供 A 股股票搜索。行情、财务指标、技术指标与智能选股属于后续阶段。
  */
 export default function Home() {
   return (
@@ -34,8 +36,34 @@ export default function Home() {
         <header className={styles.header}>
           <span className={styles.badge}>{PHASE}</span>
           <h1 className={styles.title}>{APP_NAME}</h1>
-          <p className={styles.subtitle}>AI 股票研究与智能选股平台 · 当前阶段仅搭建项目骨架</p>
+          <p className={styles.subtitle}>
+            AI 股票研究与智能选股平台 · 当前支持 A 股股票基础信息与智能搜索
+          </p>
         </header>
+
+        <section className={styles.section}>
+          <h2 className={styles.sectionTitle}>股票搜索</h2>
+          <StockSearch />
+        </section>
+
+        <section className={styles.section}>
+          <h2 className={styles.sectionTitle}>市场支持</h2>
+          <ul className={styles.markets}>
+            {ALL_MARKETS.map((market) => {
+              const enabled = ENABLED_MARKETS.includes(market);
+
+              return (
+                <li
+                  key={market}
+                  className={enabled ? styles.marketEnabled : styles.marketDisabled}
+                >
+                  {MARKET_LABELS[market]}
+                  <span className={styles.marketState}>{enabled ? "已启用" : "预留"}</span>
+                </li>
+              );
+            })}
+          </ul>
+        </section>
 
         <section className={styles.section}>
           <h2 className={styles.sectionTitle}>服务</h2>
@@ -61,27 +89,8 @@ export default function Home() {
           </ul>
         </section>
 
-        <section className={styles.section}>
-          <h2 className={styles.sectionTitle}>市场支持</h2>
-          <ul className={styles.markets}>
-            {ALL_MARKETS.map((market) => {
-              const enabled = ENABLED_MARKETS.includes(market);
-
-              return (
-                <li
-                  key={market}
-                  className={enabled ? styles.marketEnabled : styles.marketDisabled}
-                >
-                  {MARKET_LABELS[market]}
-                  <span className={styles.marketState}>{enabled ? "已启用" : "预留"}</span>
-                </li>
-              );
-            })}
-          </ul>
-        </section>
-
         <footer className={styles.footer}>
-          智能选股、财务分析、技术分析、估值与风险识别等能力将在后续阶段逐步接入。
+          财务分析、技术分析、估值、风险识别与智能选股等能力将在后续阶段逐步接入。
         </footer>
       </main>
     </div>

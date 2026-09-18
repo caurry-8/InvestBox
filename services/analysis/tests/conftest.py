@@ -1,0 +1,65 @@
+"""共用测试夹具。"""
+
+from __future__ import annotations
+
+import tempfile
+from collections.abc import Iterator
+from pathlib import Path
+
+import pytest
+from fastapi.testclient import TestClient
+
+from app.datasource.local import LocalSeedProvider
+from app.domain.stock import Stock
+from app.main import create_app
+from app.repository import StockRepository
+from app.search.engine import StockSearchEngine
+from tests.fakes import FailingProvider
+from tests.helpers import load_stocks
+
+
+@pytest.fixture
+def tmp_dir() -> Iterator[Path]:
+    """自管理的临时目录。
+
+    刻意不使用 pytest 的 `tmp_path`：受限环境下 pytest 会在会话开始与结束时
+    批量清理历史临时目录，触发目录批量删除保护。这里只创建 / 删除单个小目录。
+    """
+    with tempfile.TemporaryDirectory(prefix="investbox-test-") as path:
+        yield Path(path)
+
+
+@pytest.fixture(scope="session")
+def seed_stocks() -> list[Stock]:
+    """本地样本数据（已补全拼音 / 首字母 / 别名）。"""
+    return load_stocks(LocalSeedProvider())
+
+
+@pytest.fixture(scope="session")
+def engine(seed_stocks: list[Stock]) -> StockSearchEngine:
+    """基于本地样本数据的搜索引擎。"""
+    return StockSearchEngine(seed_stocks)
+
+
+@pytest.fixture
+def client() -> Iterator[TestClient]:
+    """指向本地样本数据源的 API 客户端。"""
+    app = create_app(StockRepository(LocalSeedProvider()))
+    with TestClient(app) as test_client:
+        yield test_client
+
+
+@pytest.fixture
+def fallback_client() -> Iterator[TestClient]:
+    """真实数据源故障、已降级到本地样本的 API 客户端。"""
+    app = create_app(StockRepository(FailingProvider(), LocalSeedProvider()))
+    with TestClient(app) as test_client:
+        yield test_client
+
+
+@pytest.fixture
+def broken_client() -> Iterator[TestClient]:
+    """所有数据源都不可用的 API 客户端。"""
+    app = create_app(StockRepository(FailingProvider()))
+    with TestClient(app) as test_client:
+        yield test_client

@@ -1,11 +1,16 @@
 """服务配置。
 
-所有配置项均有安全默认值，Phase 0 不依赖任何外部密钥即可启动。
+所有配置项均有安全默认值，缺少 Token 等凭据时服务依旧可以启动，
+只是对应的真实数据源不会被启用。
 """
 
 from functools import lru_cache
+from typing import Literal
 
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+#: 支持的股票数据源
+StockProviderName = Literal["local", "tushare"]
 
 
 class Settings(BaseSettings):
@@ -20,6 +25,29 @@ class Settings(BaseSettings):
     app_env: str = "development"
     analysis_port: int = 8000
     analysis_cors_origin: str = "http://localhost:3000"
+
+    # ---------------------------------------------------------- 股票数据源
+    #: 首选数据源：local（本地样本）| tushare（真实在线）
+    stock_provider: StockProviderName = "local"
+
+    #: 首选数据源失败时，是否降级到本地样本数据
+    stock_enable_fallback: bool = True
+
+    #: Tushare Token。仅在 STOCK_PROVIDER=tushare 时需要，留空表示未连接。
+    tushare_token: str = ""
+
+    #: 数据源请求超时（秒）
+    stock_request_timeout: float = 15.0
+
+    #: 搜索返回条数上限
+    stock_search_limit: int = 20
+
+    @property
+    def fallback_provider(self) -> StockProviderName | None:
+        """降级数据源；首选已是 local 时无需再降级。"""
+        if not self.stock_enable_fallback or self.stock_provider == "local":
+            return None
+        return "local"
 
 
 @lru_cache

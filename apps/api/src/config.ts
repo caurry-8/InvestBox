@@ -33,9 +33,20 @@ function readPort(name: string, fallback: number): number {
   return parsed;
 }
 
+function readPositiveInt(name: string, fallback: number): number {
+  const raw = process.env[name];
+  if (raw === undefined || raw.trim() === "") return fallback;
+
+  const parsed = Number(raw);
+  if (!Number.isInteger(parsed) || parsed <= 0) {
+    throw new Error(`环境变量 ${name} 必须是正整数，当前值：${raw}`);
+  }
+  return parsed;
+}
+
 /**
  * 服务运行配置。
- * 所有配置项均有安全的默认值，Phase 0 不依赖任何外部密钥即可启动。
+ * 所有配置项均有安全的默认值，缺少外部依赖时不写死任何密钥也能启动。
  */
 export const config = {
   env: readString("NODE_ENV", "development"),
@@ -47,5 +58,11 @@ export const config = {
     name: readString("POSTGRES_DB", "investbox"),
     user: readString("POSTGRES_USER", "investbox"),
     password: readString("POSTGRES_PASSWORD", "change_me"),
+  },
+  analysis: {
+    //: Python 分析服务地址。股票数据与搜索都由它提供。
+    baseUrl: readString("ANALYSIS_BASE_URL", "http://localhost:8000"),
+    //: 转发请求超时（毫秒）
+    timeoutMs: readPositiveInt("ANALYSIS_TIMEOUT_MS", 5000),
   },
 } as const;

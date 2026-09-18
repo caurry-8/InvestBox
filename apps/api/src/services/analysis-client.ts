@@ -1,0 +1,128 @@
+/**
+ * 分析服务客户端。
+ *
+ * Node API 是前端访问后端能力的统一出口：股票数据与搜索由 Python 分析服务提供，
+ * 这里负责转发并把它的问题翻译成统一的错误结构。
+ *
+ * 刻意使用 Node 内置的 `fetch`，不额外引入 HTTP 依赖。
+ */
+
+import type { ApiErrorBody } from "@investbox/shared";
+
+import { config } from "../config.js";
+import { describeError } from "../utils/errors.js";
+
+/** 上游（分析服务）问题的统一封装，交由 API 的全局错误处理转换成响应。 */
+export class AnalysisServiceError extends Error {
+  readonly status: number;
+  readonly body: ApiErrorBody;
+
+  constructor(status: number, body: ApiErrorBody) {
+    super(body.message);
+    this.name = "AnalysisServiceError";
+    this.status = status;
+    this.body = body;
+  }
+}
+
+export interface AnalysisQuery {
+  [key: string]: string | number | undefined;
+}
+
+export interface AnalysisRequestOptions {
+  query?: AnalysisQuery;
+}
+
+const CODE_SERVICE_UNAVAILABLE = "ANALYSIS_SERVICE_UNAVAILABLE";
+const CODE_INVALID_RESPONSE = "ANALYSIS_INVALID_RESPONSE";
+const CODE_UPSTREAM_ERROR = "UPSTREAM_ERROR";
+const STATUS_BAD_GATEWAY = 502;
+const STATUS_UNAVAILABLE = 503;
+
+function buildUrl(path: string, query: AnalysisQuery | undefined): URL {
+  const url = new URL(path, config.analysis.baseUrl);
+
+  for (const [key, value] of Object.entries(query ?? {})) {
+    if (value === undefined || value === null || `${value}` === "") continue;
+    url.searchParams.set(key, String(value));
+  }
+
+  return url;
+}
+
+/** 把上游返回体规范化成统一错误结构。 */
+function normalizeErrorBody(payload: unknown, status: number): ApiErrorBody {
+  if (payload !== null && typeof payload === "object") {
+    const record = payload as Record<string, unknown>;
+    const code = typeof record.error === "string" ? record.error : undefined;
+    const message = typeof record.message === "string" ? record.message : undefined;
+
+    if (code && message) {
+      return { error: code, message };
+    }
+
+    // 兼容 FastAPI 默认的 {detail: ...} 结构
+    if (typeof record.detail === "string") {
+      return { error: CODE_UPSTREAM_ERROR, message: record.detail };
+    }
+  }
+
+  return {
+    error: CODE_UPSTREAM_ERROR,
+    message: `分析服务返回了 ${status} 状态码。`,
+  };
+}
+
+function parseJson(text: string): unknown {
+  if (!text) return null;
+  try {
+    return JSON.parse(text) as unknown;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * 请求分析服务。
+ *
+ * - 上游返回非 2xx：原样透传状态码与错误结构（其中 503 用于表达「数据源降级」）。
+ * - 上游不可达 / 超时：返回 503 `ANALYSIS_SERVICE_UNAVAILABLE`，不让请求崩溃。
+ */
+export async function requestAnalysis<T>(
+  path: string,
+  options: AnalysisRequestOptions = {},
+): Promise<T> {
+  const url = buildUrl(path, options.query);
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), config.analysis.timeoutMs);
+
+  let response: Response;
+  try {
+    response = await fetch(url, {
+      signal: controller.signal,
+      headers: { accept: "application/json" },
+    });
+  } catch (error) {
+    throw new AnalysisServiceError(STATUS_UNAVAILABLE, {
+      error: CODE_SERVICE_UNAVAILABLE,
+      message: `分析服务暂时不可用（${config.analysis.baseUrl}）：${describeError(error)}`,
+    });
+  } finally {
+    clearTimeout(timer);
+  }
+
+  const payload = parseJson(await response.text());
+
+  if (!response.ok) {
+    throw new AnalysisServiceError(response.status, normalizeErrorBody(payload, response.status));
+  }
+
+  if (payload === null) {
+    throw new AnalysisServiceError(STATUS_BAD_GATEWAY, {
+      error: CODE_INVALID_RESPONSE,
+      message: "分析服务返回内容无法解析为 JSON。",
+    });
+  }
+
+  return payload as T;
+}

@@ -6,6 +6,8 @@ import type { ErrorRequestHandler, RequestHandler } from "express";
 
 import { config, SERVICE_VERSION } from "./config.js";
 import { healthRouter } from "./routes/health.js";
+import { stocksRouter } from "./routes/stocks.js";
+import { AnalysisServiceError } from "./services/analysis-client.js";
 
 /** 未匹配到任何路由时返回 404。 */
 const notFoundHandler: RequestHandler = (_req, res) => {
@@ -14,6 +16,12 @@ const notFoundHandler: RequestHandler = (_req, res) => {
 
 /** 统一错误出口，避免异常细节泄漏到响应体。 */
 const errorHandler: ErrorRequestHandler = (error, _req, res, _next) => {
+  // 上游分析服务的问题：透传其状态码与统一错误结构
+  if (error instanceof AnalysisServiceError) {
+    res.status(error.status).json(error.body);
+    return;
+  }
+
   console.error("[api] 未处理的请求错误：", error);
   res.status(500).json({ error: "INTERNAL_ERROR", message: "服务内部错误" });
 };
@@ -22,8 +30,7 @@ const errorHandler: ErrorRequestHandler = (error, _req, res, _next) => {
  * 装配 Express 应用。
  * 与进程启动分离，便于后续接入集成测试。
  *
- * Phase 0 只有健康检查与服务信息两类接口，
- * 业务路由（智能选股 / 财务分析 / 技术分析等）属于后续阶段。
+ * 业务能力（股票数据与搜索）由 Python 分析服务提供，本层只做校验与转发。
  */
 export function createApp(): express.Express {
   const app = express();
@@ -33,13 +40,14 @@ export function createApp(): express.Express {
   app.use(express.json({ limit: "1mb" }));
 
   app.use(healthRouter);
+  app.use(stocksRouter);
 
   app.get("/", (_req, res) => {
     res.json({
       name: APP_NAME,
       phase: PHASE,
       version: SERVICE_VERSION,
-      endpoints: ["/health", "/health/db"],
+      endpoints: ["/health", "/health/db", "/stocks/search", "/stocks/:symbol"],
     });
   });
 
