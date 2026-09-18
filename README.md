@@ -103,8 +103,9 @@ pip install -r requirements-dev.txt
 cd ../..
 ```
 
-> `npm install` 会通过根目录的 `postinstall` 自动构建 `packages/shared`，
-> 因此无需手动构建共享包。
+> `npm install` 会通过根目录的 `postinstall` 自动构建 `packages/shared`；
+> 此外 `dev:web` / `dev:api` / `build` / `typecheck` 都会先构建一次 shared，
+> 因此正常情况下无需手动执行 `npm run build:shared`。
 
 ---
 
