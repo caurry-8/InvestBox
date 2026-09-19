@@ -1,0 +1,120 @@
+"""筛选用的股票池。
+
+Phase 2A **只提供模拟指标数据**，不接入真实财务数据库，也不接入实时行情。
+
+数据文件里的 `_meta` 会被原样转成 `DataSourceDescriptor` 并随接口返回，
+保证调用方在任何时候都能看到「这是模拟数据」，不会把它当成真实指标。
+"""
+
+from __future__ import annotations
+
+import json
+from functools import lru_cache
+from pathlib import Path
+
+from app.domain.stock import EXCHANGE_MARKET, Exchange
+from app.screening.models import DataSourceDescriptor, ScreeningTarget
+
+__all__ = [
+    "DEFAULT_MOCK_PATH",
+    "MOCK_PROVIDER_NAME",
+    "MockUniverseError",
+    "load_mock_universe",
+]
+
+#: 默认的模拟数据文件
+DEFAULT_MOCK_PATH = Path(__file__).parent / "data" / "mock_metrics.json"
+
+#: 数据来源标识
+MOCK_PROVIDER_NAME = "mock-metrics"
+
+_FALLBACK_WARNING = (
+    "当前使用模拟指标数据（既不是真实财务数据，也不是实时行情），仅用于验证筛选逻辑。"
+)
+
+
+class MockUniverseError(RuntimeError):
+    """模拟数据文件不可用。接口层据此返回 503。"""
+
+
+@lru_cache(maxsize=4)
+def _load_cached(path: str) -> tuple[tuple[ScreeningTarget, ...], DataSourceDescriptor]:
+    return _load(Path(path))
+
+
+def load_mock_universe(
+    path: Path | None = None,
+) -> tuple[list[ScreeningTarget], DataSourceDescriptor]:
+    """加载模拟股票池。
+
+    返回 `(股票列表, 数据来源说明)`；文件不可用时抛出 `MockUniverseError`。
+    """
+    targets, descriptor = _load_cached(str(path or DEFAULT_MOCK_PATH))
+    return list(targets), descriptor
+
+
+def _load(path: Path) -> tuple[tuple[ScreeningTarget, ...], DataSourceDescriptor]:
+    try:
+        raw_text = path.read_text(encoding="utf-8")
+    except OSError as error:
+        raise MockUniverseError(f"模拟数据文件不可读：{path}（{error}）") from error
+
+    try:
+        payload = json.loads(raw_text)
+    except json.JSONDecodeError as error:
+        raise MockUniverseError(f"模拟数据文件不是合法 JSON：{error}") from error
+
+    if not isinstance(payload, dict):
+        raise MockUniverseError("模拟数据文件顶层结构必须是对象")
+
+    raw_stocks = payload.get("stocks")
+    if not isinstance(raw_stocks, list) or not raw_stocks:
+        raise MockUniverseError("模拟数据文件缺少非空的 stocks 列表")
+
+    targets: list[ScreeningTarget] = []
+    for item in raw_stocks:
+        if not isinstance(item, dict):
+            raise MockUniverseError(f"模拟数据条目必须是对象：{item!r}")
+
+        try:
+            symbol = str(item["symbol"]).strip()
+            name = str(item["name"]).strip()
+            exchange = Exchange(str(item["exchange"]))
+        except KeyError as error:
+            raise MockUniverseError(f"模拟数据条目缺少字段 {error}：{item!r}") from error
+        except ValueError as error:
+            raise MockUniverseError(f"模拟数据条目交易所非法：{item!r}") from error
+
+        raw_metrics = item.get("metrics")
+        if not isinstance(raw_metrics, dict):
+            raise MockUniverseError(f"模拟数据条目缺少 metrics：{item!r}")
+
+        metrics: dict[str, float] = {}
+        for field_name, value in raw_metrics.items():
+            if isinstance(value, bool) or not isinstance(value, (int, float)):
+                raise MockUniverseError(
+                    f"{symbol} 的指标 {field_name} 必须是数值，当前为 {value!r}"
+                )
+            metrics[str(field_name)] = float(value)
+
+        targets.append(
+            ScreeningTarget(
+                symbol=symbol,
+                name=name,
+                market=EXCHANGE_MARKET[exchange],
+                exchange=exchange,
+                metrics=metrics,
+            )
+        )
+
+    meta = payload.get("_meta")
+    meta = meta if isinstance(meta, dict) else {}
+
+    descriptor = DataSourceDescriptor(
+        kind=str(meta.get("kind") or "mock"),
+        provider=MOCK_PROVIDER_NAME,
+        is_live=bool(meta.get("is_live", False)),
+        message=str(meta.get("warning") or _FALLBACK_WARNING),
+    )
+
+    return tuple(targets), descriptor

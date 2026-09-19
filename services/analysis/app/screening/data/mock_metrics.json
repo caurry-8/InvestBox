@@ -1,0 +1,31 @@
+{
+  "_meta": {
+    "kind": "mock",
+    "is_live": false,
+    "name": "InvestBox 筛选引擎测试用模拟指标数据",
+    "description": "用于验证筛选逻辑的模拟财务 / 估值指标，共 16 只标的。字段名与 /screening/fields 注册表一致。",
+    "warning": "⚠️ 这些指标是人工编造的测试数据，既不是真实财务数据，也不是实时行情。严禁用于任何投资判断，也不得对外表述为真实指标。",
+    "created_at": "2026-09-19",
+    "stock_count": 16,
+    "metric_fields": "revenue, revenue_growth, net_profit, net_profit_growth, roe, operating_cash_flow, debt_ratio, pe, pb, dividend_yield, market_cap",
+    "note": "技术指标（ma20 / ma60 / macd / rsi / volume / support / resistance）与趋势字段本阶段不可执行，因此这里不提供任何数值，避免出现类似真实行情的数据。"
+  },
+  "stocks": [
+    { "symbol": "600519", "exchange": "SSE", "name": "贵州茅台", "metrics": { "revenue": 1476.0, "revenue_growth": 16.2, "net_profit": 747.0, "net_profit_growth": 15.4, "roe": 34.2, "operating_cash_flow": 680.0, "debt_ratio": 20.5, "pe": 28.0, "pb": 9.1, "dividend_yield": 2.5, "market_cap": 21000.0 } },
+    { "symbol": "300750", "exchange": "SZSE", "name": "宁德时代", "metrics": { "revenue": 4009.0, "revenue_growth": 22.0, "net_profit": 441.0, "net_profit_growth": 30.5, "roe": 22.1, "operating_cash_flow": 900.0, "debt_ratio": 68.0, "pe": 45.0, "pb": 5.2, "dividend_yield": 0.8, "market_cap": 12000.0 } },
+    { "symbol": "600036", "exchange": "SSE", "name": "招商银行", "metrics": { "revenue": 3391.0, "revenue_growth": 5.0, "net_profit": 1466.0, "net_profit_growth": 8.2, "roe": 16.3, "operating_cash_flow": 1200.0, "debt_ratio": 90.2, "pe": 6.2, "pb": 1.02, "dividend_yield": 5.5, "market_cap": 9800.0 } },
+    { "symbol": "601318", "exchange": "SSE", "name": "中国平安", "metrics": { "revenue": 9130.0, "revenue_growth": 3.5, "net_profit": 1266.0, "net_profit_growth": 5.1, "roe": 11.2, "operating_cash_flow": 1800.0, "debt_ratio": 88.4, "pe": 9.1, "pb": 1.1, "dividend_yield": 5.0, "market_cap": 10500.0 } },
+    { "symbol": "000858", "exchange": "SZSE", "name": "五粮液", "metrics": { "revenue": 832.0, "revenue_growth": 12.6, "net_profit": 302.0, "net_profit_growth": 12.1, "roe": 25.3, "operating_cash_flow": 320.0, "debt_ratio": 25.1, "pe": 22.0, "pb": 5.0, "dividend_yield": 3.0, "market_cap": 5800.0 } },
+    { "symbol": "601398", "exchange": "SSE", "name": "工商银行", "metrics": { "revenue": 8430.0, "revenue_growth": 2.1, "net_profit": 3640.0, "net_profit_growth": 3.2, "roe": 10.1, "operating_cash_flow": 2100.0, "debt_ratio": 91.3, "pe": 5.1, "pb": 0.6, "dividend_yield": 6.0, "market_cap": 22000.0 } },
+    { "symbol": "002594", "exchange": "SZSE", "name": "比亚迪", "metrics": { "revenue": 6023.0, "revenue_growth": 24.5, "net_profit": 300.0, "net_profit_growth": 40.2, "roe": 18.4, "operating_cash_flow": 1200.0, "debt_ratio": 74.6, "pe": 35.0, "pb": 4.5, "dividend_yield": 0.5, "market_cap": 8200.0 } },
+    { "symbol": "002415", "exchange": "SZSE", "name": "海康威视", "metrics": { "revenue": 893.0, "revenue_growth": 8.4, "net_profit": 141.0, "net_profit_growth": 9.1, "roe": 20.2, "operating_cash_flow": 130.0, "debt_ratio": 40.2, "pe": 25.0, "pb": 4.0, "dividend_yield": 2.8, "market_cap": 3100.0 } },
+    { "symbol": "600276", "exchange": "SSE", "name": "恒瑞医药", "metrics": { "revenue": 228.0, "revenue_growth": 10.2, "net_profit": 43.0, "net_profit_growth": 11.5, "roe": 17.1, "operating_cash_flow": 50.0, "debt_ratio": 12.3, "pe": 40.0, "pb": 7.0, "dividend_yield": 0.6, "market_cap": 2900.0 } },
+    { "symbol": "600900", "exchange": "SSE", "name": "长江电力", "metrics": { "revenue": 781.0, "revenue_growth": 6.8, "net_profit": 272.0, "net_profit_growth": 6.1, "roe": 15.2, "operating_cash_flow": 500.0, "debt_ratio": 60.4, "pe": 20.0, "pb": 3.0, "dividend_yield": 3.5, "market_cap": 7000.0 } },
+    { "symbol": "601088", "exchange": "SSE", "name": "中国神华", "metrics": { "revenue": 3430.0, "revenue_growth": -1.2, "net_profit": 596.0, "net_profit_growth": 4.3, "roe": 14.1, "operating_cash_flow": 900.0, "debt_ratio": 30.1, "pe": 12.0, "pb": 1.8, "dividend_yield": 6.5, "market_cap": 8100.0 } },
+    { "symbol": "300760", "exchange": "SZSE", "name": "迈瑞医疗", "metrics": { "revenue": 349.0, "revenue_growth": 15.1, "net_profit": 116.0, "net_profit_growth": 18.3, "roe": 30.1, "operating_cash_flow": 120.0, "debt_ratio": 28.4, "pe": 30.0, "pb": 9.0, "dividend_yield": 1.8, "market_cap": 3600.0 } },
+    { "symbol": "600585", "exchange": "SSE", "name": "海螺水泥", "metrics": { "revenue": 1410.0, "revenue_growth": -5.5, "net_profit": 104.0, "net_profit_growth": -5.2, "roe": 8.1, "operating_cash_flow": 180.0, "debt_ratio": 22.4, "pe": 10.0, "pb": 0.9, "dividend_yield": 4.0, "market_cap": 1400.0 } },
+    { "symbol": "000725", "exchange": "SZSE", "name": "京东方A", "metrics": { "revenue": 1780.0, "revenue_growth": -3.1, "net_profit": 25.0, "net_profit_growth": -20.5, "roe": 4.2, "operating_cash_flow": 400.0, "debt_ratio": 55.1, "pe": 60.0, "pb": 1.2, "dividend_yield": 1.0, "market_cap": 1600.0 } },
+    { "symbol": "002714", "exchange": "SZSE", "name": "牧原股份", "metrics": { "revenue": 1108.0, "revenue_growth": 18.2, "net_profit": 178.0, "net_profit_growth": 25.4, "roe": 12.1, "operating_cash_flow": 300.0, "debt_ratio": 62.3, "pe": 18.0, "pb": 3.2, "dividend_yield": 1.5, "market_cap": 2300.0 } },
+    { "symbol": "600030", "exchange": "SSE", "name": "中信证券", "metrics": { "revenue": 600.0, "revenue_growth": 4.1, "net_profit": 197.0, "net_profit_growth": 7.2, "roe": 9.3, "operating_cash_flow": 500.0, "debt_ratio": 80.2, "pe": 15.0, "pb": 1.3, "dividend_yield": 2.0, "market_cap": 4200.0 } }
+  ]
+}

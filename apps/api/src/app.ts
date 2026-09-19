@@ -6,6 +6,7 @@ import type { ErrorRequestHandler, RequestHandler } from "express";
 
 import { config, SERVICE_VERSION } from "./config.js";
 import { healthRouter } from "./routes/health.js";
+import { screeningRouter } from "./routes/screening.js";
 import { stocksRouter } from "./routes/stocks.js";
 import { AnalysisServiceError } from "./services/analysis-client.js";
 
@@ -41,13 +42,23 @@ export function createApp(): express.Express {
 
   app.use(healthRouter);
   app.use(stocksRouter);
+  app.use(screeningRouter);
 
   app.get("/", (_req, res) => {
     res.json({
       name: APP_NAME,
       phase: PHASE,
       version: SERVICE_VERSION,
-      endpoints: ["/health", "/health/db", "/stocks/search", "/stocks/:symbol"],
+      endpoints: [
+        "/health",
+        "/health/db",
+        "/stocks/search",
+        "/stocks/:symbol",
+        "/screening/fields",
+        "/screening/validate",
+        "/screening/run",
+        "/screening/parse",
+      ],
     });
   });
 

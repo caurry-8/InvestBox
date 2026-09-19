@@ -31,6 +31,10 @@ export interface AnalysisQuery {
 
 export interface AnalysisRequestOptions {
   query?: AnalysisQuery;
+  /** HTTP 方法，默认 GET */
+  method?: "GET" | "POST";
+  /** POST 时的 JSON 请求体 */
+  body?: unknown;
 }
 
 const CODE_SERVICE_UNAVAILABLE = "ANALYSIS_SERVICE_UNAVAILABLE";
@@ -58,7 +62,13 @@ function normalizeErrorBody(payload: unknown, status: number): ApiErrorBody {
     const message = typeof record.message === "string" ? record.message : undefined;
 
     if (code && message) {
-      return { error: code, message };
+      // details 里带着逐条问题（例如筛选规则的具体错误），必须原样保留
+      const details =
+        record.details !== null && typeof record.details === "object"
+          ? (record.details as Record<string, unknown>)
+          : undefined;
+
+      return details ? { error: code, message, details } : { error: code, message };
     }
 
     // 兼容 FastAPI 默认的 {detail: ...} 结构
@@ -85,7 +95,7 @@ function parseJson(text: string): unknown {
 /**
  * 请求分析服务。
  *
- * - 上游返回非 2xx：原样透传状态码与错误结构（其中 503 用于表达「数据源降级」）。
+ * - 上游返回非 2xx：原样透传状态码与错误结构（含 `details` 里的逐条问题）。
  * - 上游不可达 / 超时：返回 503 `ANALYSIS_SERVICE_UNAVAILABLE`，不让请求崩溃。
  */
 export async function requestAnalysis<T>(
@@ -93,14 +103,22 @@ export async function requestAnalysis<T>(
   options: AnalysisRequestOptions = {},
 ): Promise<T> {
   const url = buildUrl(path, options.query);
+  const method = options.method ?? "GET";
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), config.analysis.timeoutMs);
+
+  const headers: Record<string, string> = { accept: "application/json" };
+  if (options.body !== undefined) {
+    headers["content-type"] = "application/json";
+  }
 
   let response: Response;
   try {
     response = await fetch(url, {
+      method,
+      headers,
+      body: options.body === undefined ? undefined : JSON.stringify(options.body),
       signal: controller.signal,
-      headers: { accept: "application/json" },
     });
   } catch (error) {
     throw new AnalysisServiceError(STATUS_UNAVAILABLE, {

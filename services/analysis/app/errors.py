@@ -25,11 +25,18 @@ CODE_INTERNAL_ERROR = "INTERNAL_ERROR"
 class ApiError(Exception):
     """业务层可直接抛出的错误，会被统一转换成错误响应。"""
 
-    def __init__(self, status_code: int, code: str, message: str) -> None:
+    def __init__(
+        self,
+        status_code: int,
+        code: str,
+        message: str,
+        details: dict[str, object] | None = None,
+    ) -> None:
         super().__init__(message)
         self.status_code = status_code
         self.code = code
         self.message = message
+        self.details = details
 
 
 def register_error_handlers(app: FastAPI) -> None:
@@ -37,10 +44,10 @@ def register_error_handlers(app: FastAPI) -> None:
 
     @app.exception_handler(ApiError)
     async def _handle_api_error(_request: Request, exc: ApiError) -> JSONResponse:
-        return JSONResponse(
-            status_code=exc.status_code,
-            content={"error": exc.code, "message": exc.message},
-        )
+        body: dict[str, object] = {"error": exc.code, "message": exc.message}
+        if exc.details:
+            body["details"] = exc.details
+        return JSONResponse(status_code=exc.status_code, content=body)
 
     @app.exception_handler(StockDataError)
     async def _handle_stock_data_error(_request: Request, exc: StockDataError) -> JSONResponse:

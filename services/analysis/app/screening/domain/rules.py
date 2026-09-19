@@ -1,0 +1,135 @@
+"""筛选规则模型（Screening DSL）。
+
+DSL 是**递归**的：一个节点要么是条件（叶子），要么是逻辑组。
+
+```text
+rule      := condition | group
+condition := { field, operator, value }
+group     := { logic: "and" | "or" | "not", conditions: [rule, ...] }
+```
+
+顶层请求体本身就是一个 group，`logic` 可以省略（默认 `and`），
+所以下面这种写法是合法的：
+
+```json
+{ "market": "CN", "conditions": [ { "field": "roe", "operator": ">=", "value": 15 } ] }
+```
+
+条件不是写死的 if/else，而是「字段 × 比较符 × 值」的通用组合：
+新增字段只需在 `fields.py` 注册，执行器不需要改动。
+"""
+
+from __future__ import annotations
+
+from collections.abc import Iterator
+from dataclasses import dataclass
+from enum import StrEnum
+
+from app.screening.domain.fields import get_field
+from app.screening.domain.operators import OPERATOR_LABELS, Operator
+
+__all__ = [
+    "Condition",
+    "ConditionGroup",
+    "LogicOperator",
+    "RuleNode",
+    "count_conditions",
+    "format_condition_label",
+    "iter_conditions",
+    "rule_depth",
+]
+
+
+class LogicOperator(StrEnum):
+    """逻辑连接符。"""
+
+    AND = "and"
+    OR = "or"
+    NOT = "not"
+
+
+def format_condition_label(field_name: str, operator: Operator, value: object) -> str:
+    """把条件渲染成人类可读文本，例如 `ROE >= 15%`。"""
+    definition = get_field(field_name)
+    label = definition.label if definition else field_name
+    unit = definition.unit if definition else ""
+
+    if operator is Operator.BETWEEN and isinstance(value, (list, tuple)) and len(value) == 2:
+        return f"{label} 介于 {value[0]} 与 {value[1]} 之间"
+
+    if operator in (Operator.RISING, Operator.FALLING, Operator.STABLE):
+        return f"{label} {OPERATOR_LABELS[operator]}"
+
+    text = f"{label} {operator.value} {value}"
+    return f"{text}{unit}" if unit else text
+
+
+@dataclass(frozen=True, slots=True)
+class Condition:
+    """叶子条件：字段 + 比较符 + 值。"""
+
+    field: str
+    operator: Operator
+    value: object = None
+    #: 在规则树中的位置（例如 `conditions[0].conditions[1]`），规范化阶段填充
+    path: str = ""
+
+    @property
+    def label(self) -> str:
+        """人类可读的条件描述。"""
+        return format_condition_label(self.field, self.operator, self.value)
+
+    def to_dict(self) -> dict[str, object]:
+        payload: dict[str, object] = {
+            "field": self.field,
+            "operator": self.operator.value,
+        }
+        if self.value is not None:
+            payload["value"] = self.value
+        return payload
+
+
+@dataclass(frozen=True, slots=True)
+class ConditionGroup:
+    """逻辑组：对若干子节点做 AND / OR / NOT。"""
+
+    logic: LogicOperator
+    conditions: tuple[RuleNode, ...] = ()
+    #: 在规则树中的位置
+    path: str = ""
+
+    def to_dict(self) -> dict[str, object]:
+        return {
+            "logic": self.logic.value,
+            "conditions": [node.to_dict() for node in self.conditions],
+        }
+
+
+#: 规则树节点：叶子条件或逻辑组
+RuleNode = Condition | ConditionGroup
+
+
+def iter_conditions(node: RuleNode) -> Iterator[Condition]:
+    """深度优先遍历规则树，产出所有叶子条件。"""
+    if isinstance(node, Condition):
+        yield node
+        return
+
+    for child in node.conditions:
+        yield from iter_conditions(child)
+
+
+def count_conditions(node: RuleNode) -> int:
+    """规则树中叶子条件的数量。"""
+    return sum(1 for _ in iter_conditions(node))
+
+
+def rule_depth(node: RuleNode) -> int:
+    """规则树的深度：叶子为 1，每嵌套一层 +1。"""
+    if isinstance(node, Condition):
+        return 1
+    if isinstance(node, ConditionGroup):
+        if not node.conditions:
+            return 1
+        return 1 + max(rule_depth(child) for child in node.conditions)
+    return 0

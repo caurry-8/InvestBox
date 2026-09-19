@@ -13,8 +13,21 @@ from app.datasource.base import StockProvider
 from app.datasource.local import LocalSeedProvider
 from app.datasource.tushare import TushareProvider
 from app.repository import StockRepository
+from app.screening.parser.base import ScreeningParser
+from app.screening.parser.mock import MockScreeningParser
 
 REPOSITORY_STATE_KEY = "stock_repository"
+SCREENING_PARSER_STATE_KEY = "screening_parser"
+
+
+def create_screening_parser() -> ScreeningParser:
+    """创建自然语言 → 筛选规则 的解析器。
+
+    Phase 2A 固定使用确定性的 mock parser：
+    真实 LLM 接入属于后续阶段，提前混进来会让「模型输出不稳定」与
+    「筛选核心」两个问题互相干扰。替换实现时只需改这一处。
+    """
+    return MockScreeningParser()
 
 
 def create_provider(name: StockProviderName, settings: Settings) -> StockProvider:

@@ -13,6 +13,11 @@ from app.datasource.local import LocalSeedProvider
 from app.domain.stock import Stock
 from app.main import create_app
 from app.repository import StockRepository
+from app.screening.engine import ScreeningEngine
+from app.screening.models import ScreeningTarget
+from app.screening.parser.mock import MockScreeningParser
+from app.screening.universe import load_mock_universe
+from app.screening.validator import ScreeningValidator
 from app.search.engine import StockSearchEngine
 from tests.fakes import FailingProvider
 from tests.helpers import load_stocks
@@ -63,3 +68,30 @@ def broken_client() -> Iterator[TestClient]:
     app = create_app(StockRepository(FailingProvider()))
     with TestClient(app) as test_client:
         yield test_client
+
+
+# ------------------------------------------------------------------ 筛选
+
+
+@pytest.fixture(scope="session")
+def screening_engine() -> ScreeningEngine:
+    """基于模拟股票池的筛选引擎。"""
+    targets, _ = load_mock_universe()
+    return ScreeningEngine(targets)
+
+
+@pytest.fixture(scope="session")
+def screening_targets() -> tuple[ScreeningTarget, ...]:
+    """模拟股票池。"""
+    targets, _ = load_mock_universe()
+    return tuple(targets)
+
+
+@pytest.fixture
+def screening_validator() -> ScreeningValidator:
+    return ScreeningValidator()
+
+
+@pytest.fixture
+def mock_parser() -> MockScreeningParser:
+    return MockScreeningParser()

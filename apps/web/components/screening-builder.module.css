@@ -1,0 +1,289 @@
+.container {
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+}
+
+.block {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.blockTitle {
+  font-size: 13px;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  opacity: 0.5;
+}
+
+.note {
+  padding: 10px 14px;
+  border-radius: 10px;
+  border: 1px dashed color-mix(in srgb, currentColor 25%, transparent);
+  font-size: 12px;
+  line-height: 1.6;
+  opacity: 0.75;
+}
+
+.nlRow {
+  display: flex;
+  gap: 8px;
+}
+
+.input,
+.select {
+  padding: 9px 12px;
+  border-radius: 8px;
+  border: 1px solid color-mix(in srgb, currentColor 20%, transparent);
+  background: transparent;
+  color: inherit;
+  font-size: 14px;
+  font-family: inherit;
+}
+
+.input:focus,
+.select:focus {
+  outline: none;
+  border-color: color-mix(in srgb, currentColor 45%, transparent);
+}
+
+.nlInput {
+  flex: 1;
+}
+
+.valueInput {
+  width: 110px;
+}
+
+.rows {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.rowIndex {
+  width: 20px;
+  font-size: 12px;
+  opacity: 0.4;
+  font-variant-numeric: tabular-nums;
+}
+
+.fieldSelect {
+  min-width: 190px;
+}
+
+.opSelect {
+  min-width: 96px;
+}
+
+.rangeSep {
+  font-size: 13px;
+  opacity: 0.5;
+}
+
+.iconButton {
+  width: 30px;
+  height: 30px;
+  border-radius: 8px;
+  border: 1px solid color-mix(in srgb, currentColor 20%, transparent);
+  background: transparent;
+  color: inherit;
+  font-size: 15px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.iconButton:hover {
+  border-color: color-mix(in srgb, currentColor 45%, transparent);
+}
+
+.actions {
+  display: flex;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.button {
+  padding: 9px 16px;
+  border-radius: 9px;
+  border: 1px solid color-mix(in srgb, currentColor 25%, transparent);
+  background: transparent;
+  color: inherit;
+  font-size: 14px;
+  font-family: inherit;
+  cursor: pointer;
+}
+
+.button:hover:not(:disabled) {
+  border-color: color-mix(in srgb, currentColor 50%, transparent);
+}
+
+.button:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.primary {
+  background: currentColor;
+  border-color: transparent;
+}
+
+.primary span {
+  color: var(--background, #0a0a0a);
+}
+
+.error {
+  padding: 10px 14px;
+  border-radius: 10px;
+  border: 1px solid color-mix(in srgb, #e24b4a 55%, transparent);
+  color: #e24b4a;
+  font-size: 13px;
+  line-height: 1.7;
+}
+
+.errorList {
+  margin: 6px 0 0;
+  padding-left: 18px;
+}
+
+.hint {
+  font-size: 13px;
+  opacity: 0.6;
+}
+
+.summary {
+  font-size: 15px;
+  font-weight: 500;
+}
+
+.stockList {
+  display: flex;
+  flex-direction: column;
+  list-style: none;
+  border: 1px solid color-mix(in srgb, currentColor 12%, transparent);
+  border-radius: 12px;
+  overflow: hidden;
+}
+
+.stockList > li + li {
+  border-top: 1px solid color-mix(in srgb, currentColor 10%, transparent);
+}
+
+.stockItem {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 12px 16px;
+}
+
+.stockHeader {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+}
+
+.stockName {
+  font-size: 15px;
+  font-weight: 500;
+}
+
+.stockCode {
+  font-size: 12px;
+  opacity: 0.6;
+  font-variant-numeric: tabular-nums;
+}
+
+.ruleList {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 14px;
+  list-style: none;
+  font-size: 12.5px;
+}
+
+.rulePass {
+  opacity: 0.85;
+}
+
+.ruleFail {
+  opacity: 0.5;
+}
+
+.mark {
+  margin-right: 4px;
+}
+
+.interpretations {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  list-style: none;
+}
+
+.interpretation {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 10px 14px;
+  border-radius: 10px;
+  border: 1px solid color-mix(in srgb, currentColor 16%, transparent);
+}
+
+.interpretationHead {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  flex-wrap: wrap;
+  font-size: 13.5px;
+}
+
+.badgeConfirm,
+.badgeLiteral {
+  padding: 1px 7px;
+  border-radius: 6px;
+  font-size: 11px;
+  border: 1px solid color-mix(in srgb, currentColor 30%, transparent);
+}
+
+.badgeConfirm {
+  border-color: #ef9f27;
+  color: #ef9f27;
+}
+
+.interpretationNote {
+  font-size: 12px;
+  line-height: 1.65;
+  opacity: 0.6;
+}
+
+.statistics {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  list-style: none;
+  font-size: 12.5px;
+}
+
+.statRow {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 6px 10px;
+  border-radius: 8px;
+  border: 1px solid color-mix(in srgb, currentColor 12%, transparent);
+}
+
+.statCounts {
+  opacity: 0.6;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}

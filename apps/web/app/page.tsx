@@ -1,5 +1,6 @@
 import type { Market } from "@investbox/shared";
 import { APP_NAME, ENABLED_MARKETS, MARKET_LABELS, PHASE } from "@investbox/shared";
+import Link from "next/link";
 
 import { StockSearch } from "@/components/stock-search";
 
@@ -45,6 +46,16 @@ export default function Home() {
           <h2 className={styles.sectionTitle}>股票搜索</h2>
           <StockSearch />
         </section>
+
+        <nav className={styles.section}>
+          <h2 className={styles.sectionTitle}>智能选股</h2>
+          <p className={styles.footer}>
+            用结构化条件筛选股票，或先用自然语言描述你的想法再由解析器转成条件。
+          </p>
+          <Link className={styles.link} href="/screening">
+            前往智能选股原型 →
+          </Link>
+        </nav>
 
         <section className={styles.section}>
           <h2 className={styles.sectionTitle}>市场支持</h2>

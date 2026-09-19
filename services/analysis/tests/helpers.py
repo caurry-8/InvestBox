@@ -13,6 +13,9 @@ from app.repository import StockRepository
 
 T = TypeVar("T")
 
+#: 用于表示「这个条件不应该带 value」
+MISSING = object()
+
 
 def run_async(coroutine: Coroutine[Any, Any, T]) -> T:
     """在同步测试中执行协程，避免引入异步测试插件。"""
@@ -28,3 +31,24 @@ def load_repository(repository: StockRepository) -> StockRepository:
     """同步执行仓库装载。"""
     run_async(repository.load())
     return repository
+
+
+# ------------------------------------------------------------------ 筛选 DSL
+
+
+def cond(field: str, operator: str, value: object = MISSING) -> dict[str, object]:
+    """构造一个叶子条件；不传 value 时不会带上 value 键。"""
+    node: dict[str, object] = {"field": field, "operator": operator}
+    if value is not MISSING:
+        node["value"] = value
+    return node
+
+
+def group(*children: dict[str, object], logic: str = "and") -> dict[str, object]:
+    """构造一个逻辑组。"""
+    return {"logic": logic, "conditions": list(children)}
+
+
+def rule(*children: dict[str, object], logic: str = "and") -> dict[str, object]:
+    """构造顶层规则（顶层 logic 可省略，这里显式写出便于阅读）。"""
+    return group(*children, logic=logic)

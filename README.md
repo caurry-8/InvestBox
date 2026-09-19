@@ -2,21 +2,37 @@
 
 AI 股票研究与智能选股平台。
 
-- **当前阶段：Phase 1 — A 股数据与智能股票搜索。**
+- **当前阶段：Phase 2A — 智能选股引擎核心（确定性筛选）。**
 - **当前市场：仅 A 股（CN）**，港股 / 美股为后续扩展预留（数据模型已支持）。
 - **核心方向**：智能选股、财务分析、技术分析、估值、风险识别、AI 研究。
-- **最高优先级**：后续的「智能选股引擎」。
 
-> ⚠️ **数据源状态：真实数据源（Tushare）尚未连接。**
-> 当前默认使用随仓库提交的**本地样本数据**（56 只股票，不是完整 A 股列表），
-> 仅用于开发与测试。接口响应中的 `data_source.is_live` 会明确标记这一点。
-> 请勿把搜索结果用于任何投资决策。
+> ⚠️ **数据源状态**
+> - 股票基础信息：真实数据源（Tushare）尚未连接，当前使用本地样本数据（56 只）。
+> - 筛选指标：当前使用**人工编造的模拟数据**（16 只），既不是真实财务数据，也不是实时行情。
+>
+> 两类数据都会在接口响应里明确标记（`data_source.is_live` / `kind`），
+> 请勿用于任何投资决策。
 
-Phase 1 包含：A 股股票基础数据模型、可替换的数据源 Provider、
-确定性的股票搜索引擎、股票 API 与前端搜索界面。
+## 第一原则
 
-Phase 1 **不包含**：行情、K 线、财务指标、PE/PB/ROE、MA/MACD/RSI、
-智能选股、自然语言筛选、AI 股票分析、新闻爬虫、回测、港股 / 美股数据。
+```text
+AI 负责理解  →  把自然语言变成结构化筛选规则
+程序负责计算  →  用确定性算法判断每只股票是否满足条件
+```
+
+大模型**永远不参与**「某只股票是否进入结果」的判断。
+Phase 2A 甚至还没有接入真实 LLM：自然语言解析走的是确定性的 mock parser，
+以免把「模型输出不稳定」的问题混进筛选核心。
+
+## 各阶段范围
+
+**Phase 1**：A 股股票基础数据模型、可替换的数据源 Provider、确定性股票搜索、股票 API 与前端搜索界面。
+
+**Phase 2A（当前）**：Screening DSL、字段 / operator 体系、规则校验器、
+确定性筛选执行器、自然语言解析接口（mock）、筛选 API 与前端筛选器原型。
+
+**尚未包含**：行情、K 线、财务数据库、MA/MACD/RSI 等真实技术指标计算、
+综合评分、买卖建议、新闻分析、回测、投资组合、真实 LLM 接入、港股 / 美股数据。
 
 ---
 
@@ -40,7 +56,9 @@ InvestBox/
 ├─ apps/
 │  ├─ web/                          # Next.js 前端
 │  │  ├─ app/                       # App Router 页面
-│  │  └─ components/stock-search.tsx  # 股票搜索界面（客户端组件）
+│  │  └─ components/                # 客户端组件
+│  │     ├─ stock-search.tsx        # 股票搜索界面
+│  │     └─ screening-builder.tsx   # 筛选器原型（条件编辑 + 结果解释）
 │  └─ api/                          # Node.js API 服务
 │     ├─ src/
 │     │  ├─ index.ts                # 进程入口（监听 / 优雅退出）
@@ -50,12 +68,14 @@ InvestBox/
 │     │  ├─ routes/health.ts        # 健康检查
 │     │  ├─ routes/stocks.ts        # 股票接口（校验 + 转发）
 │     │  ├─ routes/stocks.test.ts   # 转发与降级测试（node:test）
+│     │  ├─ routes/screening.ts     # 筛选接口（校验 + 转发）
+│     │  ├─ routes/screening.test.ts
 │     │  ├─ services/analysis-client.ts  # 分析服务客户端
 │     │  └─ utils/errors.ts         # 统一错误信息格式化
 ├─ services/
 │  └─ analysis/                     # Python 分析引擎（股票数据与搜索的真正实现）
 │     ├─ app/
-│     │  ├─ main.py                 # FastAPI 入口 + lifespan 装载索引
+│     │  ├─ main.py                 # FastAPI 入口 + lifespan 装载索引与解析器
 │     │  ├─ config.py               # pydantic-settings 配置
 │     │  ├─ deps.py                 # Provider / 仓库装配
 │     │  ├─ repository.py           # 股票索引仓库（装载 + 降级）
@@ -71,7 +91,16 @@ InvestBox/
 │     │  ├─ search/
 │     │  │  ├─ pinyin.py            # 拼音 / 首字母计算
 │     │  │  └─ engine.py            # 确定性搜索引擎
-│     │  └─ routers/{health,stocks}.py
+│     │  ├─ screening/              # 确定性筛选引擎（Phase 2A）
+│     │  │  ├─ domain/             # fields / operators / rules
+│     │  │  ├─ parser/             # ScreeningParser 接口 + mock 实现
+│     │  │  ├─ data/mock_metrics.json   # ⚠️ 模拟指标数据（人工编造）
+│     │  │  ├─ dsl.py              # 原始 JSON → 规则树（结构层）
+│     │  │  ├─ validator.py        # ScreeningValidator
+│     │  │  ├─ engine.py           # ScreeningEngine（执行 + 逐条解释）
+│     │  │  ├─ universe.py         # 模拟股票池加载
+│     │  │  └─ codes.py            # 错误码 / 提示码
+│     │  └─ routers/{health,stocks,screening}.py
 │     ├─ tests/                     # pytest 测试
 │     ├─ requirements.txt / requirements-dev.txt
 │     └─ pyproject.toml             # ruff / pytest 配置
@@ -134,12 +163,13 @@ cd services/analysis && source .venv/Scripts/activate \
   && uvicorn app.main:app --reload --port 8000        # 分析服务    :8000
 ```
 
-- 前端首页：<http://localhost:3000>
+- 前端首页（股票搜索）：<http://localhost:3000>
+- 筛选器原型：<http://localhost:3000/screening>
 - 分析服务交互式文档：<http://localhost:8000/docs>
 - 数据库（可选）：`docker compose up -d postgres`
 
-> 前端的股票搜索依赖 **API 服务**，API 又依赖 **分析服务**。
-> 三个都启动后才能搜到结果；分析服务未启动时，API 会返回 503 而不是崩溃。
+> 前端依赖 **API 服务**，API 又依赖 **分析服务**。
+> 三个都启动后才能搜到结果 / 执行筛选；分析服务未启动时，API 会返回 503 而不是崩溃。
 
 ---
 
@@ -241,6 +271,169 @@ TUSHARE_TOKEN=你的token
 
 ---
 
+## 智能选股（Phase 2A：确定性筛选引擎）
+
+### 流程
+
+```text
+用户投资想法
+    ↓
+自然语言理解（Parser，Phase 2A 为 mock，不调用真实 LLM）
+    ↓
+结构化筛选规则（Screening DSL）
+    ↓
+规则校验（ScreeningValidator）
+    ↓
+用户确认 / 修改
+    ↓
+确定性筛选引擎（ScreeningEngine）
+    ↓
+候选股票 + 逐条判断结果
+```
+
+### Screening DSL
+
+规则树是**递归**的：节点要么是条件（叶子），要么是逻辑组。
+
+```text
+rule      := condition | group
+condition := { field, operator, value }
+group     := { logic: "and" | "or" | "not", conditions: [rule, ...] }
+```
+
+顶层 `logic` 可省略（默认 `and`），因此下面两种写法等价：
+
+```json
+{ "conditions": [ { "field": "roe", "operator": ">=", "value": 15 } ] }
+```
+
+```json
+{
+  "logic": "and",
+  "conditions": [
+    { "field": "roe", "operator": ">=", "value": 15 },
+    { "logic": "or", "conditions": [
+        { "field": "pe", "operator": "<=", "value": 30 },
+        { "field": "pb", "operator": "<=", "value": 4 }
+    ] }
+  ]
+}
+```
+
+条件不是写死的 if/else，而是「字段 × 比较符 × 值」的通用组合：
+新增字段只需在 `fields.py` 注册，执行器无需改动。
+
+### 字段体系
+
+完整清单见 `GET /screening/fields`。`kind` 决定当前是否可执行：
+
+| kind | 字段 | 当前可执行 |
+| --- | --- | --- |
+| 财务 | `revenue` `revenue_growth` `net_profit` `net_profit_growth` `roe` `operating_cash_flow` `debt_ratio` | ✅ |
+| 估值 | `pe` `pb` `dividend_yield` `market_cap` | ✅ |
+| 趋势 | `revenue_trend` `net_profit_trend` `roe_trend` | ❌ 需要历史序列 |
+| 技术 | `ma20` `ma60` `macd` `rsi` `volume` `support` `resistance` | ❌ 算法尚未实现 |
+
+不可执行**不等于非法**：它们在语法上合法，校验时会返回
+`UNSUPPORTED_CONDITION` 并说明原因，而不是含糊地报「字段不存在」。
+
+### operator
+
+| 分组 | 取值 |
+| --- | --- |
+| 数值比较 | `>` `>=` `<` `<=` `=` `between` |
+| 趋势判断 | `rising` `falling` `stable` `above` `below` |
+| 逻辑组合 | `and` `or` `not` |
+
+### 校验器
+
+`ScreeningValidator` 检查：字段是否存在、operator 是否适用于该字段、
+value 类型是否正确、数值范围是否合法、AND/OR/NOT 结构是否合法、
+是否存在空条件、是否存在无法执行的技术条件。
+
+主要错误码：
+
+| 错误码 | 含义 |
+| --- | --- |
+| `UNKNOWN_FIELD` / `UNKNOWN_OPERATOR` | 字段或比较符不存在 |
+| `OPERATOR_NOT_ALLOWED` | 该 operator 不适用于此字段 |
+| `MISSING_VALUE` / `INVALID_VALUE_TYPE` | 缺少 value / 类型不对 |
+| `VALUE_OUT_OF_RANGE` / `VALUE_NOT_ALLOWED` | 数值越界 / 枚举取值非法 |
+| `INVALID_RANGE` | `between` 的区间非法 |
+| `EMPTY_CONDITIONS` / `INVALID_STRUCTURE` / `INVALID_LOGIC` | 结构问题 |
+| `NOT_ARITY` | `NOT` 必须且只能有一个子条件 |
+| `TOO_MANY_CONDITIONS` / `TOO_DEEP` | 条件数 / 嵌套层数超限 |
+| `UNSUPPORTED_CONDITION` | 字段合法但当前阶段无法执行 |
+
+每个错误都带 `code` + `path` + 可读 `message`，前端可直接定位到具体条件行。
+
+### 执行器
+
+`ScreeningEngine` **不返回简单的 true/false**，每只股票都会给出：
+
+```json
+{
+  "name": "贵州茅台",
+  "symbol": "600519",
+  "passed": false,
+  "passed_rules": ["净资产收益率 >= 15%", "市盈率 <= 30倍", "净利润增长率 > 10%"],
+  "failed_rules": ["市净率 <= 4倍"],
+  "conditions": [
+    { "path": "conditions[3]", "label": "市净率 <= 4倍", "expected": 4, "actual": 9.1, "passed": false }
+  ]
+}
+```
+
+另外返回 `rule_statistics`（每条条件在整个股票池上的通过 / 不通过数量）。
+
+两条语义约定：
+
+1. 某个条件所需的指标缺失时判定为**不满足**，同时 `actual` 为 `null`，
+   以便区分「没数据」与「不达标」。
+2. `passed_rules` / `failed_rules` 只是逐个叶子条件的结果，用于解释；
+   **股票是否入选只看 `passed`**。在 OR / NOT 结构下，出现 failed 的叶子不代表被淘汰。
+
+> **筛选与评分严格分离**：本阶段只回答「是否满足用户明确给出的条件」，
+> 不做任何综合评分、权重排序或投资建议 —— 那属于后续阶段。
+
+### 自然语言解析
+
+`ScreeningParser` 是一个接口，Phase 2A 只实现确定性的 `MockScreeningParser`。
+
+| 类型 | 例子 | `kind` | 需要确认 |
+| --- | --- | --- | --- |
+| 明确表述 | `ROE 大于 15` | `literal` | 否 |
+| 模糊表述 | `ROE 较高` | `assumption` | **是** |
+
+模糊表述**不会被静默转换**：解析结果里会写明「暂按 ROE ≥ 15% 理解」，
+并把 `requires_confirmation` 置为 true，由用户确认或修改。
+
+真实 LLM 接入属于后续阶段：届时新增一个 `ScreeningParser` 实现即可，
+上层链路（校验 → 确认 → 执行）不用改动。
+
+### 模拟数据
+
+筛选指标来自 `services/analysis/app/screening/data/mock_metrics.json`，
+共 16 只标的，全部是**人工编造的测试数据**。
+
+- `_meta.kind = "mock"`、`_meta.is_live = false`
+- 每次筛选响应都会带 `data_source`，把上述标记原样透出
+- 不提供任何技术指标数值（避免出现类似真实行情的数据）
+
+### API
+
+| 接口 | 说明 |
+| --- | --- |
+| `GET /screening/fields` | 字段与 operator 注册表 |
+| `POST /screening/validate` | 校验规则。**规则不合法也返回 200**，用 `valid` 表达结论 |
+| `POST /screening/run` | 执行筛选。规则不合法返回 400，`details.errors` 带完整问题列表 |
+| `POST /screening/parse` | 自然语言 → 结构化规则 |
+
+`run` 的请求体就是 DSL 本身，另可带 `universe`（当前仅 `mock`）、
+`limit`（1-200）、`include_failed`（默认 true）。
+
+---
+
 ## 健康检查
 
 | 服务 | 接口 | 说明 |
@@ -263,14 +456,14 @@ TUSHARE_TOKEN=你的token
 | `npm run lint` | ESLint 检查 web + api |
 | `npm run typecheck` | TypeScript 类型检查（shared + api + web） |
 | `npm run build` | 构建 shared → api → web |
-| `npm run test --workspace @investbox/api` | API 代理层测试（Node 内置 `node:test`） |
+| `npm run test --workspace @investbox/api` | API 层测试（Node 内置 `node:test`，含筛选代理） |
 
 分析服务（在 `services/analysis` 下）：
 
 | 命令 | 作用 |
 | --- | --- |
 | `ruff check .` / `ruff format --check .` | Python 代码检查与格式检查 |
-| `pytest` | 运行测试 |
+| `pytest` | 运行测试（含筛选引擎的全部场景） |
 | `uvicorn app.main:app --reload` | 启动开发服务器 |
 
 ---
@@ -287,16 +480,23 @@ TUSHARE_TOKEN=你的token
 6. **搜索**：保持在 `services/analysis/app/search/`，必须确定性、可解释，禁止引入大模型。
 7. **数据库**：新增表结构按 `database/init/00N_xxx.sql` 递增编号追加，不修改历史脚本。
 8. **前端**：页面在 `apps/web/app/`，可复用组件在 `apps/web/components/`。
+9. **筛选引擎**：
+   - 新字段一律在 `screening/domain/fields.py` 注册，不要在引擎里写 if/else 分支。
+   - 执行器必须**可解释**：返回逐条条件的判断结果，不能只给 true/false。
+   - **筛选与评分分离**：不要往 `engine.py` 里加综合评分或排序权重。
+   - `parser/` 只负责「把话翻译成规则」，不得判断股票是否符合条件。
+   - 新增解析器实现时，继承 `ScreeningParser` 并在 `deps.create_screening_parser` 注册。
 
 ### 后续阶段的扩展位置
 
 | 后续能力 | 落点 |
 | --- | --- |
-| 智能选股引擎 | `services/analysis/app/` + `apps/api/src/routes/` |
-| 行情 / 财务数据源 | `services/analysis/app/datasource/` 新增 Provider |
-| 财务 / 技术指标计算 | `services/analysis/app/` |
-| 股票数据持久化 | `database/init/` 新增迁移脚本 + 仓库层改为查库 |
-| 股票详情页 / K 线 | `apps/web/app/` 新增路由 |
+| 真实财务 / 行情数据源 | `services/analysis/app/datasource/` 新增 Provider |
+| 技术指标计算（MA/MACD/RSI） | `services/analysis/app/screening/` 下新增指标计算，并把 `executable` 置为 true |
+| 趋势判断（需要历史序列） | 同上，趋势字段的 `executable` 目前为 false |
+| 综合评分 | 新增独立模块，**不要**混进 `engine.py` |
+| 真实 LLM 解析 | 新增 `ScreeningParser` 实现，替换 `deps.create_screening_parser` |
+| 筛选结果持久化 / 股票详情页 | `database/init/` 迁移脚本 + `apps/web/app/` 新路由 |
 
 ---
 

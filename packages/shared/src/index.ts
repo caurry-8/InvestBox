@@ -165,3 +165,174 @@ export interface ApiErrorBody {
   message: string;
   details?: Record<string, unknown>;
 }
+
+/* ---------------------------------------------------------------------------
+ * 筛选引擎契约（Phase 2A）
+ * ---------------------------------------------------------------------------
+ * 核心原则：AI 负责理解（自然语言 → 结构化规则），程序负责计算（规则 → 候选股票）。
+ * 大模型永远不参与「某只股票是否进入结果」的判断。
+ */
+
+/** 字段类型。`trend` / `technical` 在 Phase 2A 只建立规则类型，不可执行。 */
+export type ScreeningFieldKind = "numeric" | "trend" | "technical";
+
+/** 字段业务分类。 */
+export type ScreeningFieldCategory = "financial" | "valuation" | "trend" | "technical";
+
+/** 字段定义。 */
+export interface ScreeningFieldDefinition {
+  name: string;
+  label: string;
+  category: ScreeningFieldCategory;
+  kind: ScreeningFieldKind;
+  unit: string;
+  description: string;
+  min_value: number | null;
+  max_value: number | null;
+  allowed_values: string[];
+  /** 当前阶段能否参与真实筛选计算 */
+  executable: boolean;
+  /** 不可执行时的原因，可直接展示给用户 */
+  unsupported_reason: string;
+  operators: string[];
+}
+
+/** operator 定义。 */
+export interface ScreeningOperatorDefinition {
+  operator: string;
+  label: string;
+}
+
+/** `GET /screening/fields` 的返回体。 */
+export interface ScreeningFieldsResponse {
+  fields: ScreeningFieldDefinition[];
+  operators: ScreeningOperatorDefinition[];
+  executable_kinds: ScreeningFieldKind[];
+  note: string;
+}
+
+/** 逻辑连接符。 */
+export type ScreeningLogic = "and" | "or" | "not";
+
+/** 叶子条件。 */
+export interface ScreeningConditionNode {
+  field: string;
+  operator: string;
+  value?: unknown;
+}
+
+/** 逻辑组。顶层 `logic` 可省略（默认 and）。 */
+export interface ScreeningGroupNode {
+  logic?: ScreeningLogic;
+  conditions: ScreeningRuleNode[];
+}
+
+/** 规则树节点：条件或逻辑组。 */
+export type ScreeningRuleNode = ScreeningConditionNode | ScreeningGroupNode;
+
+/** 一条校验问题（errors 与 warnings 共用）。 */
+export interface ScreeningIssue {
+  code: string;
+  message: string;
+  /** 在规则树中的位置，例如 `conditions[0].conditions[1]` */
+  path: string;
+  field?: string;
+  operator?: string;
+}
+
+/** `POST /screening/validate` 的返回体。 */
+export interface ScreeningValidationReport {
+  valid: boolean;
+  errors: ScreeningIssue[];
+  warnings: ScreeningIssue[];
+  /** 仅在 valid 时给出；这是可以直接信任的规范化规则 */
+  normalized_rule: ScreeningGroupNode | null;
+  referenced_fields: string[];
+  condition_count: number;
+  max_depth: number;
+}
+
+/** 单个条件在某只股票上的判断结果。 */
+export interface ScreeningConditionOutcome {
+  path: string;
+  field: string;
+  /** 人类可读的条件描述，例如 `ROE >= 15%` */
+  label: string;
+  operator: string;
+  expected: unknown;
+  /** 实际指标值；为 null 表示该标的没有这个指标 */
+  actual: number | null;
+  passed: boolean;
+}
+
+/**
+ * 某只股票的筛选判断结果。
+ *
+ * 注意：`passed_rules` / `failed_rules` 只是逐个叶子条件的结果，用于解释；
+ * 在 OR / NOT 结构下出现 failed 的叶子不代表该股票被淘汰，是否入选只看 `passed`。
+ */
+export interface ScreeningStockEvaluation {
+  symbol: string;
+  ts_code: string;
+  name: string;
+  market: Market;
+  exchange: StockExchange;
+  passed: boolean;
+  passed_rules: string[];
+  failed_rules: string[];
+  conditions: ScreeningConditionOutcome[];
+}
+
+/** 某条条件在整个股票池上的通过情况。 */
+export interface ScreeningRuleStatistic {
+  path: string;
+  label: string;
+  passed_count: number;
+  failed_count: number;
+}
+
+/** 筛选数据来源。`kind === "mock"` 表示模拟数据，必须原样展示给用户。 */
+export interface ScreeningDataSourceInfo {
+  kind: string;
+  provider: string;
+  is_live: boolean;
+  message: string;
+}
+
+/** `POST /screening/run` 的返回体。 */
+export interface ScreeningRunResult {
+  universe_size: number;
+  matched_count: number;
+  matched_stocks: ScreeningStockEvaluation[];
+  failed_stocks: ScreeningStockEvaluation[];
+  rule_statistics: ScreeningRuleStatistic[];
+  normalized_rule: ScreeningGroupNode;
+  data_source: ScreeningDataSourceInfo;
+}
+
+/** 一条自然语言片段的解释。`kind === "assumption"` 表示这是默认假设，需要用户确认。 */
+export interface ScreeningInterpretation {
+  phrase: string;
+  applied_as: string;
+  note: string;
+  kind: "literal" | "assumption";
+  requires_confirmation: boolean;
+}
+
+/** `POST /screening/parse` 的返回体。 */
+export interface ScreeningParseResult {
+  text: string;
+  /** 解析器标识，Phase 2A 固定为 mock */
+  parser: string;
+  recognized: boolean;
+  needs_confirmation: boolean;
+  rule: ScreeningGroupNode | null;
+  interpretations: ScreeningInterpretation[];
+  warnings: string[];
+}
+
+/** Phase 2A 支持的股票池。 */
+export const SCREENING_UNIVERSES = ["mock"] as const;
+
+/** 单次筛选最多返回多少只入选股票（与 Python 侧校验保持一致）。 */
+export const SCREENING_RUN_LIMIT_MAX = 200;
