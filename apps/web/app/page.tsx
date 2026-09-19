@@ -38,7 +38,7 @@ export default function Home() {
           <span className={styles.badge}>{PHASE}</span>
           <h1 className={styles.title}>{APP_NAME}</h1>
           <p className={styles.subtitle}>
-            AI 股票研究与智能选股平台 · 当前支持 A 股股票基础信息与智能搜索
+            AI 股票研究与智能选股平台 · 当前支持 A 股股票搜索与确定性条件筛选
           </p>
         </header>
 

@@ -1,6 +1,8 @@
 import type { Metadata } from "next";
 import Link from "next/link";
 
+import { PHASE } from "@investbox/shared";
+
 import { ScreeningBuilder } from "@/components/screening-builder";
 
 import styles from "../page.module.css";
@@ -20,7 +22,7 @@ export default function ScreeningPage() {
     <div className={styles.page}>
       <main className={styles.main}>
         <header className={styles.header}>
-          <span className={styles.badge}>phase-2a</span>
+          <span className={styles.badge}>{PHASE}</span>
           <h1 className={styles.title}>智能选股</h1>
           <p className={styles.subtitle}>
             用结构化条件筛选 A 股：AI 负责理解你的想法，程序负责计算。
