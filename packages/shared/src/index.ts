@@ -214,11 +214,26 @@ export interface ScreeningFieldsResponse {
 /** 逻辑连接符。 */
 export type ScreeningLogic = "and" | "or" | "not";
 
+/** 字段引用：表示「与另一个字段的值比较」，例如 `MA20 > MA60`。 */
+export interface ScreeningFieldReference {
+  field_ref: string;
+}
+
+/**
+ * 条件取值的全部合法形态。
+ * `between` 用 `[下界, 上界]`，枚举字段用字符串，字段间比较用字段引用。
+ */
+export type ScreeningConditionValue =
+  | number
+  | string
+  | number[]
+  | ScreeningFieldReference;
+
 /** 叶子条件。 */
 export interface ScreeningConditionNode {
   field: string;
   operator: string;
-  value?: unknown;
+  value?: ScreeningConditionValue;
 }
 
 /** 逻辑组。顶层 `logic` 可省略（默认 and）。 */
@@ -302,7 +317,12 @@ export interface ScreeningDataSourceInfo {
 /** `POST /screening/run` 的返回体。 */
 export interface ScreeningRunResult {
   universe_size: number;
+  /** 符合条件的总数。注意：不受 limit 影响 */
   matched_count: number;
+  /** 本次实际返回的条数 */
+  returned_count: number;
+  /** 是否因为 limit 被截断 */
+  truncated: boolean;
   matched_stocks: ScreeningStockEvaluation[];
   failed_stocks: ScreeningStockEvaluation[];
   rule_statistics: ScreeningRuleStatistic[];

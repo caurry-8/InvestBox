@@ -99,9 +99,11 @@ class ScreeningEngine:
                 failed.append(evaluation)
 
         statistics = self._build_statistics((*matched, *failed))
+        matched_total = len(matched)
 
         return ScreeningOutcome(
             universe_size=len(candidates),
+            matched_total=matched_total,
             matched=tuple(matched[:limit] if limit is not None else matched),
             failed=tuple(failed) if include_failed else (),
             rule_statistics=statistics,

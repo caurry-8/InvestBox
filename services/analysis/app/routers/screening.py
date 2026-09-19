@@ -142,7 +142,9 @@ async def run_screening(
 
     result = ScreeningResult(
         universe_size=outcome.universe_size,
-        matched_count=len(outcome.matched),
+        matched_count=outcome.matched_total,
+        returned_count=len(outcome.matched),
+        truncated=outcome.matched_total > len(outcome.matched),
         matched=outcome.matched,
         failed=outcome.failed,
         rule_statistics=outcome.rule_statistics,

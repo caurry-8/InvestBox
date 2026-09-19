@@ -49,6 +49,11 @@ def group(*children: dict[str, object], logic: str = "and") -> dict[str, object]
     return {"logic": logic, "conditions": list(children)}
 
 
+def field_ref(name: str) -> dict[str, str]:
+    """构造字段引用取值，表示「与另一个字段的值比较」，例如 MA20 > MA60。"""
+    return {"field_ref": name}
+
+
 def rule(*children: dict[str, object], logic: str = "and") -> dict[str, object]:
     """构造顶层规则（顶层 logic 可省略，这里显式写出便于阅读）。"""
     return group(*children, logic=logic)

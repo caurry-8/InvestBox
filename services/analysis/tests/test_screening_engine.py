@@ -267,6 +267,8 @@ class TestRunOptions:
         outcome = screening_engine.run(parsed, limit=2)
         assert len(outcome.matched) == 2
         assert len(outcome.failed) == 7
+        # matched_total 必须反映真实总数，不能因为 limit 而缩水
+        assert outcome.matched_total == 9
 
     def test_market_filter(
         self, screening_engine: ScreeningEngine, screening_validator: ScreeningValidator

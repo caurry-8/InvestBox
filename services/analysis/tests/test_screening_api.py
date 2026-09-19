@@ -159,12 +159,22 @@ class TestRunEndpoint:
         )
         assert response.status_code == 400
 
-    def test_limit_caps_matched_only(self, client: TestClient) -> None:
+    def test_limit_caps_returned_not_total(self, client: TestClient) -> None:
         body = client.post(
             "/screening/run", json={**rule(cond("roe", ">=", 15)), "limit": 3}
         ).json()
-        assert body["matched_count"] == 3
+        # matched_count 是真实总数，returned_count 才是本次返回的条数
+        assert body["matched_count"] == 9
+        assert body["returned_count"] == 3
+        assert body["truncated"] is True
+        assert len(body["matched_stocks"]) == 3
         assert len(body["failed_stocks"]) == 7
+
+    def test_not_truncated_without_limit(self, client: TestClient) -> None:
+        body = client.post("/screening/run", json=rule(cond("roe", ">=", 15))).json()
+        assert body["matched_count"] == 9
+        assert body["returned_count"] == 9
+        assert body["truncated"] is False
 
     def test_include_failed_false(self, client: TestClient) -> None:
         body = client.post(

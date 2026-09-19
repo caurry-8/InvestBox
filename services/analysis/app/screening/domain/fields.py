@@ -52,7 +52,9 @@ class FieldCategory(StrEnum):
     TECHNICAL = "technical"
 
 
-#: 常用 operator 组合
+#: 常用 operator 组合。
+#: `above` / `below` 是 `>` / `<` 的同义写法，一并允许，避免出现
+#: 「operator 注册表里有、但没有任何字段能用」的死配置。
 _COMPARISON: frozenset[Operator] = frozenset(
     {
         Operator.GT,
@@ -61,10 +63,12 @@ _COMPARISON: frozenset[Operator] = frozenset(
         Operator.LTE,
         Operator.EQ,
         Operator.BETWEEN,
+        Operator.ABOVE,
+        Operator.BELOW,
     }
 )
 
-#: 趋势字段支持的 operator
+#: 趋势字段支持的 operator：只表达状态，不做量级比较
 _TREND_OPS: frozenset[Operator] = frozenset(
     {
         Operator.EQ,
@@ -82,6 +86,8 @@ _TECHNICAL_OPS: frozenset[Operator] = frozenset(
         Operator.LT,
         Operator.LTE,
         Operator.EQ,
+        Operator.ABOVE,
+        Operator.BELOW,
     }
 )
 
@@ -106,6 +112,10 @@ class FieldDefinition:
     max_value: float | None = None
     #: 允许的枚举取值（用于 MACD、趋势等）；为空表示只接受数值
     allowed_values: tuple[str, ...] = ()
+    #: 是否支持数值比较（`> >= < <= above below between`，以及数值形态的 `=`）。
+    #: 趋势这类「只表达状态」的字段为 False：它们只能用 allowed_values 里的枚举值。
+    #: MACD 这类两者都支持的字段为 True。
+    numeric_comparable: bool = True
     #: Phase 2A 是否可执行
     executable: bool = True
     #: 不可执行时的原因说明
@@ -126,6 +136,7 @@ class FieldDefinition:
             "min_value": self.min_value,
             "max_value": self.max_value,
             "allowed_values": list(self.allowed_values),
+            "numeric_comparable": self.numeric_comparable,
             "executable": self.executable,
             "unsupported_reason": self.unsupported_reason,
             "operators": [op.value for op in sorted(self.operators, key=lambda item: item.value)],
@@ -259,6 +270,7 @@ _FIELDS: tuple[FieldDefinition, ...] = (
         operators=_TREND_OPS,
         description="营业收入变化趋势",
         allowed_values=("rising", "falling", "stable"),
+        numeric_comparable=False,
         executable=False,
         unsupported_reason=_REASON_TREND,
     ),
@@ -270,6 +282,7 @@ _FIELDS: tuple[FieldDefinition, ...] = (
         operators=_TREND_OPS,
         description="净利润变化趋势",
         allowed_values=("rising", "falling", "stable"),
+        numeric_comparable=False,
         executable=False,
         unsupported_reason=_REASON_TREND,
     ),
@@ -281,6 +294,7 @@ _FIELDS: tuple[FieldDefinition, ...] = (
         operators=_TREND_OPS,
         description="ROE 变化趋势",
         allowed_values=("rising", "falling", "stable"),
+        numeric_comparable=False,
         executable=False,
         unsupported_reason=_REASON_TREND,
     ),

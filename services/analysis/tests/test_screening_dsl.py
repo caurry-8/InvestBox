@@ -6,11 +6,20 @@
 
 from __future__ import annotations
 
+from app.domain.stock import Exchange, Market
 from app.screening import codes
+from app.screening.domain.operators import Operator
+from app.screening.domain.rules import (
+    Condition,
+    ConditionGroup,
+    LogicOperator,
+    format_condition_label,
+)
 from app.screening.dsl import MAX_CONDITIONS, MAX_DEPTH
-from app.screening.models import ValidationReport
+from app.screening.engine import ScreeningEngine
+from app.screening.models import ScreeningTarget, ValidationReport
 from app.screening.validator import ScreeningValidator
-from tests.helpers import cond, group, rule
+from tests.helpers import cond, field_ref, group, rule
 
 
 def codes_of(report: ValidationReport) -> list[str]:
@@ -156,10 +165,38 @@ class TestFieldAndOperatorValidation:
         assert report.valid is False
         assert codes.CODE_VALUE_NOT_ALLOWED in codes_of(report)
 
-    def test_enum_field_rejects_number(self, screening_validator: ScreeningValidator) -> None:
-        report = screening_validator.validate(rule(cond("macd", "=", 1.5)))
+    def test_state_only_field_rejects_numeric_comparison(
+        self, screening_validator: ScreeningValidator
+    ) -> None:
+        """趋势字段只表达状态，不接受数值比较。"""
+        report = screening_validator.validate(rule(cond("roe_trend", "=", 1.5)))
         assert report.valid is False
         assert codes.CODE_INVALID_VALUE_TYPE in codes_of(report)
+
+    def test_enum_capable_field_accepts_both_forms(
+        self, screening_validator: ScreeningValidator
+    ) -> None:
+        """MACD 同时支持枚举取值与数值比较，两种写法语法上都应通过。"""
+        enum_form = screening_validator.validate(rule(cond("macd", "=", "golden_cross")))
+        assert codes.CODE_VALUE_NOT_ALLOWED not in codes_of(enum_form)
+        assert codes.CODE_INVALID_VALUE_TYPE not in codes_of(enum_form)
+
+        numeric_form = screening_validator.validate(rule(cond("macd", ">", 0)))
+        assert codes.CODE_INVALID_VALUE_TYPE not in codes_of(numeric_form)
+        assert codes.CODE_OPERATOR_NOT_ALLOWED not in codes_of(numeric_form)
+        # 语法合法，但技术指标算法未实现，因此仍是不可执行
+        assert codes.CODE_UNSUPPORTED_CONDITION in codes_of(numeric_form)
+
+    def test_above_below_are_usable(self, screening_validator: ScreeningValidator) -> None:
+        """above / below 是 > / < 的同义写法，必须真的有字段能用，而不是死配置。"""
+        for operator in ("above", "below"):
+            report = screening_validator.validate(rule(cond("pe", operator, 30)))
+            assert report.valid is True, operator
+
+    def test_above_on_technical_field(self, screening_validator: ScreeningValidator) -> None:
+        report = screening_validator.validate(rule(cond("ma20", "above", 10)))
+        assert codes.CODE_OPERATOR_NOT_ALLOWED not in codes_of(report)
+        assert codes.CODE_UNSUPPORTED_CONDITION in codes_of(report)
 
     def test_unsupported_market(self, screening_validator: ScreeningValidator) -> None:
         report = screening_validator.validate(
@@ -204,6 +241,68 @@ class TestExecutability:
         report = screening_validator.validate(rule(cond("k线金叉", "=", "yes")))
         assert codes.CODE_UNKNOWN_FIELD in codes_of(report)
         assert codes.CODE_UNSUPPORTED_CONDITION not in codes_of(report)
+
+
+class TestFieldReference:
+    """字段间比较（`MA20 > MA60`）。"""
+
+    def test_technical_field_comparison_is_expressible(
+        self, screening_validator: ScreeningValidator
+    ) -> None:
+        """需求里给出的 MA20 > MA60 必须能被表达出来。"""
+        report = screening_validator.validate(rule(cond("ma20", ">", field_ref("ma60"))))
+
+        # 语法完整，只是技术指标算法尚未实现
+        assert codes_of(report) == [codes.CODE_UNSUPPORTED_CONDITION]
+        assert report.normalized_rule is None
+
+    def test_label_renders_referenced_field(self, screening_validator: ScreeningValidator) -> None:
+        assert format_condition_label("ma20", Operator.GT, {"field_ref": "ma60"}) == "MA20 > MA60"
+
+    def test_unknown_referenced_field(self, screening_validator: ScreeningValidator) -> None:
+        report = screening_validator.validate(rule(cond("ma20", ">", field_ref("ma999"))))
+        assert codes.CODE_UNKNOWN_FIELD in codes_of(report)
+
+    def test_malformed_reference(self, screening_validator: ScreeningValidator) -> None:
+        for value in ({"field_ref": ""}, {"field_ref": 123}, {"ref": "ma60"}):
+            report = screening_validator.validate(rule(cond("ma20", ">", value)))
+            assert codes.CODE_INVALID_VALUE_TYPE in codes_of(report), value
+
+    def test_between_not_allowed_with_reference(
+        self, screening_validator: ScreeningValidator
+    ) -> None:
+        report = screening_validator.validate(rule(cond("ma20", "between", field_ref("ma60"))))
+        assert codes.CODE_OPERATOR_NOT_ALLOWED in codes_of(report)
+
+    def test_reference_to_state_only_field_rejected(
+        self, screening_validator: ScreeningValidator
+    ) -> None:
+        report = screening_validator.validate(rule(cond("ma20", ">", field_ref("roe_trend"))))
+        assert codes.CODE_INVALID_VALUE_TYPE in codes_of(report)
+
+    def test_engine_never_evaluates_field_reference(self) -> None:
+        """字段引用条件目前都落在不可执行字段上，引擎遇到时应判定为不满足而不是报错。"""
+        target = ScreeningTarget(
+            symbol="600519",
+            name="样例",
+            market=Market.CN,
+            exchange=Exchange.SSE,
+            metrics={"ma20": 100.0, "ma60": 90.0},
+        )
+        rule_node = ConditionGroup(
+            logic=LogicOperator.AND,
+            conditions=(
+                Condition(field="ma20", operator=Operator.GT, value={"field_ref": "ma60"}),
+            ),
+            path="",
+        )
+
+        outcome = ScreeningEngine([target]).run(rule_node)
+        assert outcome.matched == ()
+        [evaluation] = outcome.failed
+        assert evaluation.outcomes[0].passed is False
+        # 实际值仍能取到，便于排查
+        assert evaluation.outcomes[0].actual == 100.0
 
 
 class TestNormalization:

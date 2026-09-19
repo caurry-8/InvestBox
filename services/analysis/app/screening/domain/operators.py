@@ -54,7 +54,9 @@ class Operator(StrEnum):
 #: - none:   不需要值
 ValueKind = Literal["number", "range", "enum", "none"]
 
-#: 数值比较类 operator
+#: 数值比较类 operator。
+#: `above` / `below` 是 `>` / `<` 的同义写法（`pe above 30` ≡ `pe > 30`），
+#: 保留它们是为了贴合自然语言表达习惯，不引入额外的数值语义。
 NUMERIC_OPERATORS: frozenset[Operator] = frozenset(
     {
         Operator.GT,
@@ -68,15 +70,15 @@ NUMERIC_OPERATORS: frozenset[Operator] = frozenset(
     }
 )
 
-#: 趋势类 operator
+#: 趋势类 operator。
+#: 注意：这里**不含** `above` / `below` —— 趋势字段表达的是「状态」
+#: （rising / falling / stable），量级比较交给数值字段用 above / below。
 TREND_OPERATORS: frozenset[Operator] = frozenset(
     {
         Operator.EQ,
         Operator.RISING,
         Operator.FALLING,
         Operator.STABLE,
-        Operator.ABOVE,
-        Operator.BELOW,
     }
 )
 

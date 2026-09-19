@@ -29,15 +29,36 @@ from app.screening.domain.fields import get_field
 from app.screening.domain.operators import OPERATOR_LABELS, Operator
 
 __all__ = [
+    "FIELD_REF_KEY",
     "Condition",
     "ConditionGroup",
     "LogicOperator",
     "RuleNode",
     "count_conditions",
     "format_condition_label",
+    "is_field_reference",
     "iter_conditions",
+    "field_reference_name",
     "rule_depth",
 ]
+
+#: 字段间比较时 value 的写法：`{ "field_ref": "ma60" }` 表示「与 ma60 的值比较」
+FIELD_REF_KEY = "field_ref"
+
+
+def is_field_reference(value: object) -> bool:
+    """判断 value 是否为字段引用。"""
+    return isinstance(value, dict) and FIELD_REF_KEY in value
+
+
+def field_reference_name(value: object) -> str | None:
+    """取出字段引用指向的字段名；不是合法引用时返回 None。"""
+    if not isinstance(value, dict):
+        return None
+    raw = value.get(FIELD_REF_KEY)
+    if not isinstance(raw, str) or not raw.strip():
+        return None
+    return raw.strip()
 
 
 class LogicOperator(StrEnum):
@@ -49,7 +70,7 @@ class LogicOperator(StrEnum):
 
 
 def format_condition_label(field_name: str, operator: Operator, value: object) -> str:
-    """把条件渲染成人类可读文本，例如 `ROE >= 15%`。"""
+    """把条件渲染成人类可读文本，例如 `ROE >= 15%` 或 `MA20 > MA60`。"""
     definition = get_field(field_name)
     label = definition.label if definition else field_name
     unit = definition.unit if definition else ""
@@ -59,6 +80,12 @@ def format_condition_label(field_name: str, operator: Operator, value: object) -
 
     if operator in (Operator.RISING, Operator.FALLING, Operator.STABLE):
         return f"{label} {OPERATOR_LABELS[operator]}"
+
+    reference = field_reference_name(value)
+    if reference is not None:
+        referenced = get_field(reference)
+        other = referenced.label if referenced else reference
+        return f"{label} {operator.value} {other}"
 
     text = f"{label} {operator.value} {value}"
     return f"{text}{unit}" if unit else text

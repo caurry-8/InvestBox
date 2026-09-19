@@ -337,13 +337,38 @@ group     := { logic: "and" | "or" | "not", conditions: [rule, ...] }
 不可执行**不等于非法**：它们在语法上合法，校验时会返回
 `UNSUPPORTED_CONDITION` 并说明原因，而不是含糊地报「字段不存在」。
 
+技术条件连**字段间比较**都能表达，包括需求里给出的 `MA20 > MA60`：
+
+```json
+{ "field": "ma20", "operator": ">", "value": { "field_ref": "ma60" } }
+```
+
+它同样会在校验阶段以 `UNSUPPORTED_CONDITION` 明确拒绝执行 ——
+规则类型已就位，等 Phase 2B 实现指标计算后把 `executable` 置为 true 即可生效。
+
 ### operator
 
-| 分组 | 取值 |
-| --- | --- |
-| 数值比较 | `>` `>=` `<` `<=` `=` `between` |
-| 趋势判断 | `rising` `falling` `stable` `above` `below` |
-| 逻辑组合 | `and` `or` `not` |
+| 分组 | 取值 | 说明 |
+| --- | --- | --- |
+| 数值比较 | `>` `>=` `<` `<=` `=` `between` `above` `below` | `above` / `below` 是 `>` / `<` 的同义写法 |
+| 趋势状态 | `rising` `falling` `stable` | 只用于趋势字段，表达「状态」而非量级 |
+| 逻辑组合 | `and` `or` `not` | |
+
+> 量级比较（`above` / `below`）与状态判断（`rising` / `falling` / `stable`）刻意分开：
+> 趋势字段只回答「在涨 / 在跌 / 平稳」，不回答「涨了多少」。
+
+### value 的三种形态
+
+| 形态 | 例子 | 适用 |
+| --- | --- | --- |
+| 数值 | `{ "field": "roe", "operator": ">=", "value": 15 }` | 绝大多数条件 |
+| 区间数组 | `{ "field": "roe", "operator": "between", "value": [15, 40] }` | `between` |
+| 枚举字符串 | `{ "field": "macd", "operator": "=", "value": "golden_cross" }` | 声明了 `allowed_values` 的字段 |
+| 字段引用 | `{ "field": "ma20", "operator": ">", "value": { "field_ref": "ma60" } }` | 字段间比较，如 `MA20 > MA60` |
+
+字段是否接受数值比较由字段元数据里的 `numeric_comparable` 决定：
+MACD 两者都支持（`macd > 0` 与 `macd = golden_cross` 都合法），
+趋势字段为 `false`（只能取 `rising` / `falling` / `stable`）。
 
 ### 校验器
 
@@ -385,6 +410,17 @@ value 类型是否正确、数值范围是否合法、AND/OR/NOT 结构是否合
 ```
 
 另外返回 `rule_statistics`（每条条件在整个股票池上的通过 / 不通过数量）。
+
+关于结果条数，有三个字段，含义不同、不要混用：
+
+| 字段 | 含义 |
+| --- | --- |
+| `matched_count` | 符合条件的**总数**，**不受 `limit` 影响** |
+| `returned_count` | 本次实际返回的条数 |
+| `truncated` | 是否因为 `limit` 被截断 |
+
+这样即使用 `limit` 限制返回量，前端也能如实告诉用户「找到 9 只，本次展示前 3 只」，
+而不是把 3 说成总数。
 
 两条语义约定：
 

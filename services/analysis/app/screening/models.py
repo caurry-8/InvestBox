@@ -194,6 +194,9 @@ class ScreeningOutcome:
     """
 
     universe_size: int
+    #: 符合条件的**总数**，不受 limit 影响
+    matched_total: int
+    #: 本次返回的入选股票（可能已被 limit 截断）
     matched: tuple[StockEvaluation, ...]
     failed: tuple[StockEvaluation, ...]
     rule_statistics: tuple[RuleStatistic, ...]
@@ -204,7 +207,13 @@ class ScreeningResult:
     """筛选执行结果（对外返回的完整结构）。"""
 
     universe_size: int
+    #: 符合条件的总数。注意：它**不受** limit 影响，
+    #: 否则「找到 3 只」会在被截断时误导用户。
     matched_count: int
+    #: 本次实际返回的入选股票条数
+    returned_count: int
+    #: 是否因为 limit 而截断
+    truncated: bool
     matched: tuple[StockEvaluation, ...]
     failed: tuple[StockEvaluation, ...]
     rule_statistics: tuple[RuleStatistic, ...]
@@ -215,6 +224,8 @@ class ScreeningResult:
         return {
             "universe_size": self.universe_size,
             "matched_count": self.matched_count,
+            "returned_count": self.returned_count,
+            "truncated": self.truncated,
             "matched_stocks": [item.to_dict() for item in self.matched],
             "failed_stocks": [item.to_dict() for item in self.failed],
             "rule_statistics": [item.to_dict() for item in self.rule_statistics],

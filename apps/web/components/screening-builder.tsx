@@ -35,21 +35,36 @@ function nextId(): string {
   return `cond-${draftSeq}`;
 }
 
-function toValue(raw: string): unknown {
+/** 数值或字符串；空输入返回 null，表示「未填」，交由后端报 MISSING_VALUE。 */
+function toValue(raw: string): number | string | null {
   const trimmed = raw.trim();
   if (trimmed === "") return null;
   const numeric = Number(trimmed);
   return Number.isFinite(numeric) ? numeric : trimmed;
 }
 
+/** between 的端点必须是数字。 */
+function toFractional(raw: string): number | null {
+  const value = toValue(raw);
+  return typeof value === "number" ? value : null;
+}
+
 function toConditionNode(draft: DraftCondition): ScreeningConditionNode {
   const node: ScreeningConditionNode = { field: draft.field, operator: draft.operator };
+
+  // 这类 operator 不需要 value
   if (NO_VALUE_OPERATORS.has(draft.operator)) return node;
+
   if (draft.operator === "between") {
-    node.value = [toValue(draft.value), toValue(draft.value2)];
+    const low = toFractional(draft.value);
+    const high = toFractional(draft.value2);
+    // 端点没填全时不下发 value，让后端给出「between 需要两个数值」的明确错误
+    if (low !== null && high !== null) node.value = [low, high];
     return node;
   }
-  node.value = toValue(draft.value);
+
+  const value = toValue(draft.value);
+  if (value !== null) node.value = value;
   return node;
 }
 
@@ -481,6 +496,7 @@ export function ScreeningBuilder() {
 
           <p className={styles.summary}>
             在 {result.universe_size} 只股票中，找到 {result.matched_count} 只符合条件的股票
+            {result.truncated ? `（本次只展示前 ${result.returned_count} 只）` : ""}
           </p>
 
           {dataSource ? (

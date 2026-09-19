@@ -24,6 +24,8 @@ from app.screening.domain.rules import (
     Condition,
     RuleNode,
     count_conditions,
+    field_reference_name,
+    is_field_reference,
     iter_conditions,
     rule_depth,
 )
@@ -38,6 +40,20 @@ DEFAULT_MARKET = Market.CN
 #: 不需要 value 的 operator
 _NO_VALUE_OPERATORS: frozenset[Operator] = frozenset(
     {Operator.RISING, Operator.FALLING, Operator.STABLE}
+)
+
+#: 允许与「另一个字段」比较的 operator（例如 MA20 > MA60）。
+#: BETWEEN 不在此列：区间语义需要两个端点，用字段引用会变得含糊。
+_FIELD_REF_OPERATORS: frozenset[Operator] = frozenset(
+    {
+        Operator.GT,
+        Operator.GTE,
+        Operator.LT,
+        Operator.LTE,
+        Operator.EQ,
+        Operator.ABOVE,
+        Operator.BELOW,
+    }
 )
 
 
@@ -195,8 +211,26 @@ class ScreeningValidator:
         if operator in _NO_VALUE_OPERATORS:
             return []
 
+        # 字段间比较，例如 { "field": "ma20", "operator": ">", "value": { "field_ref": "ma60" } }
+        # 必须放在 BETWEEN 之前判断：否则字段引用会被当成区间端点而报出无关的区间错误。
+        if is_field_reference(value):
+            return self._validate_field_reference(condition, definition)
+
         if operator is Operator.BETWEEN:
             return self._validate_between(condition, definition)
+
+        if isinstance(value, dict):
+            return [
+                RuleIssue(
+                    codes.CODE_INVALID_VALUE_TYPE,
+                    f"{definition.label} {operator.value} 的 value 只能是数值、"
+                    f'枚举字符串或字段引用（形如 {{"field_ref": "字段名"}}），'
+                    f"当前为 {value!r}。",
+                    condition.path,
+                    field=definition.name,
+                    operator=operator.value,
+                )
+            ]
 
         if operator is Operator.EQ and isinstance(value, str):
             return self._validate_enum(condition, definition)
@@ -216,19 +250,21 @@ class ScreeningValidator:
             return [
                 RuleIssue(
                     codes.CODE_INVALID_VALUE_TYPE,
-                    f"{definition.label} {operator.value} 的 value 必须是数值，当前为 {value!r}。",
+                    f"{definition.label} {operator.value} 的 value 必须是数值或字段引用，"
+                    f"当前为 {value!r}。",
                     condition.path,
                     field=definition.name,
                     operator=operator.value,
                 )
             ]
 
-        if definition.allowed_values:
+        # 只表达状态的字段（趋势）不接受数值比较，只能用 allowed_values 里的枚举值
+        if not definition.numeric_comparable:
             allowed = "、".join(definition.allowed_values)
             return [
                 RuleIssue(
                     codes.CODE_INVALID_VALUE_TYPE,
-                    f"{definition.label} 需要枚举取值（{allowed}），不接受数值。",
+                    f"{definition.label} 只表达状态，取值只能是 {allowed}，不接受数值比较。",
                     condition.path,
                     field=definition.name,
                     operator=operator.value,
@@ -236,6 +272,59 @@ class ScreeningValidator:
             ]
 
         return self._validate_numeric_range(condition, definition, float(value))
+
+    def _validate_field_reference(
+        self, condition: Condition, definition: FieldDefinition
+    ) -> list[RuleIssue]:
+        """校验字段间比较（例如 `MA20 > MA60`）。"""
+        if condition.operator not in _FIELD_REF_OPERATORS:
+            return [
+                RuleIssue(
+                    codes.CODE_OPERATOR_NOT_ALLOWED,
+                    f"{definition.label} 不支持与其它字段比较"
+                    f"（operator {condition.operator.value!r}）。",
+                    condition.path,
+                    field=definition.name,
+                    operator=condition.operator.value,
+                )
+            ]
+
+        reference = field_reference_name(condition.value)
+        if reference is None:
+            return [
+                RuleIssue(
+                    codes.CODE_INVALID_VALUE_TYPE,
+                    '字段引用必须形如 {"field_ref": "字段名"}。',
+                    condition.path,
+                    field=definition.name,
+                    operator=condition.operator.value,
+                )
+            ]
+
+        referenced = get_field(reference)
+        if referenced is None:
+            return [
+                RuleIssue(
+                    codes.CODE_UNKNOWN_FIELD,
+                    f"字段引用指向了不存在的字段 {reference!r}。",
+                    condition.path,
+                    field=reference,
+                    operator=condition.operator.value,
+                )
+            ]
+
+        if not referenced.numeric_comparable:
+            return [
+                RuleIssue(
+                    codes.CODE_INVALID_VALUE_TYPE,
+                    f"{referenced.label} 只表达状态，不能参与数值比较。",
+                    condition.path,
+                    field=reference,
+                    operator=condition.operator.value,
+                )
+            ]
+
+        return []
 
     def _validate_enum(self, condition: Condition, definition: FieldDefinition) -> list[RuleIssue]:
         value = str(condition.value).strip()
