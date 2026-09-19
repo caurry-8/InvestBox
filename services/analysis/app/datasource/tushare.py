@@ -56,9 +56,23 @@ class TushareProvider(StockProvider):
     name = "tushare"
     is_live = True
 
-    def __init__(self, token: str | None, *, timeout: float = 15.0) -> None:
+    def __init__(
+        self,
+        token: str | None,
+        *,
+        timeout: float = 15.0,
+        transport: httpx.AsyncBaseTransport | None = None,
+    ) -> None:
+        """
+        Args:
+            token: Tushare Token，只从环境变量 / `.env` 读取。
+            timeout: 请求超时（秒）。
+            transport: 可选的 httpx transport。仅用于测试时注入 MockTransport，
+                生产路径保持 None 即使用 httpx 默认实现。
+        """
         self._token = (token or "").strip()
         self._timeout = timeout
+        self._transport = transport
         self._last_error: str | None = None
         #: 是否已经成功拉取过数据。只有真正取到数据才会声明 is_live=True，
         #: 避免「配了 Token」被误读成「已连通」。
@@ -81,7 +95,9 @@ class TushareProvider(StockProvider):
         }
 
         try:
-            async with httpx.AsyncClient(timeout=self._timeout) as client:
+            async with httpx.AsyncClient(
+                timeout=self._timeout, transport=self._transport
+            ) as client:
                 response = await client.post(TUSHARE_ENDPOINT, json=payload)
                 response.raise_for_status()
         except httpx.HTTPError as error:

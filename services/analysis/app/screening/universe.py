@@ -12,7 +12,9 @@ import json
 from functools import lru_cache
 from pathlib import Path
 
+from app.datasource.base import StockDataError
 from app.domain.stock import EXCHANGE_MARKET, Exchange
+from app.screening.codes import CODE_UNIVERSE_UNAVAILABLE
 from app.screening.models import DataSourceDescriptor, ScreeningTarget
 
 __all__ = [
@@ -33,8 +35,16 @@ _FALLBACK_WARNING = (
 )
 
 
-class MockUniverseError(RuntimeError):
-    """模拟数据文件不可用。接口层据此返回 503。"""
+class MockUniverseError(StockDataError):
+    """模拟数据文件不可用。
+
+    刻意继承 `StockDataError`：它和「股票数据源不可用」是同一类问题
+    （外部数据拿不到，属于可预期的 503，而不是 500）。
+    若哪天这个异常从别处漏出去，也能被统一的 StockDataError 处理器接住，
+    不会退化成「服务内部错误」。
+    """
+
+    code = CODE_UNIVERSE_UNAVAILABLE
 
 
 @lru_cache(maxsize=4)

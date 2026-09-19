@@ -12,6 +12,7 @@ from fastapi import FastAPI, Request
 from fastapi.encoders import jsonable_encoder
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
+from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from app.datasource.base import StockDataError
 
@@ -20,6 +21,21 @@ logger = logging.getLogger(__name__)
 CODE_VALIDATION_ERROR = "VALIDATION_ERROR"
 CODE_NOT_FOUND = "NOT_FOUND"
 CODE_INTERNAL_ERROR = "INTERNAL_ERROR"
+
+#: HTTP 状态码 -> 默认错误码
+_STATUS_CODES: dict[int, str] = {
+    400: "BAD_REQUEST",
+    401: "UNAUTHORIZED",
+    403: "FORBIDDEN",
+    404: CODE_NOT_FOUND,
+    405: "METHOD_NOT_ALLOWED",
+    409: "CONFLICT",
+    422: CODE_VALIDATION_ERROR,
+    429: "TOO_MANY_REQUESTS",
+    500: CODE_INTERNAL_ERROR,
+    502: "BAD_GATEWAY",
+    503: "SERVICE_UNAVAILABLE",
+}
 
 
 class ApiError(Exception):
@@ -68,6 +84,26 @@ def register_error_handlers(app: FastAPI) -> None:
                 "error": CODE_VALIDATION_ERROR,
                 "message": "请求参数不合法",
                 "details": {"errors": jsonable_encoder(exc.errors())},
+            },
+        )
+
+    @app.exception_handler(StarletteHTTPException)
+    async def _handle_http_exception(
+        _request: Request, exc: StarletteHTTPException
+    ) -> JSONResponse:
+        """把 FastAPI / Starlette 抛出的 HTTPException 也纳入统一结构。
+
+        默认情况下 FastAPI 返回的是 `{"detail": ...}`，与本项目
+        `{error, message}` 的约定不一致 —— 例如访问一个不存在的路由时。
+        """
+        if isinstance(exc.detail, dict) and "error" in exc.detail:
+            return JSONResponse(status_code=exc.status_code, content=exc.detail)
+
+        return JSONResponse(
+            status_code=exc.status_code,
+            content={
+                "error": _STATUS_CODES.get(exc.status_code, f"HTTP_{exc.status_code}"),
+                "message": str(exc.detail),
             },
         )
 
