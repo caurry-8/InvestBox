@@ -1,7 +1,6 @@
 "use client";
 
 import type {
-  ScreeningConditionNode,
   ScreeningDataSourceInfo,
   ScreeningFieldDefinition,
   ScreeningFieldsResponse,
@@ -13,78 +12,19 @@ import type {
 import { SCREENING_UNIVERSES } from "@investbox/shared";
 import { useCallback, useEffect, useMemo, useState } from "react";
 
+import {
+  buildRule,
+  createIdFactory,
+  draftsFromRule,
+  NO_VALUE_OPERATORS,
+  type DraftCondition,
+} from "@/lib/screening-rule";
+
 import styles from "./screening-builder.module.css";
 
 const API_BASE_URL = process.env.NEXT_PUBLIC_API_BASE_URL ?? "http://localhost:4000";
 
-/** 不需要 value 的 operator */
-const NO_VALUE_OPERATORS = new Set(["rising", "falling", "stable"]);
-
-interface DraftCondition {
-  id: string;
-  field: string;
-  operator: string;
-  value: string;
-  /** between 的第二个端点 */
-  value2: string;
-}
-
-let draftSeq = 0;
-function nextId(): string {
-  draftSeq += 1;
-  return `cond-${draftSeq}`;
-}
-
-/** 数值或字符串；空输入返回 null，表示「未填」，交由后端报 MISSING_VALUE。 */
-function toValue(raw: string): number | string | null {
-  const trimmed = raw.trim();
-  if (trimmed === "") return null;
-  const numeric = Number(trimmed);
-  return Number.isFinite(numeric) ? numeric : trimmed;
-}
-
-/** between 的端点必须是数字。 */
-function toFractional(raw: string): number | null {
-  const value = toValue(raw);
-  return typeof value === "number" ? value : null;
-}
-
-function toConditionNode(draft: DraftCondition): ScreeningConditionNode {
-  const node: ScreeningConditionNode = { field: draft.field, operator: draft.operator };
-
-  // 这类 operator 不需要 value
-  if (NO_VALUE_OPERATORS.has(draft.operator)) return node;
-
-  if (draft.operator === "between") {
-    const low = toFractional(draft.value);
-    const high = toFractional(draft.value2);
-    // 端点没填全时不下发 value，让后端给出「between 需要两个数值」的明确错误
-    if (low !== null && high !== null) node.value = [low, high];
-    return node;
-  }
-
-  const value = toValue(draft.value);
-  if (value !== null) node.value = value;
-  return node;
-}
-
-function buildRule(drafts: DraftCondition[]): ScreeningGroupNode {
-  return { logic: "and", conditions: drafts.map(toConditionNode) };
-}
-
-/** 判断解析出来的规则能否无损地展开成当前原型的「扁平 AND」编辑形态。 */
-function flattenableLeaves(rule: ScreeningGroupNode | null): ScreeningConditionNode[] | null {
-  if (!rule) return null;
-  const logic = rule.logic ?? "and";
-  if (logic !== "and") return null;
-
-  const leaves: ScreeningConditionNode[] = [];
-  for (const node of rule.conditions) {
-    if ("conditions" in node) return null;
-    leaves.push(node);
-  }
-  return leaves.length > 0 ? leaves : null;
-}
+const nextId = createIdFactory();
 
 async function readError(response: Response): Promise<{ message: string; details: unknown }> {
   try {
@@ -269,8 +209,8 @@ export function ScreeningBuilder() {
   }, [parseText]);
 
   const applyParsed = useCallback(() => {
-    const leaves = flattenableLeaves(parsed?.rule ?? null);
-    if (!leaves) {
+    const nextDrafts = draftsFromRule(parsed?.rule ?? null, nextId);
+    if (!nextDrafts) {
       setParseError(
         "解析结果里含有嵌套逻辑（OR / NOT），当前原型的条件编辑器只支持扁平 AND，无法无损填入。可以直接点击「直接执行该规则」。",
       );
@@ -278,19 +218,7 @@ export function ScreeningBuilder() {
     }
 
     setParseError(null);
-    setDrafts(
-      leaves.map((leaf) => {
-        const isRange = Array.isArray(leaf.value);
-        const range = isRange ? (leaf.value as unknown[]) : [];
-        return {
-          id: nextId(),
-          field: leaf.field,
-          operator: leaf.operator,
-          value: isRange ? String(range[0] ?? "") : leaf.value === undefined ? "" : String(leaf.value),
-          value2: isRange ? String(range[1] ?? "") : "",
-        };
-      }),
-    );
+    setDrafts(nextDrafts);
   }, [parsed]);
 
   const runParsed = useCallback(() => {

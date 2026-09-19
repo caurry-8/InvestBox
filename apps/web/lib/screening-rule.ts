@@ -1,0 +1,160 @@
+/**
+ * 筛选器原型的纯逻辑：把「编辑器里的一行条件」转成 Screening DSL。
+ *
+ * 刻意从组件里抽出来：这段逻辑（取值类型判定、between、空值处理、
+ * 嵌套规则能否无损展开）是前端最容易出错的地方，必须能被独立测试，
+ * 而不是只能靠肉眼看页面。
+ *
+ * 这里不依赖 React，也不发请求，全是纯函数。
+ */
+
+import type {
+  ScreeningConditionNode,
+  ScreeningFieldReference,
+  ScreeningGroupNode,
+  ScreeningRuleNode,
+} from "@investbox/shared";
+
+/** 不需要 value 的 operator */
+export const NO_VALUE_OPERATORS: ReadonlySet<string> = new Set([
+  "rising",
+  "falling",
+  "stable",
+]);
+
+/** 编辑器里的一行条件（值都是字符串，因为来自 input） */
+export interface DraftCondition {
+  id: string;
+  field: string;
+  operator: string;
+  /** between 时为下界 */
+  value: string;
+  /** 仅 between 使用：上界 */
+  value2: string;
+}
+
+/** 生成自增 id 的工厂；抽出来是为了让测试拿到确定性的 id。 */
+export function createIdFactory(prefix = "cond"): () => string {
+  let seq = 0;
+  return () => {
+    seq += 1;
+    return `${prefix}-${seq}`;
+  };
+}
+
+/**
+ * 把输入框里的字符串转成 DSL 取值。
+ *
+ * 空输入返回 null，表示「未填」——此时**不下发** value，
+ * 让后端给出 MISSING_VALUE 这种明确错误，而不是前端自己编一个 0。
+ */
+export function toValue(raw: string): number | string | null {
+  const trimmed = raw.trim();
+  if (trimmed === "") return null;
+
+  const numeric = Number(trimmed);
+  return Number.isFinite(numeric) ? numeric : trimmed;
+}
+
+/** between 的端点必须是数字。 */
+export function toFractional(raw: string): number | null {
+  const value = toValue(raw);
+  return typeof value === "number" ? value : null;
+}
+
+/** 一行条件 → DSL 叶子节点。 */
+export function toConditionNode(draft: DraftCondition): ScreeningConditionNode {
+  const node: ScreeningConditionNode = { field: draft.field, operator: draft.operator };
+
+  if (NO_VALUE_OPERATORS.has(draft.operator)) return node;
+
+  if (draft.operator === "between") {
+    const low = toFractional(draft.value);
+    const high = toFractional(draft.value2);
+    // 端点没填全时不下发 value，交给后端报「between 需要两个数值」
+    if (low !== null && high !== null) node.value = [low, high];
+    return node;
+  }
+
+  const value = toValue(draft.value);
+  if (value !== null) node.value = value;
+  return node;
+}
+
+/** 多行条件 → 顶层的扁平 AND 规则。 */
+export function buildRule(drafts: DraftCondition[]): ScreeningGroupNode {
+  return { logic: "and", conditions: drafts.map(toConditionNode) };
+}
+
+/**
+ * 判断解析结果能否**无损**展开成扁平 AND 编辑形态。
+ *
+ * 只要出现嵌套组或非 and 逻辑，展开就会改变语义（例如把
+ * `A AND (B OR C)` 拍平会变成 `A AND B AND C`），因此返回 null 让调用方
+ * 明确告知用户，而不是悄悄改掉人家的条件。
+ */
+export function flattenableLeaves(rule: ScreeningGroupNode | null): ScreeningConditionNode[] | null {
+  if (!rule) return null;
+  if ((rule.logic ?? "and") !== "and") return null;
+
+  const leaves: ScreeningConditionNode[] = [];
+  for (const node of rule.conditions) {
+    if ("conditions" in node) return null;
+    leaves.push(node);
+  }
+  return leaves.length > 0 ? leaves : null;
+}
+
+function isRange(value: unknown): value is number[] {
+  return Array.isArray(value);
+}
+
+function isFieldReference(value: unknown): value is ScreeningFieldReference {
+  return typeof value === "object" && value !== null && "field_ref" in value;
+}
+
+/** 把 DSL 叶子节点的取值还原成输入框里的字符串。 */
+export function valueToDraftTexts(
+  node: ScreeningConditionNode,
+): { value: string; value2: string } {
+  const raw = node.value;
+
+  if (raw === undefined || raw === null) return { value: "", value2: "" };
+
+  if (isRange(raw)) {
+    return { value: String(raw[0] ?? ""), value2: String(raw[1] ?? "") };
+  }
+
+  if (isFieldReference(raw)) {
+    // 字段引用无法在当前的输入框里表达，原样展示便于用户看到
+    return { value: String(raw.field_ref), value2: "" };
+  }
+
+  return { value: String(raw), value2: "" };
+}
+
+/**
+ * 把解析出来的规则转成编辑器行。
+ * 无法无损展开时返回 null。
+ */
+export function draftsFromRule(
+  rule: ScreeningGroupNode | null,
+  makeId: () => string,
+): DraftCondition[] | null {
+  const leaves = flattenableLeaves(rule);
+  if (!leaves) return null;
+
+  return leaves.map((leaf) => {
+    const texts = valueToDraftTexts(leaf);
+    return {
+      id: makeId(),
+      field: leaf.field,
+      operator: leaf.operator,
+      value: texts.value,
+      value2: texts.value2,
+    };
+  });
+}
+
+/** 供调用方做类型收窄用（与 DSL 的节点联合类型保持一致）。 */
+export type Node = ScreeningRuleNode;

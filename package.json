@@ -15,6 +15,7 @@
     "build:shared": "npm run build --workspace @investbox/shared",
     "dev:web": "npm run build:shared && npm run dev --workspace @investbox/web",
     "dev:api": "npm run build:shared && npm run dev --workspace @investbox/api",
+    "test": "npm run test --workspace @investbox/api && npm run test --workspace @investbox/web",
     "build": "npm run build:shared && npm run build --workspace @investbox/api && npm run build --workspace @investbox/web",
     "lint": "npm run lint --workspace @investbox/api && npm run lint --workspace @investbox/web",
     "typecheck": "npm run build:shared && npm run typecheck --workspace @investbox/api && npm run typecheck --workspace @investbox/web"
