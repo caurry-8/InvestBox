@@ -44,6 +44,16 @@ function readPositiveInt(name: string, fallback: number): number {
   return parsed;
 }
 
+/** 解析逗号分隔的 origin 列表。 */
+function readOrigins(name: string, fallback: string): readonly string[] {
+  const raw = process.env[name];
+  const source = raw === undefined || raw.trim() === "" ? fallback : raw;
+  return source
+    .split(",")
+    .map((item) => item.trim())
+    .filter((item) => item.length > 0);
+}
+
 /**
  * 服务运行配置。
  * 所有配置项均有安全的默认值，缺少外部依赖时不写死任何密钥也能启动。
@@ -51,7 +61,17 @@ function readPositiveInt(name: string, fallback: number): number {
 export const config = {
   env: readString("NODE_ENV", "development"),
   port: readPort("API_PORT", 4000),
-  corsOrigin: readString("API_CORS_ORIGIN", "http://localhost:3000"),
+  /**
+   * 允许跨域的前端地址（逗号分隔）。
+   *
+   * 默认同时允许 localhost 与 127.0.0.1：它们是**不同的 origin**，
+   * 而两者都能打开本地开发服务器。只允许其一会让另一种写法下的
+   * 所有接口调用被浏览器静默拦截，非常难排查。
+   */
+  corsOrigins: readOrigins(
+    "API_CORS_ORIGIN",
+    "http://localhost:3000,http://127.0.0.1:3000",
+  ),
   database: {
     host: readString("POSTGRES_HOST", "localhost"),
     port: readPort("POSTGRES_PORT", 5432),

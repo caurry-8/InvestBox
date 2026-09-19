@@ -27,7 +27,7 @@ from app.screening import codes
 from app.screening.domain.fields import list_fields
 from app.screening.domain.operators import OPERATOR_LABELS, Operator
 from app.screening.engine import ScreeningEngine
-from app.screening.models import ScreeningResult
+from app.screening.models import DataSourceDescriptor, ScreeningResult
 from app.screening.parser.base import ParserUnavailableError, ScreeningParser
 from app.screening.universe import MockUniverseError, load_mock_universe
 from app.screening.validator import ScreeningValidator
@@ -56,7 +56,11 @@ ParserDep = Annotated[ScreeningParser, Depends(get_screening_parser)]
 
 @router.get("/fields", summary="筛选字段与 operator 注册表")
 async def list_screening_fields() -> dict[str, object]:
-    """返回全部字段定义，供前端渲染条件编辑器和提示可用取值。"""
+    """返回全部字段定义，供前端渲染条件编辑器和提示可用取值。
+
+    同时返回当前股票池的数据来源说明 —— 让前端在**用户动手筛选之前**
+    就能看到「这是模拟数据」，而不是等执行完才告知。
+    """
     fields = [field.to_dict() for field in list_fields()]
 
     operators = [
@@ -67,10 +71,22 @@ async def list_screening_fields() -> dict[str, object]:
         for operator in sorted(Operator, key=lambda item: item.value)
     ]
 
+    try:
+        _, data_source = load_mock_universe()
+        source_payload = data_source.to_dict()
+    except MockUniverseError as error:
+        source_payload = DataSourceDescriptor(
+            kind="unavailable",
+            provider="mock-metrics",
+            is_live=False,
+            message=f"筛选数据当前不可用：{error}",
+        ).to_dict()
+
     return {
         "fields": fields,
         "operators": operators,
         "executable_kinds": ["numeric"],
+        "data_source": source_payload,
         "note": (
             "kind 为 trend / technical 的字段当前只建立了规则类型，"
             "尚未实现计算，校验时会返回 UNSUPPORTED_CONDITION。"

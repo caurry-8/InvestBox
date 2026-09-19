@@ -208,6 +208,12 @@ export interface ScreeningFieldsResponse {
   fields: ScreeningFieldDefinition[];
   operators: ScreeningOperatorDefinition[];
   executable_kinds: ScreeningFieldKind[];
+  /**
+   * 当前股票池的数据来源。
+   * 放在这里是为了让前端在**用户动手筛选之前**就能提示「这是模拟数据」，
+   * 而不是等执行完才告知。
+   */
+  data_source: ScreeningDataSourceInfo;
   note: string;
 }
 

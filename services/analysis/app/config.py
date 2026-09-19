@@ -24,7 +24,15 @@ class Settings(BaseSettings):
 
     app_env: str = "development"
     analysis_port: int = 8000
-    analysis_cors_origin: str = "http://localhost:3000"
+    #: 允许跨域的前端地址，逗号分隔。
+    #: 默认同时放行 localhost 与 127.0.0.1 —— 它们是不同的 origin，
+    #: 但都能打开本地开发服务器，只放行一个会让另一种写法静默失败。
+    analysis_cors_origin: str = "http://localhost:3000,http://127.0.0.1:3000"
+
+    @property
+    def cors_origins(self) -> list[str]:
+        """把逗号分隔的 origin 拆成列表。"""
+        return [item.strip() for item in self.analysis_cors_origin.split(",") if item.strip()]
 
     # ---------------------------------------------------------- 股票数据源
     #: 首选数据源：local（本地样本）| tushare（真实在线）

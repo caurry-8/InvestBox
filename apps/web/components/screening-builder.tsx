@@ -226,7 +226,14 @@ export function ScreeningBuilder() {
     void submit(parsed.rule);
   }, [parsed, submit]);
 
-  const dataSource: ScreeningDataSourceInfo | null = result?.data_source ?? null;
+  /**
+   * 数据来源说明。
+   *
+   * 优先用本次筛选结果里的（最新状态），没有结果时退回字段注册表里的
+   * —— 目的是让用户在**动手筛选之前**就能看到「这是模拟数据」。
+   */
+  const dataSource: ScreeningDataSourceInfo | null =
+    result?.data_source ?? meta?.data_source ?? null;
 
   return (
     <div className={styles.container}>
@@ -298,6 +305,13 @@ export function ScreeningBuilder() {
       {/* ------------------------------------------------ 条件编辑 */}
       <section className={styles.block}>
         <h2 className={styles.blockTitle}>筛选条件</h2>
+
+        {dataSource ? (
+          <p className={styles.notice} data-testid="screening-data-source">
+            筛选数据来源：{dataSource.provider}（{dataSource.kind}，is_live=
+            {String(dataSource.is_live)}）—— {dataSource.message}
+          </p>
+        ) : null}
 
         {metaError ? (
           <p className={styles.error} role="alert">
@@ -426,13 +440,6 @@ export function ScreeningBuilder() {
             在 {result.universe_size} 只股票中，找到 {result.matched_count} 只符合条件的股票
             {result.truncated ? `（本次只展示前 ${result.returned_count} 只）` : ""}
           </p>
-
-          {dataSource ? (
-            <p className={styles.note} data-testid="screening-data-source">
-              数据来源：{dataSource.provider}（{dataSource.kind}，is_live={String(dataSource.is_live)}）
-              —— {dataSource.message}
-            </p>
-          ) : null}
 
           {result.matched_stocks.length === 0 ? (
             <p className={styles.hint}>没有股票满足全部条件。可以放宽阈值或减少条件。</p>
