@@ -82,6 +82,26 @@ class TestSuccessfulLoad:
         assert descriptor.is_live is False
         assert all(target.metrics for target in targets)
 
+    def test_metrics_are_read_only(self, tmp_dir: Path) -> None:
+        """股票池是进程级缓存的，指标必须是只读映射。
+
+        否则任何一个调用方原地改一下 metrics，就会污染之后所有请求的数据，
+        而且这种 bug 极难复现（只在特定请求顺序下出现）。
+        """
+        targets, _ = load_mock_universe(write_stock_pool(tmp_dir, valid_pool()))
+        metrics = targets[0].metrics
+
+        with pytest.raises(TypeError):
+            metrics["roe"] = 0.0  # type: ignore[index]
+
+    def test_repeated_loads_share_the_same_targets(self) -> None:
+        """确认缓存生效（每次请求重新解析 JSON 会成为不必要的开销）。"""
+        first, _ = load_mock_universe()
+        second, _ = load_mock_universe()
+        # 列表本身是新的，但内部对象复用
+        assert first is not second
+        assert first[0] is second[0]
+
 
 class TestLoadFailures:
     """任何一种数据损坏都必须抛 MockUniverseError，而不是静默降级。"""

@@ -31,7 +31,11 @@ yarn-error.log*
 .pnpm-debug.log*
 
 # env files (can opt-in for committing if needed)
+# 注意：`.env*` 会连 `.env.example` 一起忽略，而嵌套 .gitignore 的规则
+# 会覆盖根目录的 `!.env.example` 例外 —— 必须在这里显式取反，
+# 否则 README 里的 `cp apps/web/.env.example apps/web/.env` 在全新克隆上会失败。
 .env*
+!.env.example
 
 # vercel
 .vercel

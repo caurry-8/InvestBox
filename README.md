@@ -56,9 +56,11 @@ InvestBox/
 ├─ apps/
 │  ├─ web/                          # Next.js 前端
 │  │  ├─ app/                       # App Router 页面
-│  │  └─ components/                # 客户端组件
-│  │     ├─ stock-search.tsx        # 股票搜索界面
-│  │     └─ screening-builder.tsx   # 筛选器原型（条件编辑 + 结果解释）
+│  │  ├─ components/                # 客户端组件（渲染 + 请求）
+│  │  │  ├─ stock-search.tsx        # 股票搜索界面
+│  │  │  └─ screening-builder.tsx   # 筛选器原型（条件编辑 + 结果解释）
+│  │  └─ lib/                       # 可独立测试的纯逻辑
+│  │     └─ screening-rule.ts       # 编辑器行 ↔ Screening DSL 的转换
 │  └─ api/                          # Node.js API 服务
 │     ├─ src/
 │     │  ├─ index.ts                # 进程入口（监听 / 优雅退出）
@@ -170,6 +172,31 @@ cd services/analysis && source .venv/Scripts/activate \
 
 > 前端依赖 **API 服务**，API 又依赖 **分析服务**。
 > 三个都启动后才能搜到结果 / 执行筛选；分析服务未启动时，API 会返回 503 而不是崩溃。
+
+---
+
+## 开发环境注意事项
+
+### `localhost` 与 `127.0.0.1` 是两个不同的 origin
+
+两个地址都会被人习惯性地使用，但它们在浏览器眼里是**不同来源**。
+如果不做处理，用 `127.0.0.1:3000` 打开会出现「页面看起来完全正常，
+但所有交互都没反应」——非常难排查。本项目已经处理好两处，这里记录原因：
+
+| 需要处理的地方 | 不做会怎样 | 当前做法 |
+| --- | --- | --- |
+| API 的 CORS 白名单 | 所有接口调用被浏览器拦截 | `API_CORS_ORIGIN` 支持逗号分隔的多个 origin，默认同时放行两者 |
+| Next.js 的 dev 资源 | **客户端 bundle 不加载 → 页面完全没水合**，输入框能打字却毫无反应 | `next.config.ts` 的 `allowedDevOrigins`（仅开发环境生效） |
+
+> 如果日后再遇到「页面渲染正常但点了没反应」，先看前端控制台与
+> `next dev` 的输出里有没有 `Blocked cross-origin request` ——
+> 那通常意味着缺少 `allowedDevOrigins` 配置。
+
+### 前端逻辑要可测
+
+把纯逻辑放在 `apps/web/lib/`，组件只负责渲染与请求。
+`lib/screening-rule.ts` 就是「编辑器行 ↔ Screening DSL」的转换逻辑，
+用 Node 内置 `node:test` 测试，不引入 vitest / jest。
 
 ---
 
@@ -453,7 +480,10 @@ value 类型是否正确、数值范围是否合法、AND/OR/NOT 结构是否合
 共 16 只标的，全部是**人工编造的测试数据**。
 
 - `_meta.kind = "mock"`、`_meta.is_live = false`
-- 每次筛选响应都会带 `data_source`，把上述标记原样透出
+- **`GET /screening/fields` 与每次筛选响应都会带 `data_source`**，
+  因此前端在用户「动手筛选之前」就已经提示了这是模拟数据，
+  而不是等执行完才告知
+- 股票池是进程级缓存的，指标以只读映射暴露，避免被调用方改坏
 - 不提供任何技术指标数值（避免出现类似真实行情的数据）
 
 ### API
@@ -491,8 +521,8 @@ value 类型是否正确、数值范围是否合法、AND/OR/NOT 结构是否合
 | `npm run dev:web` / `npm run dev:api` | 启动开发服务器 |
 | `npm run lint` | ESLint 检查 web + api |
 | `npm run typecheck` | TypeScript 类型检查（shared + api + web） |
+| `npm test` | 跑 api 与 web 的测试（Node 内置 `node:test`） |
 | `npm run build` | 构建 shared → api → web |
-| `npm run test --workspace @investbox/api` | API 层测试（Node 内置 `node:test`，含筛选代理） |
 
 分析服务（在 `services/analysis` 下）：
 
@@ -516,6 +546,8 @@ value 类型是否正确、数值范围是否合法、AND/OR/NOT 结构是否合
 6. **搜索**：保持在 `services/analysis/app/search/`，必须确定性、可解释，禁止引入大模型。
 7. **数据库**：新增表结构按 `database/init/00N_xxx.sql` 递增编号追加，不修改历史脚本。
 8. **前端**：页面在 `apps/web/app/`，可复用组件在 `apps/web/components/`。
+   可测试的纯逻辑放 `apps/web/lib/`，组件不要塞业务规则。
+   前端**只与 Node API 通信**，不直连 Python 分析服务。
 9. **筛选引擎**：
    - 新字段一律在 `screening/domain/fields.py` 注册，不要在引擎里写 if/else 分支。
    - 执行器必须**可解释**：返回逐条条件的判断结果，不能只给 true/false。

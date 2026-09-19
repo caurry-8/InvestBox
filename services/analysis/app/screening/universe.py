@@ -11,6 +11,7 @@ from __future__ import annotations
 import json
 from functools import lru_cache
 from pathlib import Path
+from types import MappingProxyType
 
 from app.datasource.base import StockDataError
 from app.domain.stock import EXCHANGE_MARKET, Exchange
@@ -113,7 +114,10 @@ def _load(path: Path) -> tuple[tuple[ScreeningTarget, ...], DataSourceDescriptor
                 name=name,
                 market=EXCHANGE_MARKET[exchange],
                 exchange=exchange,
-                metrics=metrics,
+                # 转成只读映射：股票池是**进程级缓存**的，
+                # 一旦有调用方原地修改 metrics，就会污染之后所有请求的数据。
+                # 只读映射让这个约束由运行时保证，而不只是写在类型注解里。
+                metrics=MappingProxyType(metrics),
             )
         )
 
