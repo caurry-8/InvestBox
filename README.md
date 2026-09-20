@@ -2,7 +2,7 @@
 
 AI 股票研究与智能选股平台。
 
-- **当前阶段：Phase 2B-1 — A 股日线行情数据层（可替换的 Quote Provider）。**
+- **当前阶段：Phase 2B-2A — 纯技术指标计算层（MA / MACD / RSI，尚未接入筛选引擎）。**
 - **当前市场：仅 A 股（CN）**，港股 / 美股为后续扩展预留（数据模型已支持）。
 - **核心方向**：智能选股、财务分析、技术分析、估值、风险识别、AI 研究。
 
@@ -14,8 +14,9 @@ AI 股票研究与智能选股平台。
 > 三类数据都会在接口响应里明确标记（`data_source.is_live` / `kind`），
 > 请勿用于任何投资决策。
 >
-> **本阶段没有计算任何技术指标**：MA20 / MA60 / MACD / RSI 等一个都没有实现，
-> 行情接口只返回数据源给出的原始 OHLCV。
+> **技术指标已能计算，但没有对外接口、也没有接入筛选**：计算层只用单元测试验证，
+> 行情接口仍然只返回原始 OHLCV；`/screening/run` 里的技术字段依旧不可执行。
+> 另外**未做复权**，指标基于原始价格（`price_basis = raw`）。
 
 ## 第一原则
 
@@ -25,8 +26,9 @@ AI 负责理解  →  把自然语言变成结构化筛选规则
 ```
 
 大模型**永远不参与**「某只股票是否进入结果」的判断。
-Phase 2A 甚至还没有接入真实 LLM：自然语言解析走的是确定性的 mock parser，
+自然语言解析目前走的是确定性的 mock parser，还没有接入真实 LLM，
 以免把「模型输出不稳定」的问题混进筛选核心。
+技术指标同样如此：全部由确定性算法算出，不含任何模型成分。
 
 ## 各阶段范围
 
@@ -35,12 +37,16 @@ Phase 2A 甚至还没有接入真实 LLM：自然语言解析走的是确定性�
 **Phase 2A**：Screening DSL、字段 / operator 体系、规则校验器、
 确定性筛选执行器、自然语言解析接口（mock）、筛选 API 与前端筛选器原型。
 
-**Phase 2B-1（当前）**：独立的 Quote 领域模型与 `QuoteProvider` 抽象、
+**Phase 2B-1**：独立的 Quote 领域模型与 `QuoteProvider` 抽象、
 Tushare 日线 Provider、本地样本行情 Provider、日线行情 API
 （真实源与样本源走**同一套接口**）。
 
-**尚未包含**：技术指标计算（MA20 / MA60 / MACD / RSI / KDJ）、支撑位 / 压力位、
-趋势判断、复权处理、财务数据库、真实财务指标（PE / PB / ROE）、
+**Phase 2B-2A（当前）**：纯技术指标计算层 `DailyQuote[] → TechnicalMetrics`
+（MA20 / MA60 及趋势、MACD DIF / DEA / Histogram / 金叉死叉、RSI14、
+成交量与成交量均线）。**只做计算，不接筛选、不新增 API。**
+
+**尚未包含**：把技术指标接入筛选引擎、支撑位 / 压力位、趋势形态判断、
+复权处理、财务数据库、真实财务指标（PE / PB / ROE）、
 综合评分、买卖建议、新闻分析、回测、投资组合、真实 LLM 接入、
 港股 / 美股数据、业务数据落库。
 
@@ -106,6 +112,10 @@ InvestBox/
 │     │  │  ├─ aliases.py           # 本地维护的别名表
 │     │  │  ├─ seed_a_share.json    # 本地样本股票（56 只）
 │     │  │  └─ seed_daily_quotes.json  # ⚠️ 样本日线行情（5 只 × 30 个交易日）
+│     │  ├─ indicators/            # 技术指标计算层（Phase 2B-2A）
+│     │  │  ├─ models.py           # TechnicalMetrics + 枚举 + 输入错误
+│     │  │  ├─ series.py           # 纯数列数学：SMA / EMA / RSI / MACD 信号
+│     │  │  └─ technical.py        # 输入校验 + compute_technical_metrics
 │     │  ├─ search/
 │     │  │  ├─ pinyin.py            # 拼音 / 首字母计算
 │     │  │  └─ engine.py            # 确定性搜索引擎
@@ -120,6 +130,7 @@ InvestBox/
 │     │  │  └─ codes.py            # 错误码 / 提示码
 │     │  └─ routers/{health,stocks,screening}.py
 │     ├─ tests/                     # pytest 测试
+│     │  └─ fixtures/               # 指标测试用的确定性行情 fixture（非真实行情）
 │     ├─ requirements.txt / requirements-dev.txt
 │     └─ pyproject.toml             # ruff / pytest 配置
 ├─ packages/shared/                 # 跨服务共享类型与常量
@@ -464,6 +475,132 @@ GET /stocks/{symbol}/daily?days=120&start_date=2026-01-01&end_date=2026-09-18
 
 ---
 
+## 技术指标计算（Phase 2B-2A）
+
+### 数据流
+
+```text
+DailyQuote[]  →  compute_technical_metrics  →  TechnicalMetrics
+```
+
+`services/analysis/app/indicators/`：
+
+| 文件 | 职责 |
+| --- | --- |
+| `models.py` | `TechnicalMetrics`、`TrendState` / `MacdSignal` / `PriceBasis`、`IndicatorInputError` |
+| `series.py` | 纯数列数学：SMA / EMA / Wilder RSI / DIF-DEA 交叉判定 |
+| `technical.py` | 输入校验 + `compute_technical_metrics`（固定参数与可用性门槛） |
+
+**纯计算层**：不联网、不读配置、不写库、不调用大模型、不做主观判断。
+给定同一份输入，输出永远一致。
+
+> **本阶段刻意不接筛选**：`screening/domain/fields.py` 里技术字段的 `executable`
+> 仍是 `false`，`/screening/run` 的行为与 Phase 2A 完全一致。
+> 也**没有新增任何 API** —— 指标目前只通过单元测试验证。
+
+### 固定参数
+
+| 指标 | 参数 |
+| --- | --- |
+| 均线 | MA20 / MA60，简单移动平均 |
+| MACD | fast 12 / slow 26 / signal 9 |
+| RSI | 14，Wilder 平滑 |
+| 成交量均线 | 20 日简单移动平均 |
+
+价格口径固定为 `raw`（**未复权**）。本模块不读取复权因子，也不自己推导复权价。
+
+### 输出字段与可用性门槛
+
+`TechnicalMetrics` 输出的是**标量**（最新交易日一条），不是序列。
+数据不足时对应字段为 `None` —— 绝不用不足的数据冒充 N 日指标：
+
+| 字段 | 类型 | 可用门槛（K 线根数） |
+| --- | --- | --- |
+| `ma20` | `float \| None` | ≥ 20 |
+| `ma60` | `float \| None` | ≥ 60 |
+| `ma20_trend` | `rising` / `falling` / `stable` | ≥ 21（需要两个 MA 值才能比较） |
+| `ma60_trend` | 同上 | ≥ 61 |
+| `macd_dif` / `macd_dea` / `macd` | `float \| None` | ≥ 34 |
+| `macd_signal` | `golden_cross` / `death_cross` / `none` | ≥ 35（还要前一日的 DIF/DEA） |
+| `rsi` | `float \| None` | ≥ 15 |
+| `volume` | `float \| None` | ≥ 1 |
+| `volume_ma20` | `float \| None` | ≥ 20 |
+
+另含 `symbol` / `trade_date` / `bar_count` / `price_basis` 四个元信息字段。
+**同一个字段不会出现数字与字符串混用**。
+
+### 计算口径
+
+**均线趋势**：只看最新两个有效 MA，`变大 → rising`、`变小 → falling`、`相等 → stable`。
+不引入斜率阈值、百分比阈值或 AI 判断。
+
+**MACD**：
+
+```text
+DIF       = EMA12 − EMA26
+DEA       = EMA9(DIF)
+macd      = 2 × (DIF − DEA)      ← Histogram，固定含义
+```
+
+`macd` 数值字段**始终**表示 Histogram，不会有时表示 DIF。
+三者同时输出（`macd_dif` / `macd_dea` / `macd`），不存在歧义。
+
+**EMA 初始化规则**（`series.py` 中有注释，测试逐条钉住）：
+
+- 取**第一组完整的 N 个有效值**的简单平均作为初始 EMA；
+- 之后 `EMA_t = v_t × k + EMA_{t-1} × (1 − k)`，`k = 2 / (N + 1)`。
+
+刻意**不**采用「第一个值作为 EMA 初值」的常见写法：那种初始化会让前期数值
+严重偏离真实水平，且同一指标换个起点就换个值，无法解释也无法测试。
+
+**金叉 / 死叉**（比较的是 `DIF − DEA` 的符号变化）：
+
+- 前一日 `DIF <= DEA` 且当日 `DIF > DEA` → `golden_cross`
+- 前一日 `DIF >= DEA` 且当日 `DIF < DEA` → `death_cross`
+- 其余 → `none`
+
+因此**连续多日位于 DEA 上方时只有穿越当天是金叉**，之后每天都是 `none` ——
+金叉是事件，不是状态。
+
+**RSI14**（Wilder 平滑）：前 14 个涨跌幅的算术平均建立初始平均涨幅 / 跌幅，
+之后按 `avg_t = (avg_{t-1} × 13 + 今日值) / 14` 递推。
+
+| 情况 | RSI |
+| --- | --- |
+| 平均跌幅为 0（只涨不跌） | `100` |
+| 平均涨幅为 0（只跌不涨） | `0` |
+| 涨幅与跌幅平均都为 0（完全平盘） | `50` |
+
+结果恒在 `0-100` 闭区间内，不会出现 NaN 或 Infinity。
+
+**成交量**：`volume` 取最新交易日，`volume_ma20` 取最近 20 个交易日成交量均值。
+本阶段不做量比、OBV、量价背离或放量 / 缩量判断。
+
+### 输入校验
+
+`prepare_quotes` 在计算前先做四件事，不合法就直接报 `IndicatorInputError`，
+而不是算出一个「看起来正常」的错误结果：
+
+1. 空输入报错；
+2. 按 `trade_date` **升序排列**（乱序输入是允许的，会被规范化）；
+3. 拒绝**重复交易日**；
+4. 拒绝混入**多只标的**（否则会算出一条跨股票的均线且毫无提示）。
+
+随后逐根校验 K 线：`close > 0`、`high >= max(open, close)`、`low <= min(open, close)`、`volume >= 0`。
+
+> **不补交易日、不把缺口当 0**：K 线里没有哪一天，就是没有哪一天。
+
+### 测试 fixture
+
+`services/analysis/tests/fixtures/technical_quotes.json`：1 只股票 × 100 个交易日，
+确定性生成（20 个交易日一个周期，前 10 天每日 +1.5、后 10 天每日 -1.3）。
+
+- 仅用于指标单元测试，**不是真实行情，也不接入任何生产链路**
+- 生成规则写在文件的 `_meta.generator` 里，并有测试断言「fixture 与声明的规则一致」
+- 测试里同时用测试侧**独立实现**的 EMA / MACD / RSI 做交叉验证
+
+---
+
 ## 智能选股（Phase 2A：确定性筛选引擎）
 
 ### 流程
@@ -732,16 +869,26 @@ value 类型是否正确、数值范围是否合法、AND/OR/NOT 结构是否合
 11. **数据完整性**：宁可报错也不要静默少给数据。
     典型反面例子：`quotes[-days:]` 在 `days == 0` 时退化成「取全部」；
     `matched_count = len(matched)` 在截断后失真。两者都已显式拦住并加测试。
+12. **技术指标**：
+    - 指标算法只放 `app/indicators/`，**不要**塞进筛选引擎或数据源层。
+    - 新增指标一律进 `series.py`（纯数列）+ `technical.py`（门槛与装配），
+      并在 `README` 的可用性门槛表与 `TechnicalMetrics` 里同步。
+    - **指标只输出标量**：序列不进 `TechnicalMetrics`，更不要进执行器。
+    - **不引入黑盒指标库**：EMA / RSI 的初始化规则必须写在代码里并能被测试断言。
+    - **不做逐步 round**：全程完整浮点精度，精度处理留给展示层。
+    - 修改任何指标算法后，必须同步更新 fixture 相关测试与门槛文档。
 
 ### 后续阶段的扩展位置
 
 | 后续能力 | 落点 |
 | --- | --- |
 | 真实财务数据源 | `services/analysis/app/datasource/` 新增 Provider |
-| 复权处理（前复权 / 后复权） | 行情层之上新增独立模块；**不要**改 `DailyQuote` 的语义 |
-| 技术指标计算（MA / MACD / RSI / KDJ） | 新增独立指标计算层，输入是 `DailyQuote` 序列，输出标量；再把 `screening/domain/fields.py` 里对应字段的 `executable` 置为 true |
-| 趋势判断（需要历史序列） | 同上；建议在指标层就把趋势算成 `rising / falling / stable` 再交给筛选引擎，不要让序列进入执行器 |
-| 行情落库 / 缓存 | `database/init/` 递增迁移脚本 + 在 Provider 内实现，保持对外接口不变 |
+| 复权处理（前复权 / 后复权） | 行情层之上新增独立模块；**不要**改 `DailyQuote` 的语义，也不要改指标算法 |
+| 把技术指标接入筛选 | 让 `/screening/run` 能取到 `TechnicalMetrics`（这会引入"按标的、按日期取指标"的依赖），再把 `screening/domain/fields.py` 里对应字段的 `executable` 置为 true |
+| KDJ / 支撑压力位等新指标 | 加在 `app/indicators/series.py` + `technical.py`，并同步 `TechnicalMetrics` 与门槛文档 |
+| 趋势形态判断（需要历史序列） | 建议在指标层就算成枚举再交给筛选引擎，不要让序列进入执行器 |
+| 行情 / 指标落库或缓存 | `database/init/` 递增迁移脚本 + 在数据层内实现，保持对外接口不变 |
+| 指标对外接口 | 届时再新增路由；**不要**为了测试而扩 API（单元测试足够） |
 | 综合评分 | 新增独立模块，**不要**混进 `engine.py` |
 | 真实 LLM 解析 | 新增 `ScreeningParser` 实现，替换 `deps.create_screening_parser` |
 | 筛选结果持久化 / 股票详情页 | `database/init/` 迁移脚本 + `apps/web/app/` 新路由 |

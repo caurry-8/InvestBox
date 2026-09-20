@@ -11,6 +11,7 @@ from fastapi.testclient import TestClient
 
 from app.datasource.local import LocalSeedProvider
 from app.datasource.local_quotes import LocalSeedQuoteProvider
+from app.domain.quote import DailyQuote
 from app.domain.stock import Stock
 from app.main import create_app
 from app.repository import StockRepository
@@ -21,7 +22,7 @@ from app.screening.universe import load_mock_universe
 from app.screening.validator import ScreeningValidator
 from app.search.engine import StockSearchEngine
 from tests.fakes import FailingProvider, FailingQuoteProvider
-from tests.helpers import load_stocks
+from tests.helpers import load_stocks, load_technical_fixture
 
 
 @pytest.fixture
@@ -118,3 +119,12 @@ def screening_validator() -> ScreeningValidator:
 @pytest.fixture
 def mock_parser() -> MockScreeningParser:
     return MockScreeningParser()
+
+
+# ------------------------------------------------------------------ 技术指标
+
+
+@pytest.fixture(scope="session")
+def technical_quotes() -> list[DailyQuote]:
+    """技术指标 fixture：1 只股票 × 100 个交易日（人工构造，非真实行情）。"""
+    return load_technical_fixture()

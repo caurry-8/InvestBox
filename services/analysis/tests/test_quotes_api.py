@@ -25,7 +25,7 @@ from app.datasource.local import LocalSeedProvider
 from app.datasource.local_quotes import LOCAL_QUOTE_PROVIDER_NAME
 from app.datasource.quote_provider import QuoteProvider
 from app.domain.quote import DailyQuote
-from app.main import create_app
+from app.main import SERVICE_PHASE, create_app
 from app.repository import StockRepository
 from tests.fakes import StubQuoteProvider
 
@@ -344,7 +344,8 @@ class TestExistingEndpointsUnchanged:
     def test_root_advertises_daily_endpoint(self, quotes_client: TestClient) -> None:
         body = quotes_client.get("/").json()
         assert "/stocks/{symbol}/daily" in body["endpoints"]
-        assert body["phase"] == "phase-2b-1"
+        # 与常量比较，不硬编码阶段字符串 —— 阶段推进会改变它的值
+        assert body["phase"] == SERVICE_PHASE
 
     def test_health_unaffected(self, quotes_client: TestClient) -> None:
         assert quotes_client.get("/health").status_code == 200

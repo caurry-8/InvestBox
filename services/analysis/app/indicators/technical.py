@@ -1,0 +1,214 @@
+"""技术指标计算引擎（Phase 2B-2A）。
+
+```text
+DailyQuote[]  →  compute_technical_metrics  →  TechnicalMetrics
+```
+
+本模块是**纯计算**：不访问网络、不读配置、不写数据库、不调用大模型、
+不做任何主观判断。给定同一份输入，输出永远一致。
+
+刻意与筛选引擎完全解耦：**这里的指标没有被接进 `ScreeningEngine`**，
+`screening/domain/fields.py` 里技术字段的 `executable` 仍然是 false。
+指标与筛选的连接是后续阶段的事 —— 先把数学做对、测透，再接。
+
+固定参数（不做成可配置项，避免出现"同一只股票两套指标"的歧义）：
+
+| 指标 | 参数 |
+| --- | --- |
+| MA | 20 / 60 日简单移动平均 |
+| MACD | fast 12 / slow 26 / signal 9 |
+| RSI | 14，Wilder 平滑 |
+| 成交量均线 | 20 日简单移动平均 |
+
+价格口径：`raw`（未复权）。本模块不读取复权因子。
+"""
+
+from __future__ import annotations
+
+from collections.abc import Sequence
+from itertools import pairwise
+
+from app.domain.quote import DailyQuote
+from app.indicators.models import (
+    IndicatorInputError,
+    MacdSignal,
+    PriceBasis,
+    TechnicalMetrics,
+)
+from app.indicators.series import (
+    detect_macd_signals,
+    difference_series,
+    exponential_moving_average,
+    last_defined,
+    macd_histogram_series,
+    simple_moving_average,
+    trend_of,
+    wilder_rsi,
+)
+
+__all__ = [
+    "MACD_FAST_PERIOD",
+    "MACD_READY_BARS",
+    "MACD_SIGNAL_BARS",
+    "MACD_SIGNAL_PERIOD",
+    "MACD_SLOW_PERIOD",
+    "MA20_PERIOD",
+    "MA60_PERIOD",
+    "RSI_PERIOD",
+    "VOLUME_MA_PERIOD",
+    "compute_technical_metrics",
+    "prepare_quotes",
+]
+
+# ---------------------------------------------------------------- 固定参数
+
+MA20_PERIOD = 20
+MA60_PERIOD = 60
+MACD_FAST_PERIOD = 12
+MACD_SLOW_PERIOD = 26
+MACD_SIGNAL_PERIOD = 9
+RSI_PERIOD = 14
+VOLUME_MA_PERIOD = 20
+
+#: 形成**完整 MACD** 所需的最少 K 线数。
+#: 慢线 26 根时 DIF 才出现（第 26 根是 EMA26 的种子位置），
+#: 信号线 DEA 又需要 9 个 DIF 值作为种子 → 26 + 9 - 1 = 34。
+#: 不足这个数量时 DIF / DEA / Histogram / signal **一起**为 None，
+#: 不把只算到一半的 DIF 透出去（半成品的指标比没有指标更危险）。
+MACD_READY_BARS = MACD_SLOW_PERIOD + MACD_SIGNAL_PERIOD - 1
+
+#: 判断金叉 / 死叉还需要"前一个交易日"的 DIF 与 DEA。
+MACD_SIGNAL_BARS = MACD_READY_BARS + 1
+
+
+# ---------------------------------------------------------------- 输入准备
+
+
+def prepare_quotes(quotes: Sequence[DailyQuote]) -> list[DailyQuote]:
+    """校验并规范化行情输入，返回按交易日**升序**排列的 K 线列表。
+
+    做四件事：
+
+    1. 空输入直接报错（"没有数据"不是一个可以算出来的指标）；
+    2. 按 `trade_date` 升序排列（**乱序输入是允许的**，会被规范化）；
+    3. 拒绝重复交易日 —— 重复会让"最近 N 个交易日"的语义失去意义；
+    4. 拒绝混入多只标的 —— 否则会算出一条跨股票的均线，而且毫无提示。
+
+    **不补齐缺失交易日、不把缺口当 0**：K 线里没有哪一天，就是没有哪一天。
+    """
+    if not quotes:
+        raise IndicatorInputError("行情数据为空，无法计算技术指标。")
+
+    ordered = sorted(quotes, key=lambda bar: bar.trade_date)
+
+    symbols = {bar.symbol for bar in ordered}
+    if len(symbols) > 1:
+        raise IndicatorInputError(
+            f"行情数据包含多只标的（{'、'.join(sorted(symbols))}），技术指标只能针对单只标的计算。"
+        )
+
+    for previous, current in pairwise(ordered):
+        if previous.trade_date == current.trade_date:
+            raise IndicatorInputError(f"行情数据存在重复交易日：{current.trade_date.isoformat()}")
+
+    for bar in ordered:
+        _validate_bar(bar)
+
+    return ordered
+
+
+def _validate_bar(bar: DailyQuote) -> None:
+    """单根 K 线的合法性。
+
+    这里是**防御性校验**：`DailyQuote` 在构造时已经做过同样的检查，
+    但技术指标不应该假设上游一定会用这个模型（也不该假设它没被绕过）。
+    宁可多查一遍，也不要算出一个"看起来合理"的错误结果。
+    """
+    stamp = bar.trade_date.isoformat()
+
+    if bar.close <= 0:
+        raise IndicatorInputError(f"{stamp} 的收盘价必须大于 0，当前为 {bar.close}")
+    if bar.high < max(bar.open, bar.close):
+        raise IndicatorInputError(
+            f"{stamp} 的最高价 {bar.high} 小于开盘价与收盘价的最大值"
+            f"（开盘 {bar.open}、收盘 {bar.close}）"
+        )
+    if bar.low > min(bar.open, bar.close):
+        raise IndicatorInputError(
+            f"{stamp} 的最低价 {bar.low} 大于开盘价与收盘价的最小值"
+            f"（开盘 {bar.open}、收盘 {bar.close}）"
+        )
+    if bar.volume < 0:
+        raise IndicatorInputError(f"{stamp} 的成交量不能为负，当前为 {bar.volume}")
+
+
+# ---------------------------------------------------------------- 计算入口
+
+
+def compute_technical_metrics(quotes: Sequence[DailyQuote]) -> TechnicalMetrics:
+    """计算最新交易日上的技术指标快照。
+
+    输出的是**标量**（不是序列）：每个指标取最后一个有效值。
+    数据不足以计算某个指标时该字段为 None，具体门槛见各常量与 `TechnicalMetrics` 文档。
+    """
+    bars = prepare_quotes(quotes)
+    closes = [bar.close for bar in bars]
+    volumes = [bar.volume for bar in bars]
+
+    ma20_series = simple_moving_average(closes, MA20_PERIOD)
+    ma60_series = simple_moving_average(closes, MA60_PERIOD)
+    volume_ma_series = simple_moving_average(volumes, VOLUME_MA_PERIOD)
+
+    macd_dif, macd_dea, macd_histogram, macd_signal = _compute_macd(closes)
+    rsi_series = wilder_rsi(closes, RSI_PERIOD)
+
+    latest = bars[-1]
+
+    return TechnicalMetrics(
+        symbol=latest.symbol,
+        trade_date=latest.trade_date,
+        bar_count=len(bars),
+        price_basis=PriceBasis.RAW,
+        ma20=last_defined(ma20_series),
+        ma60=last_defined(ma60_series),
+        ma20_trend=trend_of(ma20_series),
+        ma60_trend=trend_of(ma60_series),
+        macd=macd_histogram,
+        macd_dif=macd_dif,
+        macd_dea=macd_dea,
+        macd_signal=macd_signal,
+        rsi=last_defined(rsi_series),
+        volume=latest.volume,
+        volume_ma20=last_defined(volume_ma_series),
+    )
+
+
+def _compute_macd(
+    closes: Sequence[float],
+) -> tuple[float | None, float | None, float | None, MacdSignal | None]:
+    """计算 MACD 的四个输出：`(DIF, DEA, Histogram, signal)`。
+
+    数据不足 `MACD_READY_BARS` 时四个一起返回 None。
+    `signal` 还额外需要前一个交易日的 DIF / DEA（`MACD_SIGNAL_BARS`），
+    因此恰好 34 根 K 线时 DIF / DEA / Histogram 有值而 signal 为 None。
+    """
+    if len(closes) < MACD_READY_BARS:
+        return None, None, None, None
+
+    ema_fast = exponential_moving_average(closes, MACD_FAST_PERIOD)
+    ema_slow = exponential_moving_average(closes, MACD_SLOW_PERIOD)
+
+    # DIF = EMA12 - EMA26
+    dif = difference_series(ema_fast, ema_slow)
+    # DEA = EMA9(DIF)，同样用「前 9 个有效 DIF 的简单平均」作为初值
+    dea = exponential_moving_average(dif, MACD_SIGNAL_PERIOD)
+    # Histogram = 2 × (DIF - DEA)
+    histogram = macd_histogram_series(dif, dea)
+    signals = detect_macd_signals(dif, dea)
+
+    return (
+        last_defined(dif),
+        last_defined(dea),
+        last_defined(histogram),
+        signals[-1],
+    )
