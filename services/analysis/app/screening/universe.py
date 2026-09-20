@@ -1,6 +1,12 @@
-"""筛选用的股票池。
+"""模拟股票池的**数据文件加载**。
 
-Phase 2A **只提供模拟指标数据**，不接入真实财务数据库，也不接入实时行情。
+Phase 2A 起这里只负责把 `mock_metrics.json` 读成 `ScreeningTarget`：
+不接入真实财务数据库，也不接入实时行情。
+
+> Phase 2B-3 起，「按股票池取数」这件事搬到了 `app/screening/universes/`：
+> `universe=mock` 由 `MockUniverseProvider` 包装本模块，
+> `universe=a_share` 由 `AShareUniverseProvider` 走「行情 → 技术指标」链路。
+> 本模块保持只做文件解析，不懂路由，也不懂行情。
 
 数据文件里的 `_meta` 会被原样转成 `DataSourceDescriptor` 并随接口返回，
 保证调用方在任何时候都能看到「这是模拟数据」，不会把它当成真实指标。

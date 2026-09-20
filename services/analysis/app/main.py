@@ -3,10 +3,10 @@
 Phase 1：A 股股票基础信息与确定性搜索。
 Phase 2A：确定性筛选引擎（Screening DSL + 校验 + 执行 + 自然语言解析接口）。
 Phase 2B-1：A 股日线行情数据层（可替换的 QuoteProvider + 日线行情接口）。
-Phase 2B-2A：纯技术指标计算层（MA / MACD / RSI / 成交量，**尚未接入筛选引擎**）。
+Phase 2B-2A：纯技术指标计算层（MA / MACD / RSI / 成交量）。
+Phase 2B-3：A 股行情进入筛选股票池（`universe=a_share` 可执行技术条件）。
 
-不包含：把技术指标接入筛选与对外接口、复权处理、财务数据库、
-综合评分、真实 LLM 等后续阶段能力。
+不包含：真实财务数据层、复权处理、AI 解析、股票评分、买卖建议等后续阶段能力。
 """
 
 from collections.abc import AsyncIterator
@@ -30,7 +30,7 @@ from app.repository import StockRepository
 from app.routers import health, screening, stocks
 
 SERVICE_VERSION = "0.1.0"
-SERVICE_PHASE = "phase-2b-2a"
+SERVICE_PHASE = "phase-2b-3"
 
 
 def create_app(
@@ -62,7 +62,9 @@ def create_app(
 
     app = FastAPI(
         title="InvestBox Analysis Service",
-        description="InvestBox 分析引擎：A 股股票基础信息、搜索、确定性筛选与日线行情",
+        description=(
+            "InvestBox 分析引擎：A 股股票基础信息、搜索、确定性筛选（含技术指标股票池）与日线行情"
+        ),
         version=SERVICE_VERSION,
         lifespan=lifespan,
     )

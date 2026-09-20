@@ -1,0 +1,528 @@
+"""筛选股票池测试（Phase 2B-3）。
+
+覆盖三件必须"说真话"的事：
+
+1. **能力**：每个股票池能提供哪些字段组的数据，不能靠猜，更不能声称自己有。
+2. **数据状态**：`evaluated` / `insufficient` / `unavailable` 三者必须能区分。
+3. **失败隔离**：单只标的取不到行情、甚至直接报错，都不能拖垮整个股票池；
+   但行情源整体不可用必须明确失败，**绝不降级到样本数据**。
+"""
+
+from __future__ import annotations
+
+import ast
+from pathlib import Path
+from types import MappingProxyType
+
+import pytest
+
+from app.config import Settings
+from app.datasource.quote_provider import (
+    QuoteProvider,
+    QuoteProviderNotConfiguredError,
+)
+from app.domain.quote import DailyQuote
+from app.domain.stock import Exchange, ListStatus, Market, Stock
+from app.repository import StockRepository
+from app.screening.models import ScreeningTarget
+from app.screening.technical_adapter import build_technical_target
+from app.screening.universe import MockUniverseError
+from app.screening.universes import (
+    AShareUniverseProvider,
+    MockUniverseProvider,
+    TargetDataStatus,
+    UniverseCapability,
+    UniverseUnavailableError,
+    classify_target,
+    create_universe_provider,
+    describe_universes,
+    field_capability,
+    missing_capabilities,
+    universe_capabilities,
+    universe_names,
+)
+from app.screening.universes import a_share as ashare_module
+from tests.fakes import (
+    FailingProvider,
+    FailingQuoteProvider,
+    MappingQuoteProvider,
+    StaticProvider,
+)
+from tests.helpers import load_repository, make_quotes, run_async, zigzag_closes
+
+# ------------------------------------------------------------------ 样本
+
+
+def sample_stocks() -> list[Stock]:
+    return [
+        Stock(market=Market.CN, exchange=Exchange.SSE, symbol="600519", name="贵州茅台"),
+        Stock(market=Market.CN, exchange=Exchange.SSE, symbol="600036", name="招商银行"),
+        Stock(market=Market.CN, exchange=Exchange.SZSE, symbol="000858", name="五粮液"),
+        Stock(market=Market.CN, exchange=Exchange.SZSE, symbol="000001", name="平安银行"),
+    ]
+
+
+def repository(*, is_live: bool = False, stocks: list[Stock] | None = None) -> StockRepository:
+    provider = StaticProvider(stocks or sample_stocks(), is_live=is_live)
+    return load_repository(StockRepository(provider))
+
+
+def quotes_for(counts: dict[str, int]) -> dict[str, list[DailyQuote]]:
+    """按代码生成不同长度的平盘行情。"""
+    return {symbol: make_quotes([50.0] * count, symbol=symbol) for symbol, count in counts.items()}
+
+
+def make_provider(
+    *,
+    quotes: dict[str, list[DailyQuote]] | None = None,
+    quote_provider: QuoteProvider | None = None,
+    quote_days: int = 120,
+    failure_threshold: int = 5,
+    repo: StockRepository | None = None,
+) -> AShareUniverseProvider:
+    return AShareUniverseProvider(
+        repo or repository(),
+        quote_provider or MappingQuoteProvider(quotes or {}),
+        quote_days=quote_days,
+        failure_threshold=failure_threshold,
+    )
+
+
+def settings(**overrides: object) -> Settings:
+    return Settings(**overrides)  # type: ignore[arg-type]
+
+
+def target_with(technical: dict[str, object]) -> ScreeningTarget:
+    return ScreeningTarget(
+        symbol="600519",
+        name="贵州茅台",
+        market=Market.CN,
+        exchange=Exchange.SSE,
+        metrics=MappingProxyType({}),
+        technical=MappingProxyType(technical),
+    )
+
+
+# ------------------------------------------------------------------ 注册表
+
+
+class TestRegistry:
+    def test_lists_both_universes(self) -> None:
+        assert universe_names() == ("mock", "a_share")
+
+    def test_capabilities_are_not_overclaimed(self) -> None:
+        """能力必须如实声明：mock 没有行情，a_share 没有真实财务数据。"""
+        assert universe_capabilities("mock") == {
+            UniverseCapability.FINANCIAL,
+            UniverseCapability.VALUATION,
+        }
+        assert universe_capabilities("a_share") == {UniverseCapability.TECHNICAL}
+
+    def test_unknown_universe_has_no_capabilities(self) -> None:
+        assert universe_capabilities("tushare") is None
+
+    def test_describe_universes(self) -> None:
+        described = {item["name"]: item["capabilities"] for item in describe_universes()}
+        assert described == {
+            "mock": ["financial", "valuation"],
+            "a_share": ["technical"],
+        }
+
+    def test_create_mock_provider(self) -> None:
+        provider = create_universe_provider(
+            "mock",
+            settings=settings(),
+            repository=repository(),
+            quote_provider=MappingQuoteProvider({}),
+        )
+        assert isinstance(provider, MockUniverseProvider)
+
+    def test_create_a_share_provider_applies_settings(self) -> None:
+        """股票池的取数窗口必须来自配置，不能写死在实现里。"""
+        provider = create_universe_provider(
+            "a_share",
+            settings=settings(screening_quote_days=77, screening_quote_failure_threshold=3),
+            repository=repository(),
+            quote_provider=MappingQuoteProvider({}),
+        )
+        assert isinstance(provider, AShareUniverseProvider)
+        assert provider.quote_days == 77
+        assert provider.failure_threshold == 3
+
+    def test_create_unknown_universe_raises(self) -> None:
+        """未知股票池由路由层提前拦下，这里保持朴素的 KeyError。"""
+        with pytest.raises(KeyError):
+            create_universe_provider(
+                "tushare",
+                settings=settings(),
+                repository=repository(),
+                quote_provider=MappingQuoteProvider({}),
+            )
+
+
+class TestFieldCapability:
+    def test_financial_category(self) -> None:
+        assert field_capability("roe") is UniverseCapability.FINANCIAL
+        assert field_capability("revenue_ttm") is None  # 不存在
+        assert field_capability("net_profit_growth") is UniverseCapability.FINANCIAL
+
+    def test_valuation_category(self) -> None:
+        assert field_capability("pe") is UniverseCapability.VALUATION
+        assert field_capability("market_cap") is UniverseCapability.VALUATION
+
+    def test_technical_category(self) -> None:
+        for name in ("ma20", "ma60", "macd", "macd_signal", "rsi", "volume_ma20"):
+            assert field_capability(name) is UniverseCapability.TECHNICAL, name
+
+    def test_support_and_resistance_are_technical(self) -> None:
+        """它们仍是 technical 能力；能不能执行由字段的 executable 决定。"""
+        assert field_capability("support") is UniverseCapability.TECHNICAL
+        assert field_capability("resistance") is UniverseCapability.TECHNICAL
+
+    def test_missing_capabilities_reports_field_names(self) -> None:
+        technical = frozenset({UniverseCapability.TECHNICAL})
+
+        assert missing_capabilities(["ma20", "rsi"], technical) == ()
+        assert missing_capabilities(["ma20", "roe"], technical) == ("roe",)
+        assert missing_capabilities(["roe", "pe"], technical) == ("roe", "pe")
+
+    def test_unknown_field_is_reported_as_missing(self) -> None:
+        """不认识的字段同样不可能被满足，不能静默放过。"""
+        technical = frozenset({UniverseCapability.TECHNICAL})
+        assert missing_capabilities(["不存在的字段"], technical) == ("不存在的字段",)
+
+
+class TestClassifyTarget:
+    def test_all_required_fields_present(self) -> None:
+        target = target_with({"ma20": 10.0, "rsi": 55.0})
+        assert classify_target(target, ["ma20", "rsi"]) is TargetDataStatus.EVALUATED
+
+    def test_one_missing_field_makes_it_insufficient(self) -> None:
+        target = target_with({"ma20": 10.0, "ma60": None})
+        assert classify_target(target, ["ma20", "ma60"]) is TargetDataStatus.INSUFFICIENT
+
+    def test_classification_depends_on_the_rule(self) -> None:
+        """同一只标的：用 MA20 是 evaluated，用 MA60 才是 insufficient。"""
+        target = target_with({"ma20": 10.0, "ma60": None})
+
+        assert classify_target(target, ["ma20"]) is TargetDataStatus.EVALUATED
+        assert classify_target(target, ["ma60"]) is TargetDataStatus.INSUFFICIENT
+
+    def test_no_required_fields_is_evaluated(self) -> None:
+        assert classify_target(target_with({}), []) is TargetDataStatus.EVALUATED
+
+
+# ------------------------------------------------------------------ mock 池
+
+
+class TestMockUniverse:
+    def test_load_returns_targets_and_capabilities(self) -> None:
+        universe = run_async(MockUniverseProvider().load())
+
+        assert universe.name == "mock"
+        assert universe.capabilities == {
+            UniverseCapability.FINANCIAL,
+            UniverseCapability.VALUATION,
+        }
+        assert universe.size == len(universe.targets) >= 10
+        # 模拟数据文件里每只标的都有指标，不存在"没有数据"的标的
+        assert universe.unavailable == ()
+        assert universe.quote_days is None
+
+    def test_data_source_is_honest(self) -> None:
+        universe = run_async(MockUniverseProvider().load())
+
+        assert universe.data_source.kind == "mock"
+        assert universe.data_source.is_live is False
+        assert universe.data_source.provider == "mock-metrics"
+        # 说明里必须点出"没有行情、算不出技术指标"，否则用户不知道缺什么
+        assert "技术指标" in universe.data_source.message
+
+    def test_does_not_touch_the_quote_provider(self) -> None:
+        """mock 池完全不需要行情：即使给它一个必然失败的行情源也不应受影响。
+
+        这条断言守住「股票池之间不串味」—— mock 的行为不依赖行情配置。
+        """
+        universe = run_async(MockUniverseProvider().load())
+
+        assert universe.targets[0].technical == {}
+        assert universe.unavailable == ()
+
+    def test_broken_data_file_is_a_universe_error(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        def broken() -> None:
+            raise MockUniverseError("模拟数据文件不可读")
+
+        monkeypatch.setattr("app.screening.universes.mock.load_mock_universe", broken)
+
+        with pytest.raises(UniverseUnavailableError):
+            run_async(MockUniverseProvider().load())
+
+
+# ------------------------------------------------------------------ a_share 池
+
+
+class TestAShareUniverse:
+    def test_builds_one_target_per_stock_with_quotes(self) -> None:
+        provider = make_provider(quotes=quotes_for({"600519": 120, "000858": 120}))
+
+        universe = run_async(provider.load())
+
+        assert universe.name == "a_share"
+        assert universe.capabilities == {UniverseCapability.TECHNICAL}
+        # 4 只标的里 2 只有行情
+        assert len(universe.targets) == 2
+        assert {item.symbol for item in universe.targets} == {"600519", "000858"}
+        assert {item.symbol for item in universe.unavailable} == {"600036", "000001"}
+        assert universe.size == 4
+
+    def test_technical_values_are_computed_not_mocked(self) -> None:
+        closes = zigzag_closes(120)
+        provider = make_provider(quotes={"600519": make_quotes(closes, symbol="600519")})
+
+        universe = run_async(provider.load())
+        [target] = universe.targets
+
+        technical = target.technical
+        # 120 根 K 线足够让所有指标都有值
+        for name in ("ma20", "ma60", "macd", "macd_dif", "macd_dea", "rsi", "volume_ma20"):
+            assert technical[name] is not None, name
+        assert target.metrics == {}
+        assert target.technical["ma20"] == pytest.approx(sum(closes[-20:]) / 20)
+
+    def test_quote_window_is_expressed_in_trading_days(self) -> None:
+        """取数窗口必须是交易日数量，不能退化成自然日区间。"""
+        quote_provider = MappingQuoteProvider(quotes_for({"600519": 200}))
+        provider = make_provider(quote_provider=quote_provider, quote_days=120)
+
+        universe = run_async(provider.load())
+
+        assert universe.quote_days == 120
+        symbol, days = quote_provider.calls[0]
+        assert (symbol, days) == ("600519", 120)
+        # 200 根里只要最近 120 根：ma60 有值说明够用
+        [target] = universe.targets
+        assert target.technical["ma60"] is not None
+
+    def test_short_history_is_not_padded(self) -> None:
+        """只有 30 个交易日时，MA60 必须是「没有值」，而不是被补出来。"""
+        universe = run_async(make_provider(quotes=quotes_for({"600519": 30})).load())
+        [target] = universe.targets
+
+        assert target.technical["ma20"] is not None
+        assert target.technical["ma60"] is None
+        # 30 根也不够 MACD（需要 34 根），同样不能凑
+        assert target.technical["macd"] is None
+        assert target.technical["rsi"] is not None
+
+    def test_empty_quotes_marks_unavailable(self) -> None:
+        provider = make_provider(quotes={"600519": []})
+
+        universe = run_async(provider.load())
+
+        assert universe.targets == ()
+        assert {item.symbol for item in universe.unavailable} == {
+            "600519",
+            "600036",
+            "000858",
+            "000001",
+        }
+
+    def test_determinism(self) -> None:
+        closes = zigzag_closes(120)
+
+        def load() -> dict[str, object]:
+            provider = make_provider(quotes={"600519": make_quotes(closes, symbol="600519")})
+            universe = run_async(provider.load())
+            return dict(universe.targets[0].technical)
+
+        assert load() == load()
+
+    def test_data_source_is_derived_and_not_live_for_local(self) -> None:
+        provider = make_provider(quotes=quotes_for({"600519": 120}))
+
+        descriptor = run_async(provider.load()).data_source
+
+        assert descriptor.kind == "derived"
+        assert descriptor.is_live is False
+        assert descriptor.provider == "static+mapping-quotes"
+        assert "raw" in descriptor.message
+        # 必须点明财务字段不可用，避免用户以为可以混着筛
+        assert "财务" in descriptor.message
+
+    def test_is_live_requires_both_sides_live(self) -> None:
+        """任何一侧是样本数据，整个股票池都不能标成 live。"""
+        live_quotes = MappingQuoteProvider(
+            quotes_for({"600519": 120}), name="live-quotes", is_live=True
+        )
+
+        mixed = run_async(
+            make_provider(quote_provider=live_quotes, repo=repository(is_live=False)).load()
+        )
+        assert mixed.data_source.is_live is False
+
+        both = run_async(
+            make_provider(quote_provider=live_quotes, repo=repository(is_live=True)).load()
+        )
+        assert both.data_source.is_live is True
+
+
+class TestAShareFailureIsolation:
+    """单只标的失败不能拖垮整池，但行情源整体不可用必须明确失败。"""
+
+    def test_one_stock_failure_does_not_affect_others(self) -> None:
+        quote_provider = MappingQuoteProvider(
+            quotes_for({"600519": 120, "600036": 120}),
+            fail_for={"000858"},
+        )
+        provider = make_provider(quote_provider=quote_provider)
+
+        universe = run_async(provider.load())
+
+        assert {item.symbol for item in universe.targets} == {"600519", "600036"}
+        assert {item.symbol for item in universe.unavailable} == {"000858", "000001"}
+
+    def test_mixed_data_quality_is_separated(self) -> None:
+        """A 完整 / B 不足 / C 失败 / D 完整 —— 四者互不影响。"""
+        quote_provider = MappingQuoteProvider(
+            quotes_for({"600519": 120, "600036": 45, "000001": 120}),
+            fail_for={"000858"},
+        )
+        provider = make_provider(quote_provider=quote_provider)
+
+        universe = run_async(provider.load())
+        by_symbol = {item.symbol: item for item in universe.targets}
+
+        assert set(by_symbol) == {"600519", "600036", "000001"}
+        assert {item.symbol for item in universe.unavailable} == {"000858"}
+
+        # B 的行情是有的，只是不足以算 MA60 —— 这是 insufficient 而不是 unavailable
+        assert classify_target(by_symbol["600036"], ["ma20"]) is TargetDataStatus.EVALUATED
+        assert classify_target(by_symbol["600036"], ["ma60"]) is TargetDataStatus.INSUFFICIENT
+        assert classify_target(by_symbol["600519"], ["ma60"]) is TargetDataStatus.EVALUATED
+
+    def test_consecutive_failures_trip_the_breaker(self) -> None:
+        """行情源挂了就别再挨个请求了。"""
+        everything_fails = MappingQuoteProvider({}, fail_for={"600519", "600036"})
+        provider = make_provider(quote_provider=everything_fails, failure_threshold=2)
+
+        with pytest.raises(UniverseUnavailableError, match="不会用样本行情顶替"):
+            run_async(provider.load())
+
+        # 熔断后不再继续请求剩下的标的
+        assert len(everything_fails.calls) == 2
+
+    def test_isolated_failure_does_not_trip_the_breaker(self) -> None:
+        """失败之后又有成功，连续计数必须归零。"""
+        quote_provider = MappingQuoteProvider(
+            quotes_for({"600519": 120, "600036": 120, "000001": 120}),
+            fail_for={"000858"},
+        )
+        provider = make_provider(quote_provider=quote_provider, failure_threshold=2)
+
+        universe = run_async(provider.load())
+
+        assert len(universe.targets) == 3
+
+    def test_all_failures_raise_even_below_threshold(self) -> None:
+        """股票池很小的场景：熔断阈值还没到，也必须判定为整体不可用。"""
+        provider = make_provider(quote_provider=FailingQuoteProvider(), failure_threshold=100)
+
+        with pytest.raises(UniverseUnavailableError):
+            run_async(provider.load())
+
+    def test_not_configured_propagates(self) -> None:
+        """未配置 Token 是配置问题，应当原样抛出（→ 503 + QUOTE_PROVIDER_NOT_CONFIGURED），
+        而不是被包装成「股票池故障」。"""
+        not_configured = FailingQuoteProvider(
+            QuoteProviderNotConfiguredError("未配置 TUSHARE_TOKEN")
+        )
+        provider = make_provider(quote_provider=not_configured)
+
+        with pytest.raises(QuoteProviderNotConfiguredError):
+            run_async(provider.load())
+
+    def test_repository_not_ready(self) -> None:
+        """股票列表没装载好时，不能拿一个空池子去跑筛选。"""
+        broken = load_repository(StockRepository(FailingProvider()))
+        provider = make_provider(repo=broken)
+
+        with pytest.raises(UniverseUnavailableError, match="尚未装载|不可用"):
+            run_async(provider.load())
+
+    def test_error_message_names_the_provider(self) -> None:
+        provider = make_provider(quote_provider=FailingQuoteProvider(), failure_threshold=1)
+
+        with pytest.raises(UniverseUnavailableError, match="failing-quotes"):
+            run_async(provider.load())
+
+
+class TestAShareArchitecture:
+    """股票池层不许自己算命。
+
+    指标算法的唯一来源是 `app.indicators`；这里守住「没有第二份实现」。
+
+    用 AST 而不是字符串匹配：文档里**提到** `app.indicators` 是好事
+    （说明链路写清楚了），需要禁的是真的把它 import 进来自己算。
+    """
+
+    def _imports(self) -> set[str]:
+        tree = ast.parse(Path(ashare_module.__file__).read_text(encoding="utf-8"))
+        names: set[str] = set()
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import):
+                names.update(alias.name for alias in node.names)
+            elif isinstance(node, ast.ImportFrom) and node.module:
+                names.add(node.module)
+        return names
+
+    def test_provider_does_not_import_indicator_math(self) -> None:
+        imports = self._imports()
+
+        assert not any(name.startswith("app.indicators") for name in imports)
+        # 指标由 technical_adapter 接线，股票池只负责搬数据
+        assert "app.screening.technical_adapter" in imports
+
+    def test_quote_provider_is_reused_not_reimplemented(self) -> None:
+        imports = self._imports()
+
+        assert "httpx" not in imports
+        assert not any("tushare" in name for name in imports)
+
+    def test_no_local_indicator_functions(self) -> None:
+        """即使不 import，也不能在本地手写一份 MA / EMA / RSI。"""
+        tree = ast.parse(Path(ashare_module.__file__).read_text(encoding="utf-8"))
+        defined = {
+            node.name.lower()
+            for node in ast.walk(tree)
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+        }
+
+        for marker in ("ema", "sma", "rsi", "macd", "moving_average"):
+            assert not any(marker in name for name in defined), marker
+
+
+class TestUnavailableTargetsHaveNoValues:
+    def test_unavailable_target_is_empty_but_identifiable(self) -> None:
+        provider = make_provider(quotes={})
+        universe = run_async(provider.load())
+
+        [target] = [item for item in universe.unavailable if item.symbol == "600519"]
+        assert target.technical == {}
+        assert target.metrics == {}
+        assert target.name == "贵州茅台"
+        assert target.ts_code == "600519.SH"
+
+
+class TestBuildTechnicalTargetContract:
+    def test_stock_without_quotes_still_produces_a_target(self) -> None:
+        stock = Stock(
+            market=Market.CN,
+            exchange=Exchange.SSE,
+            symbol="600519",
+            name="贵州茅台",
+            status=ListStatus.LISTED,
+        )
+        target = build_technical_target(stock, [])
+
+        assert target.technical == {}
+        assert target.value_of("ma20") is None

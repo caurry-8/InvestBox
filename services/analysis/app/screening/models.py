@@ -13,6 +13,7 @@ from app.domain.stock import EXCHANGE_SUFFIX, Exchange, Market
 
 __all__ = [
     "ConditionOutcome",
+    "DATA_STATUS_EVALUATED",
     "DataSourceDescriptor",
     "RuleIssue",
     "RuleStatistic",
@@ -81,6 +82,11 @@ class DataSourceDescriptor:
 
 #: 未提供技术指标时的空映射（不可变，可安全共享）
 _EMPTY_TECHNICAL: Mapping[str, object] = MappingProxyType({})
+
+#: 单只标的的数据状态默认值。
+#: 状态枚举定义在 `app.screening.universes`（那里依赖了本模块），
+#: 为避免循环导入，这里只保留字符串常量，取值必须与 `TargetDataStatus` 一致。
+DATA_STATUS_EVALUATED = "evaluated"
 
 
 @dataclass(frozen=True, slots=True)
@@ -179,11 +185,16 @@ class StockEvaluation:
     注意：`passed_rules` / `failed_rules` 只是**逐个叶子条件**的结果，
     用于解释；股票最终是否入选取决于 `passed`（整棵规则树的求值结果）。
     在 OR / NOT 结构下，出现 failed 的叶子并不意味着股票被淘汰。
+
+    `data_status` 由上游股票池在交给引擎**之前**判定并带上，
+    引擎自己不看它 —— 执行器只做「取值 → operator 判断」。
     """
 
     target: ScreeningTarget
     passed: bool
     outcomes: tuple[ConditionOutcome, ...]
+    #: evaluated / insufficient；`unavailable` 的标的不会进入执行器
+    data_status: str = DATA_STATUS_EVALUATED
 
     @property
     def passed_rules(self) -> tuple[str, ...]:
@@ -196,6 +207,7 @@ class StockEvaluation:
     def to_dict(self) -> dict[str, object]:
         return {
             **self.target.to_summary(),
+            "data_status": self.data_status,
             "passed": self.passed,
             "passed_rules": list(self.passed_rules),
             "failed_rules": list(self.failed_rules),
@@ -240,9 +252,28 @@ class ScreeningOutcome:
 
 @dataclass(frozen=True, slots=True)
 class ScreeningResult:
-    """筛选执行结果（对外返回的完整结构）。"""
+    """筛选执行结果（对外返回的完整结构）。
 
+    统计口径刻意把「不符合条件」与「没有数据」分开，否则
+    「筛出来 0 只」既可能是真的没有一只满足，也可能是数据根本没拿到：
+
+    | 字段 | 口径 |
+    | --- | --- |
+    | `universe_size` | 本轮考虑的标的总数（含没有行情的） |
+    | `evaluated_count` | 行情与规则所需指标**都齐全**，判断结果可信 |
+    | `skipped_count` | 有行情但指标不全（`insufficient`），缺失部分按不满足处理 |
+    | `data_unavailable_count` | 数据源没有提供行情（`unavailable`），**未参与判断** |
+    | `matched_count` | 符合条件的总数，不受 limit 影响 |
+
+    `evaluated_count + skipped_count + data_unavailable_count == universe_size`。
+    """
+
+    universe: str
+    capabilities: tuple[str, ...]
     universe_size: int
+    evaluated_count: int
+    skipped_count: int
+    data_unavailable_count: int
     #: 符合条件的总数。注意：它**不受** limit 影响，
     #: 否则「找到 3 只」会在被截断时误导用户。
     matched_count: int
@@ -252,18 +283,26 @@ class ScreeningResult:
     truncated: bool
     matched: tuple[StockEvaluation, ...]
     failed: tuple[StockEvaluation, ...]
+    #: 没有行情、未参与判断的标的（只有摘要信息，不带判断结果）
+    unavailable: tuple[ScreeningTarget, ...]
     rule_statistics: tuple[RuleStatistic, ...]
     normalized_rule: dict[str, object]
     data_source: DataSourceDescriptor
 
     def to_dict(self) -> dict[str, object]:
         return {
+            "universe": self.universe,
+            "capabilities": list(self.capabilities),
             "universe_size": self.universe_size,
+            "evaluated_count": self.evaluated_count,
+            "skipped_count": self.skipped_count,
+            "data_unavailable_count": self.data_unavailable_count,
             "matched_count": self.matched_count,
             "returned_count": self.returned_count,
             "truncated": self.truncated,
             "matched_stocks": [item.to_dict() for item in self.matched],
             "failed_stocks": [item.to_dict() for item in self.failed],
+            "unavailable_stocks": [item.to_summary() for item in self.unavailable],
             "rule_statistics": [item.to_dict() for item in self.rule_statistics],
             "normalized_rule": self.normalized_rule,
             "data_source": self.data_source.to_dict(),

@@ -22,6 +22,7 @@ __all__ = [
     "CODE_UNKNOWN_FIELD",
     "CODE_UNKNOWN_OPERATOR",
     "CODE_UNSUPPORTED_CONDITION",
+    "CODE_UNSUPPORTED_DATA_CAPABILITY",
     "CODE_UNSUPPORTED_MARKET",
     "CODE_UNSUPPORTED_UNIVERSE",
     "CODE_UNIVERSE_UNAVAILABLE",
@@ -66,8 +67,12 @@ CODE_VALUE_NOT_ALLOWED = "VALUE_NOT_ALLOWED"
 CODE_INVALID_RANGE = "INVALID_RANGE"
 
 # ---------------------------------------------------------------- 可执行性
-#: 字段语法合法，但当前阶段无法执行（趋势 / 技术指标）
+#: 字段语法合法，但当前阶段无法执行（支撑位 / 压力位等尚无算法）
 CODE_UNSUPPORTED_CONDITION = "UNSUPPORTED_CONDITION"
+#: 字段本身可执行，但当前股票池不提供该字段所需的数据能力
+#: （例如 `universe=a_share` 上的财务条件）。与 UNSUPPORTED_CONDITION 刻意分开：
+#: 前者换一个股票池就能执行，后者换哪个股票池都一样。
+CODE_UNSUPPORTED_DATA_CAPABILITY = "UNSUPPORTED_DATA_CAPABILITY"
 #: 请求了当前阶段未启用的市场
 CODE_UNSUPPORTED_MARKET = "UNSUPPORTED_MARKET"
 #: 请求了当前阶段未提供的股票池

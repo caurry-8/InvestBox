@@ -1,0 +1,616 @@
+"""`universe=a_share` 的 API 测试（Phase 2B-3）。
+
+完整链路：
+
+```text
+StockProvider → 股票列表
+      ↓ QuoteProvider → DailyQuote[]
+      ↓ compute_technical_metrics
+TechnicalMetrics
+      ↓ technical_adapter
+ScreeningTarget
+      ↓ ScreeningEngine
+matched / unmatched
+```
+
+重点不在「能不能跑」，而在**结果必须诚实**：
+
+- 技术条件真的走进了行情链路（不是拿模拟指标凑出来的）；
+- 数据不足与数据源没数据是两件事，统计上必须分得开；
+- 能力不够的条件在执行前就被拒绝，不能降级成「0 只符合」；
+- 行情源不可用时返回 503，**绝不回落到样本行情**。
+"""
+
+from __future__ import annotations
+
+from collections.abc import Iterator
+from contextlib import contextmanager
+
+import pytest
+from fastapi.testclient import TestClient
+
+from app.datasource.quote_provider import (
+    QuoteProvider,
+    QuoteProviderNotConfiguredError,
+)
+from app.domain.quote import DailyQuote
+from app.domain.stock import Exchange, Market, Stock
+from app.main import create_app
+from app.repository import StockRepository
+from app.screening import codes
+from tests.fakes import (
+    FailingQuoteProvider,
+    MappingQuoteProvider,
+    StaticProvider,
+)
+from tests.helpers import cond, field_ref, group, make_quotes, rule, zigzag_closes
+
+#: 固定的一小组标的，便于精确断言统计口径
+SAMPLE_STOCKS = [
+    Stock(market=Market.CN, exchange=Exchange.SSE, symbol="600519", name="贵州茅台"),
+    Stock(market=Market.CN, exchange=Exchange.SSE, symbol="600036", name="招商银行"),
+    Stock(market=Market.CN, exchange=Exchange.SZSE, symbol="000858", name="五粮液"),
+    Stock(market=Market.CN, exchange=Exchange.SZSE, symbol="000001", name="平安银行"),
+]
+
+#: 本地样本行情每个标的的交易日数
+LOCAL_SEED_BARS = 30
+
+
+# ------------------------------------------------------------------ 测试工具
+
+
+def series(symbol: str, count: int, *, base: float | None = None) -> list[DailyQuote]:
+    closes = zigzag_closes(count, **({} if base is None else {"base": base}))
+    return make_quotes(closes, symbol=symbol)
+
+
+@contextmanager
+def a_share_client(
+    quote_provider: QuoteProvider,
+    *,
+    stocks: list[Stock] | None = None,
+) -> Iterator[TestClient]:
+    """构造一个走 `universe=a_share` 的 API 客户端。"""
+    provider = StaticProvider(stocks or SAMPLE_STOCKS)
+    app = create_app(StockRepository(provider), quote_provider)
+    with TestClient(app) as client:
+        yield client
+
+
+def run(client: TestClient, payload: dict[str, object]) -> dict[str, object]:
+    response = client.post("/screening/run", json={"universe": "a_share", **payload})
+    assert response.status_code == 200, response.text
+    return response.json()
+
+
+def run_error(client: TestClient, payload: dict[str, object]) -> tuple[int, dict[str, object]]:
+    response = client.post("/screening/run", json={"universe": "a_share", **payload})
+    return response.status_code, response.json()
+
+
+COUNT_KEYS = (
+    "universe_size",
+    "evaluated_count",
+    "skipped_count",
+    "data_unavailable_count",
+    "matched_count",
+)
+
+
+def counts(body: dict[str, object]) -> dict[str, object]:
+    return {key: body[key] for key in COUNT_KEYS}
+
+
+# ------------------------------------------------------------------ 全链路
+
+
+class TestTechnicalChainIsReal:
+    """技术条件必须真的由行情算出来，而不是任何形式的模拟指标。"""
+
+    def test_local_seed_chain_produces_matches(self, quotes_client: TestClient) -> None:
+        """股票列表与行情都来自本地样本（56 只 / 5 只有行情）。"""
+        response = quotes_client.post(
+            "/screening/run", json={"universe": "a_share", **rule(cond("ma20", ">", 0))}
+        )
+        assert response.status_code == 200
+        body = response.json()
+
+        assert body["universe"] == "a_share"
+        assert body["capabilities"] == ["technical"]
+        assert counts(body) == {
+            "universe_size": 56,
+            "evaluated_count": 5,
+            "skipped_count": 0,
+            "data_unavailable_count": 51,
+            "matched_count": 5,
+        }
+        assert {item["symbol"] for item in body["matched_stocks"]} == {
+            "600519",
+            "000858",
+            "600036",
+            "000001",
+            "000333",
+        }
+        assert len(body["unavailable_stocks"]) == 51
+
+    def test_ma20_matches_an_independent_computation(self, quotes_client: TestClient) -> None:
+        """交叉验证：筛选响应里的 MA20 必须等于行情接口返回的最后 20 根收盘均价。
+
+        这条断言把「链路真的走通了」变成可验证的事 —— 如果哪天有人把指标换成
+        静态值、或者股票池自己另算一套，这里立刻会失败。
+        """
+        daily = quotes_client.get("/stocks/600519/daily").json()
+        closes = [item["close"] for item in daily["items"]][-20:]
+        expected = sum(closes) / len(closes)
+
+        body = quotes_client.post(
+            "/screening/run",
+            json={"universe": "a_share", **rule(cond("ma20", ">", 0))},
+        ).json()
+        maotai = next(item for item in body["matched_stocks"] if item["symbol"] == "600519")
+
+        assert maotai["conditions"][0]["actual"] == pytest.approx(expected)
+
+    def test_every_numeric_technical_field(self) -> None:
+        """8 个数值技术字段都能真的执行（用 120 根 K 线保证全部有值）。"""
+        quotes = {"600519": series("600519", 120)}
+        checks = [
+            cond("ma20", ">", 0),
+            cond("ma60", ">", 0),
+            cond("macd", ">", -1e9),
+            cond("macd_dif", ">", -1e9),
+            cond("macd_dea", ">", -1e9),
+            cond("rsi", "<", 100),
+            cond("volume", ">", 0),
+            cond("volume_ma20", ">", 0),
+        ]
+
+        with a_share_client(MappingQuoteProvider(quotes)) as client:
+            for condition in checks:
+                body = run(client, rule(condition))
+                assert body["matched_count"] == 1, condition
+                assert body["matched_stocks"][0]["conditions"][0]["actual"] is not None
+
+    def test_field_to_field_comparison(self) -> None:
+        """`MA20 > MA60` 在真实行情上可执行。"""
+        quotes = {"600519": series("600519", 120)}
+
+        with a_share_client(MappingQuoteProvider(quotes)) as client:
+            body = run(client, rule(cond("ma20", ">", field_ref("ma60"))))
+
+        assert body["evaluated_count"] == 1
+        [evaluation] = body["matched_stocks"] + body["failed_stocks"]
+        assert evaluation["conditions"][0]["actual"] is not None
+
+    def test_trend_state_matching_is_consistent(self) -> None:
+        """趋势字段的两个状态是互斥的，且判断结果必须与取值一致。"""
+        quotes = {"600519": series("600519", 120)}
+        states = ("rising", "falling", "stable")
+
+        with a_share_client(MappingQuoteProvider(quotes)) as client:
+            outcomes = [self._single_outcome(client, cond("ma20_trend", state)) for state in states]
+
+        actuals = {outcome["actual"] for outcome in outcomes}
+        assert len(actuals) == 1, "三次查询的是同一份行情，取值必须一致"
+        assert actuals <= set(states)
+
+        for state, outcome in zip(states, outcomes, strict=True):
+            assert outcome["passed"] is (outcome["actual"] == state)
+
+    def test_macd_signal_enum_matching_is_consistent(self) -> None:
+        quotes = {"600519": series("600519", 120)}
+        signals = ("golden_cross", "death_cross", "none")
+
+        with a_share_client(MappingQuoteProvider(quotes)) as client:
+            outcomes = [
+                self._single_outcome(client, cond("macd_signal", "=", signal)) for signal in signals
+            ]
+
+        actuals = {outcome["actual"] for outcome in outcomes}
+        assert len(actuals) == 1
+        assert actuals <= set(signals)
+
+        for signal, outcome in zip(signals, outcomes, strict=True):
+            assert outcome["passed"] is (outcome["actual"] == signal)
+
+    @staticmethod
+    def _single_outcome(client: TestClient, condition: dict[str, object]) -> dict[str, object]:
+        body = run(client, rule(condition))
+        [evaluation] = body["matched_stocks"] + body["failed_stocks"]
+        [outcome] = evaluation["conditions"]
+        return outcome
+
+    def test_combined_technical_conditions(self) -> None:
+        quotes = {"600519": series("600519", 120)}
+
+        with a_share_client(MappingQuoteProvider(quotes)) as client:
+            body = run(
+                client,
+                rule(
+                    cond("ma20", ">", field_ref("ma60")),
+                    cond("rsi", "<", 70),
+                ),
+            )
+            assert counts(body)["evaluated_count"] == 1
+
+            body = run(
+                client,
+                rule(group(cond("macd", ">", 0), cond("rsi", "<", 30), logic="or")),
+            )
+            assert body["universe_size"] == len(SAMPLE_STOCKS)
+
+            body = run(client, rule(group(cond("rsi", ">", 70), logic="not")))
+            assert body["universe_size"] == len(SAMPLE_STOCKS)
+
+
+# ------------------------------------------------------------------ 数据不足
+
+
+class TestInsufficientData:
+    """有行情但指标不够：仍然是 evaluated 的一种失败，不是「没有数据」。"""
+
+    def test_short_history_is_insufficient_not_unavailable(self) -> None:
+        quotes = {"600519": series("600519", 45)}
+
+        with a_share_client(MappingQuoteProvider(quotes)) as client:
+            body = run(client, rule(cond("ma60", ">", 0)))
+
+        assert counts(body) == {
+            "universe_size": 4,
+            "evaluated_count": 0,
+            "skipped_count": 1,
+            "data_unavailable_count": 3,
+            "matched_count": 0,
+        }
+        [evaluation] = body["failed_stocks"]
+        assert evaluation["data_status"] == "insufficient"
+        # 数据不足必须能从 actual 为 null 看出来，而不是被当成 0
+        assert evaluation["conditions"][0]["actual"] is None
+
+    def test_same_stock_evaluated_for_a_shorter_window(self) -> None:
+        """同一只 45 根 K 线的股票：MA20 够用，MA60 不够。"""
+        quotes = {"600519": series("600519", 45)}
+
+        with a_share_client(MappingQuoteProvider(quotes)) as client:
+            short_rule = run(client, rule(cond("ma20", ">", 0)))
+            long_rule = run(client, rule(cond("ma60", ">", 0)))
+
+        assert short_rule["evaluated_count"] == 1
+        assert short_rule["skipped_count"] == 0
+        assert long_rule["evaluated_count"] == 0
+        assert long_rule["skipped_count"] == 1
+
+    @pytest.mark.parametrize(
+        ("bars", "field", "expected_status"),
+        [
+            (19, "ma20", "insufficient"),
+            (20, "ma20", "evaluated"),
+            (59, "ma60", "insufficient"),
+            (60, "ma60", "evaluated"),
+        ],
+    )
+    def test_boundaries_match_phase_2b_2a(
+        self, bars: int, field: str, expected_status: str
+    ) -> None:
+        """边界必须与 Phase 2B-2A 的指标门槛逐一对齐，不能在这里被放宽。"""
+        quotes = {"600519": series("600519", bars)}
+
+        with a_share_client(MappingQuoteProvider(quotes)) as client:
+            body = run(client, rule(cond(field, ">", 0)))
+
+        [evaluation] = body["matched_stocks"] + body["failed_stocks"]
+        assert evaluation["conditions"][0]["field"] == field
+        assert evaluation["data_status"] == expected_status, bars
+
+    def test_zero_bars_is_unavailable(self) -> None:
+        with a_share_client(MappingQuoteProvider({})) as client:
+            body = run(client, rule(cond("ma20", ">", 0)))
+
+        assert body["universe_size"] == 4
+        assert body["matched_stocks"] == []
+        assert body["failed_stocks"] == []
+        assert body["data_unavailable_count"] == 4
+
+
+# ------------------------------------------------------------------ 隔离与统计
+
+
+class TestPerStockIsolation:
+    """A 完整 / B 不足 / C 失败 / D 完整 —— 互不影响。"""
+
+    def test_mixed_data_quality(self) -> None:
+        quote_provider = MappingQuoteProvider(
+            {
+                "600519": series("600519", 120),
+                "600036": series("600036", 45),
+                "000001": series("000001", 120),
+            },
+            fail_for={"000858"},
+        )
+
+        with a_share_client(quote_provider) as client:
+            body = run(client, rule(cond("ma20", ">", 0)))
+
+        assert counts(body) == {
+            "universe_size": 4,
+            "evaluated_count": 3,
+            "skipped_count": 0,
+            "data_unavailable_count": 1,
+            "matched_count": 3,
+        }
+        assert body["unavailable_stocks"] == [
+            {
+                "symbol": "000858",
+                "ts_code": "000858.SZ",
+                "name": "五粮液",
+                "market": "CN",
+                "exchange": "SZSE",
+            }
+        ]
+
+    def test_unavailable_stock_never_enters_the_engine(self) -> None:
+        """没有行情的标的不会被 `NOT` 规则误判成入选。
+
+        如果把它交给执行器，`RSI` 为 None 会让 `RSI > 70` 为假，
+        于是 `NOT (...)` 变成真 —— 得出一只「完全没有数据」的股票入选的荒谬结论。
+        """
+        quote_provider = MappingQuoteProvider({"600519": series("600519", 120)})
+
+        with a_share_client(quote_provider) as client:
+            body = run(client, rule(group(cond("rsi", ">", 70), logic="not")))
+
+        assert body["data_unavailable_count"] == 3
+        assert {item["symbol"] for item in body["matched_stocks"]} == {"600519"}
+
+    def test_statistics_only_cover_judged_stocks(self) -> None:
+        quote_provider = MappingQuoteProvider({"600519": series("600519", 45)})
+
+        with a_share_client(quote_provider) as client:
+            body = run(client, rule(cond("ma60", ">", 0)))
+
+        [statistic] = body["rule_statistics"]
+        assert statistic["passed_count"] == 0
+        # 只统计进入执行器的那 1 只，没有行情的 3 只不计入
+        assert statistic["failed_count"] == 1
+
+    def test_limit_does_not_change_counts(self) -> None:
+        quotes = {
+            "600519": series("600519", 120),
+            "600036": series("600036", 120),
+            "000858": series("000858", 120),
+        }
+
+        with a_share_client(MappingQuoteProvider(quotes)) as client:
+            body = run(client, {**rule(cond("ma20", ">", 0)), "limit": 1})
+
+        assert body["matched_count"] == 3
+        assert body["returned_count"] == 1
+        assert body["truncated"] is True
+        assert len(body["matched_stocks"]) == 1
+        # 统计口径不受 limit 影响
+        assert body["evaluated_count"] == 3
+
+    def test_determinism(self) -> None:
+        quotes = {"600519": series("600519", 120), "600036": series("600036", 120)}
+
+        with a_share_client(MappingQuoteProvider(quotes)) as client:
+            first = run(client, rule(cond("ma20", ">", field_ref("ma60"))))
+            second = run(client, rule(cond("ma20", ">", field_ref("ma60"))))
+
+        assert first == second
+
+
+# ------------------------------------------------------------------ 能力闸门
+
+
+FINANCIAL_AND_VALUATION_FIELDS = (
+    "revenue",
+    "revenue_growth",
+    "net_profit",
+    "net_profit_growth",
+    "roe",
+    "operating_cash_flow",
+    "debt_ratio",
+    "pe",
+    "pb",
+    "dividend_yield",
+    "market_cap",
+)
+
+
+class TestCapabilityGate:
+    def test_a_share_has_no_financial_data(self) -> None:
+        with a_share_client(MappingQuoteProvider({})) as client:
+            status, body = run_error(client, rule(cond("roe", ">=", 15)))
+
+        assert status == 400
+        assert body["error"] == codes.CODE_UNSUPPORTED_DATA_CAPABILITY
+        assert body["details"]["unsupported_fields"] == ["roe"]
+        assert body["details"]["capabilities"] == ["technical"]
+        # 绝不能被降级成「跑完了，0 只符合」
+        assert "matched_count" not in body
+
+    @pytest.mark.parametrize("field", FINANCIAL_AND_VALUATION_FIELDS)
+    def test_every_financial_and_valuation_field_is_rejected(self, field: str) -> None:
+        with a_share_client(MappingQuoteProvider({})) as client:
+            status, body = run_error(client, rule(cond(field, ">=", 1)))
+
+        assert status == 400, field
+        assert body["error"] == codes.CODE_UNSUPPORTED_DATA_CAPABILITY, field
+
+    def test_mixed_condition_is_rejected_as_a_whole(self) -> None:
+        """`ROE >= 15 AND RSI < 70` 不允许「只算一半」。"""
+        quotes = {"600519": series("600519", 120)}
+
+        with a_share_client(MappingQuoteProvider(quotes)) as client:
+            status, body = run_error(client, rule(cond("roe", ">=", 15), cond("rsi", "<", 70)))
+
+        assert status == 400
+        assert body["error"] == codes.CODE_UNSUPPORTED_DATA_CAPABILITY
+        assert body["details"]["unsupported_fields"] == ["roe"]
+
+    def test_gate_runs_before_fetching_quotes(self) -> None:
+        """注定跑不通的规则不应该先白白请求一遍行情。"""
+        quote_provider = MappingQuoteProvider({"600519": series("600519", 120)})
+
+        with a_share_client(quote_provider) as client:
+            client.post(
+                "/screening/run",
+                json={"universe": "a_share", **rule(cond("roe", ">=", 15))},
+            )
+
+        assert quote_provider.calls == []
+
+    def test_support_and_resistance_are_still_unsupported_conditions(self) -> None:
+        """它们不是能力问题，而是「算法根本还没实现」。"""
+        with a_share_client(MappingQuoteProvider({})) as client:
+            response = client.post(
+                "/screening/run",
+                json={"universe": "a_share", **rule(cond("support", ">", 10))},
+            )
+
+        assert response.status_code == 400
+        body = response.json()
+        assert body["error"] == codes.CODE_INVALID_RULE
+        assert body["details"]["errors"][0]["code"] == codes.CODE_UNSUPPORTED_CONDITION
+
+    def test_mock_still_owns_financial_conditions(self, client: TestClient) -> None:
+        """两个股票池能力互补，而不是彼此替代。"""
+        assert client.post("/screening/run", json=rule(cond("roe", ">=", 15))).status_code == 200
+
+        rejected = client.post(
+            "/screening/run", json={"universe": "a_share", **rule(cond("roe", ">=", 15))}
+        )
+        assert rejected.status_code == 400
+
+
+# ------------------------------------------------------------------ 数据源失败
+
+
+class TestQuoteSourceFailure:
+    """行情源不可用就明确失败，**绝不降级到样本行情**。"""
+
+    def test_failing_quote_provider_returns_503(self) -> None:
+        with a_share_client(FailingQuoteProvider()) as client:
+            status, body = run_error(client, rule(cond("ma20", ">", 0)))
+
+        assert status == 503
+        assert body["error"] == codes.CODE_UNIVERSE_UNAVAILABLE
+        # 不能悄悄改用 mock 池，也不能返回一个 "0 只符合" 的假结果
+        assert "matched_count" not in body
+        assert "样本行情" in body["message"]
+
+    def test_not_configured_provider_returns_503(self) -> None:
+        provider = FailingQuoteProvider(
+            QuoteProviderNotConfiguredError("未配置 TUSHARE_TOKEN，无法获取日线行情。")
+        )
+
+        with a_share_client(provider) as client:
+            status, body = run_error(client, rule(cond("ma20", ">", 0)))
+
+        assert status == 503
+        assert body["error"] == "QUOTE_PROVIDER_NOT_CONFIGURED"
+
+    def test_quote_failure_does_not_break_other_endpoints(self) -> None:
+        """行情源挂了只影响 a_share 筛选，搜索与 mock 筛选照常。"""
+        with a_share_client(FailingQuoteProvider()) as client:
+            assert client.get("/stocks/search", params={"q": "600519"}).status_code == 200
+            assert (
+                client.post("/screening/run", json=rule(cond("roe", ">=", 15))).status_code == 200
+            )
+
+
+# ------------------------------------------------------------------ 诚实标注
+
+
+#: 新增的股票池会影响这两个接口，但两者都不经过前端，先在这里钉住契约
+class TestDataSourceHonesty:
+    def test_local_data_is_never_marked_live(self, quotes_client: TestClient) -> None:
+        body = quotes_client.post(
+            "/screening/run", json={"universe": "a_share", **rule(cond("ma20", ">", 0))}
+        ).json()
+
+        source = body["data_source"]
+        assert source["kind"] == "derived"
+        assert source["is_live"] is False
+        assert source["provider"] == "local-seed+local-seed-quotes"
+        assert "raw" in source["message"]
+
+    def test_message_names_both_sources(self, quotes_client: TestClient) -> None:
+        body = quotes_client.post(
+            "/screening/run", json={"universe": "a_share", **rule(cond("ma20", ">", 0))}
+        ).json()
+
+        message = body["data_source"]["message"]
+        assert "日线行情" in message
+        assert "股票列表来源" in message
+        # 必须点出「这个池子没有财务数据」，否则用户会以为可以混着筛
+        assert "财务" in message
+
+    def test_live_requires_both_sides(self) -> None:
+        """任何一侧是样本数据，整个股票池都不能标成 live。"""
+        quotes = {"600519": series("600519", 120)}
+        live_quotes = MappingQuoteProvider(quotes, is_live=True)
+
+        # 股票列表是样本（StaticProvider 默认 is_live=False）
+        with a_share_client(live_quotes) as client:
+            body = run(client, rule(cond("ma20", ">", 0)))
+        assert body["data_source"]["is_live"] is False
+
+    def test_seed_quotes_keep_their_own_warning(self, quotes_client: TestClient) -> None:
+        body = quotes_client.post(
+            "/screening/run", json={"universe": "a_share", **rule(cond("ma20", ">", 0))}
+        ).json()
+
+        [evaluation] = body["matched_stocks"][:1]
+        # 行情来源的警示语必须一路带到筛选响应里，不能在中间被丢掉
+        assert "样本数据" in body["data_source"]["message"]
+        assert evaluation["data_status"] == "evaluated"
+
+
+class TestLocalSeedChainSanity:
+    def test_seed_bar_count_is_what_it_is(self, quotes_client: TestClient) -> None:
+        """本地样本只有 30 个交易日 —— 这是事实，不能在筛选层被"修好"。"""
+        body = quotes_client.post(
+            "/screening/run",
+            json={"universe": "a_share", **rule(cond("ma20", ">", 0))},
+        ).json()
+
+        assert body["evaluated_count"] == 5
+
+        # 30 < 60，因此 MA60 一定没有值
+        body = quotes_client.post(
+            "/screening/run",
+            json={"universe": "a_share", **rule(cond("ma60", ">", 0))},
+        ).json()
+        assert body["matched_count"] == 0
+        assert body["skipped_count"] == 5
+        assert body["failed_stocks"][0]["conditions"][0]["actual"] is None
+
+    def test_provider_receives_the_configured_window(self) -> None:
+        """取数窗口来自配置，且以**交易日**表达。"""
+        quote_provider = MappingQuoteProvider({"600519": series("600519", 200)})
+
+        with a_share_client(quote_provider) as client:
+            run(client, rule(cond("ma20", ">", 0)))
+
+        assert quote_provider.calls
+        assert all(days == 120 for _, days in quote_provider.calls)
+
+    def test_local_quote_provider_is_reused(self, quotes_client: TestClient) -> None:
+        """确认 a_share 走的就是 Phase 2B-1 的行情层，没有第二套取数实现。"""
+        direct = quotes_client.get("/stocks/600519/daily", params={"days": 30}).json()
+        body = quotes_client.post(
+            "/screening/run",
+            json={"universe": "a_share", **rule(cond("ma20", ">", 0))},
+        ).json()
+
+        closes = [item["close"] for item in direct["items"]][-20:]
+        maotai = next(item for item in body["matched_stocks"] if item["symbol"] == "600519")
+        assert maotai["conditions"][0]["actual"] == pytest.approx(sum(closes) / 20)
+
+    def test_local_seed_bars_match_the_quote_endpoint(self, quotes_client: TestClient) -> None:
+        """`/stocks/{symbol}/daily` 的条数就是股票池实际拿到的条数。"""
+        detail = quotes_client.get("/stocks/600519/daily", params={"days": 120}).json()
+        assert detail["count"] == LOCAL_SEED_BARS

@@ -10,7 +10,7 @@
 export const APP_NAME = "InvestBox";
 
 /** 当前开发阶段标识，便于前端与接口返回中直观看到进度。 */
-export const PHASE = "phase-2b-2a";
+export const PHASE = "phase-2b-3";
 
 /**
  * 市场标识。
@@ -222,6 +222,43 @@ export interface ApiErrorBody {
 }
 
 /* ---------------------------------------------------------------------------
+ * 筛选股票池契约（Phase 2B-3）
+ * ---------------------------------------------------------------------------
+ * 「字段可执行」与「股票池有数据」是两件事，必须分开表达：
+ *
+ * - `ScreeningFieldDefinition.executable`：引擎拿到值以后会不会比较（字段级）
+ * - `ScreeningUniverseCapability`：这个股票池有没有这组数据（股票池级）
+ *
+ * 用某个股票池不具备的能力去筛选，会在执行前返回
+ * `UNSUPPORTED_DATA_CAPABILITY`，而不是静默返回「0 只符合」。
+ */
+
+/** 可用股票池。 */
+export type ScreeningUniverseName = "mock" | "a_share";
+
+/**
+ * 股票池的数据能力。
+ * `mock` 只有财务 / 估值模拟指标，`a_share` 只有行情算出的技术指标，
+ * 两者能力互补且都不完整 —— 这是现状的如实反映。
+ */
+export type ScreeningUniverseCapability = "financial" | "valuation" | "technical";
+
+/** 单个股票池的说明。 */
+export interface ScreeningUniverseInfo {
+  name: ScreeningUniverseName;
+  capabilities: ScreeningUniverseCapability[];
+}
+
+/**
+ * 单只标的在本次筛选中的**数据状态**。
+ *
+ * - `evaluated`：行情与规则所需指标都齐全，判断结果可信
+ * - `insufficient`：有行情，但某些指标因 K 线不足而无值（缺失部分按不满足处理）
+ * - `unavailable`：数据源没有提供这只标的的行情，**未参与判断**
+ */
+export type ScreeningDataStatus = "evaluated" | "insufficient" | "unavailable";
+
+/* ---------------------------------------------------------------------------
  * 筛选引擎契约（Phase 2A）
  * ---------------------------------------------------------------------------
  * 核心原则：AI 负责理解（自然语言 → 结构化规则），程序负责计算（规则 → 候选股票）。
@@ -263,8 +300,12 @@ export interface ScreeningFieldsResponse {
   fields: ScreeningFieldDefinition[];
   operators: ScreeningOperatorDefinition[];
   executable_kinds: ScreeningFieldKind[];
+  /** 可用股票池及各自的数据能力；技术条件要用 a_share，财务条件要用 mock */
+  universes: ScreeningUniverseInfo[];
+  /** 未显式指定 `universe` 时使用的股票池 */
+  default_universe: ScreeningUniverseName;
   /**
-   * 当前股票池的数据来源。
+   * 默认股票池的数据来源。
    * 放在这里是为了让前端在**用户动手筛选之前**就能提示「这是模拟数据」，
    * 而不是等执行完才告知。
    */
@@ -356,6 +397,8 @@ export interface ScreeningStockEvaluation {
   name: string;
   market: Market;
   exchange: StockExchange;
+  /** 该标的的数据状态：`unavailable` 的标的不会出现在 matched / failed 里 */
+  data_status: ScreeningDataStatus;
   passed: boolean;
   passed_rules: string[];
   failed_rules: string[];
@@ -378,9 +421,30 @@ export interface ScreeningDataSourceInfo {
   message: string;
 }
 
+/** 没有行情、未参与判断的标的（只有摘要信息）。 */
+export interface ScreeningUnavailableStock {
+  symbol: string;
+  ts_code: string;
+  name: string;
+  market: Market;
+  exchange: StockExchange;
+}
+
 /** `POST /screening/run` 的返回体。 */
 export interface ScreeningRunResult {
+  universe: ScreeningUniverseName;
+  capabilities: ScreeningUniverseCapability[];
+  /** 本轮考虑的标的总数（含没有行情的） */
   universe_size: number;
+  /** 行情与规则所需指标都齐全、判断结果可信的标的数 */
+  evaluated_count: number;
+  /**
+   * 有行情但指标不全（`insufficient`）的标的数。
+   * 缺失的那部分指标按「不满足」处理，因此它们仍可能因为规则的 OR 分支入选。
+   */
+  skipped_count: number;
+  /** 数据源没有提供行情、**未参与判断**的标的数 */
+  data_unavailable_count: number;
   /** 符合条件的总数。注意：不受 limit 影响 */
   matched_count: number;
   /** 本次实际返回的条数 */
@@ -389,6 +453,8 @@ export interface ScreeningRunResult {
   truncated: boolean;
   matched_stocks: ScreeningStockEvaluation[];
   failed_stocks: ScreeningStockEvaluation[];
+  /** 没有行情、未参与判断的标的 */
+  unavailable_stocks: ScreeningUnavailableStock[];
   rule_statistics: ScreeningRuleStatistic[];
   normalized_rule: ScreeningGroupNode;
   data_source: ScreeningDataSourceInfo;
@@ -415,8 +481,13 @@ export interface ScreeningParseResult {
   warnings: string[];
 }
 
-/** Phase 2A 支持的股票池。 */
-export const SCREENING_UNIVERSES = ["mock"] as const;
+/**
+ * 可用的筛选股票池。
+ * 顺序即展示顺序；前端默认使用第一个（`mock`）。
+ * 修改时必须与 Python 侧 `app/screening/universes` 的注册表同步
+ * （跨语言常量无法自动共享）。
+ */
+export const SCREENING_UNIVERSES = ["mock", "a_share"] as const;
 
 /** 单次筛选最多返回多少只入选股票（与 Python 侧校验保持一致）。 */
 export const SCREENING_RUN_LIMIT_MAX = 200;

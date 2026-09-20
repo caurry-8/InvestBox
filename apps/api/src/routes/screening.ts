@@ -9,6 +9,7 @@ import type {
   ScreeningFieldsResponse,
   ScreeningParseResult,
   ScreeningRunResult,
+  ScreeningUniverseName,
   ScreeningValidationReport,
 } from "@investbox/shared";
 import { SCREENING_UNIVERSES } from "@investbox/shared";
@@ -60,7 +61,10 @@ screeningRouter.post("/screening/run", async (req, res) => {
   }
 
   const universe = body.universe;
-  if (universe !== undefined && !SCREENING_UNIVERSES.includes(universe as "mock")) {
+  if (
+    universe !== undefined &&
+    !SCREENING_UNIVERSES.includes(universe as ScreeningUniverseName)
+  ) {
     res.status(400).json({
       error: "UNSUPPORTED_UNIVERSE",
       message: `不支持的股票池，当前仅支持：${SCREENING_UNIVERSES.join(", ")}。`,

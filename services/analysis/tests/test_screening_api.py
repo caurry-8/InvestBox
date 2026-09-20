@@ -107,40 +107,86 @@ class TestValidateEndpoint:
         assert body["referenced_fields"] == ["ma20"]
 
 
-class TestTechnicalConditionsWithoutTechnicalData:
-    """mock 股票池只有财务 / 估值数据，因此技术条件是「可执行但不会匹配」。
+class TestUniverseCapabilityGate:
+    """股票池的数据能力闸门（Phase 2B-3）。
 
-    这是刻意的结果，不是缺陷：没有数据就是没有数据，
-    既不当成 0，也不缩短窗口去凑一个值，而且必须能从 `actual: null` 看出来。
+    `mock` 池只有财务 / 估值模拟指标，**没有任何行情**，因此算不出技术指标。
+
+    历史上这里是「接受技术条件，再把所有标的判为不满足」——
+    结果是 `matched_count: 0` 既可能表示「没有一只满足」，也可能表示
+    「这个池子根本没有这项数据」，调用方无从区分。
+    现在改成在执行前明确拒绝，让两件事不可能被混淆：
+
+    | 请求 | 结果 |
+    | --- | --- |
+    | `universe=mock` + 财务条件 | 正常执行（原有行为不变） |
+    | `universe=mock` + 技术条件 | 400 `UNSUPPORTED_DATA_CAPABILITY` |
+    | `universe=a_share` + 技术条件 | 正常执行（真实行情链路） |
+    | `universe=a_share` + 财务条件 | 400 `UNSUPPORTED_DATA_CAPABILITY` |
+
+    技术条件「取值缺失 → 不满足且 `actual` 为 `null`」的语义本身没有变，
+    只是它现在由真正具备技术数据的股票池触发，见 `test_screening_technical.py`
+    与 `test_screening_a_share_api.py`。
     """
 
-    def test_condition_is_accepted_but_never_matches(self, client: TestClient) -> None:
+    def test_technical_condition_on_mock_is_rejected(self, client: TestClient) -> None:
         response = client.post("/screening/run", json=rule(cond("rsi", ">", 0)))
-        assert response.status_code == 200
+        assert response.status_code == 400
 
         body = response.json()
-        assert body["universe_size"] == 16
-        assert body["matched_count"] == 0
+        assert body["error"] == codes.CODE_UNSUPPORTED_DATA_CAPABILITY
+        assert body["details"]["universe"] == "mock"
+        assert body["details"]["unsupported_fields"] == ["rsi"]
+        # 「没有数据」与「没有一只符合条件」必须能被区分，所以这里不能是 200 + matched_count 0
+        assert "matched_count" not in body
 
-        condition = body["failed_stocks"][0]["conditions"][0]
-        assert condition["field"] == "rsi"
-        assert condition["actual"] is None
-        assert condition["passed"] is False
+    def test_error_says_why_and_what_is_available(self, client: TestClient) -> None:
+        body = client.post("/screening/run", json=rule(cond("ma20", ">", 10))).json()
 
-    def test_statistics_count_every_stock_as_failed(self, client: TestClient) -> None:
-        body = client.post("/screening/run", json=rule(cond("ma20", ">", 0))).json()
+        message = body["message"]
+        assert "ma20" in message
+        assert "technical" in message
+        assert "financial" in message and "valuation" in message
+        assert body["details"]["capabilities"] == ["financial", "valuation"]
 
-        [statistic] = body["rule_statistics"]
-        assert statistic["passed_count"] == 0
-        assert statistic["failed_count"] == 16
+    def test_mixed_condition_is_rejected_before_execution(self, client: TestClient) -> None:
+        """`ROE >= 15 AND RSI < 70` 不能被降级成「只算一半」。
 
-    def test_combined_with_financial_condition_is_and_semantics(self, client: TestClient) -> None:
-        """技术条件不满足时，AND 整体必然不满足 —— 不引入三值逻辑。"""
-        body = client.post(
+        能力闸门必须整体拒绝：否则会先算出 RSI、再把 ROE 当 false，
+        最后返回一个看起来正常的 0 —— 这正是最容易被误读的结果。
+        """
+        response = client.post(
             "/screening/run", json=rule(cond("roe", ">=", 15), cond("rsi", ">", 0))
-        ).json()
+        )
+        assert response.status_code == 400
+        assert response.json()["error"] == codes.CODE_UNSUPPORTED_DATA_CAPABILITY
 
-        assert body["matched_count"] == 0
+    def test_financial_condition_is_unaffected(self, client: TestClient) -> None:
+        """mock 的财务 / 估值语义完全没有被改动。"""
+        response = client.post("/screening/run", json=rule(cond("roe", ">=", 15)))
+        assert response.status_code == 200
+        assert response.json()["matched_count"] == 9
+
+    def test_validate_is_universe_agnostic(self, client: TestClient) -> None:
+        """`/screening/validate` 只回答「规则写对了吗」，不做能力判断。
+
+        否则同一份规则会因为请求里带不带 universe 而拿到不同的 valid，
+        把「规则语法」和「数据能力」两件事混成一件。
+        """
+        body = client.post(
+            "/screening/validate", json={**rule(cond("rsi", ">", 0)), "universe": "a_share"}
+        ).json()
+        assert body["valid"] is True
+        assert body["errors"] == []
+
+    def test_fields_endpoint_declares_universes_and_capabilities(self, client: TestClient) -> None:
+        body = client.get("/screening/fields").json()
+
+        universes = {item["name"]: set(item["capabilities"]) for item in body["universes"]}
+        assert universes["mock"] == {"financial", "valuation"}
+        assert universes["a_share"] == {"technical"}
+        assert body["default_universe"] == "mock"
+        assert "UNSUPPORTED_DATA_CAPABILITY" in body["note"]
 
 
 class TestRunEndpoint:
@@ -254,6 +300,29 @@ class TestRunEndpoint:
         assert source["is_live"] is False
         assert source["provider"] == "mock-metrics"
         assert "模拟" in source["message"] or "编造" in source["message"]
+
+    def test_reports_universe_and_counts(self, client: TestClient) -> None:
+        """mock 池所有标的都有数据，因此 evaluated 覆盖全部。"""
+        body = client.post("/screening/run", json=rule(cond("roe", ">=", 15))).json()
+
+        assert body["universe"] == "mock"
+        assert body["capabilities"] == ["financial", "valuation"]
+        assert body["evaluated_count"] == 16
+        assert body["skipped_count"] == 0
+        assert body["data_unavailable_count"] == 0
+        assert body["unavailable_stocks"] == []
+
+        # 三个状态必须刚好铺满股票池，否则统计口径就有洞
+        assert (
+            body["evaluated_count"] + body["skipped_count"] + body["data_unavailable_count"]
+            == body["universe_size"]
+        )
+
+    def test_evaluation_carries_data_status(self, client: TestClient) -> None:
+        body = client.post("/screening/run", json=rule(cond("roe", ">=", 15))).json()
+
+        assert body["matched_stocks"][0]["data_status"] == "evaluated"
+        assert body["failed_stocks"][0]["data_status"] == "evaluated"
 
 
 class TestParseEndpoint:

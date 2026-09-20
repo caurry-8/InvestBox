@@ -2,21 +2,25 @@
 
 AI 股票研究与智能选股平台。
 
-- **当前阶段：Phase 2B-2B — 技术指标接入确定性筛选引擎。**
+- **当前阶段：Phase 2B-3 — A 股行情进入筛选股票池（`universe=a_share`）。**
 - **当前市场：仅 A 股（CN）**，港股 / 美股为后续扩展预留（数据模型已支持）。
 - **核心方向**：智能选股、财务分析、技术分析、估值、风险识别、AI 研究。
 
 > ⚠️ **数据源状态**
 > - 股票基础信息：真实数据源（Tushare）尚未连接，当前使用本地样本数据（56 只）。
 > - 日线行情：真实行情源尚未连接，当前使用**人工生成的样本行情**（5 只 × 30 个交易日）。
-> - 筛选指标：当前使用**人工编造的模拟数据**（16 只），既不是真实财务数据，也不是实时行情。
+> - 筛选指标：`universe=mock` 使用**人工编造的模拟数据**（16 只），既不是真实财务数据，也不是实时行情。
 >
-> 三类数据都会在接口响应里明确标记（`data_source.is_live` / `kind`），
+> 所有数据都会在接口响应里明确标记（`data_source.is_live` / `kind`），
 > 请勿用于任何投资决策。
 >
-> 技术条件**已经可以执行**（Phase 2B-2B），但要注意当前股票池只有财务 / 估值数据，
-> 因此 `/screening/run` 上的技术条件会全部判定为不满足（`actual` 为 `null`）。
-> 技术指标本身由 `app.indicators` 计算，仍未对外提供接口，也**未做复权**（`price_basis = raw`）。
+> `/screening/run` 现在有两个股票池，能力**互补且都不完整**
+> （见下文「筛选股票池（Phase 2B-3）」）：
+> - `universe=mock`：有财务 / 估值模拟指标，**没有行情** → 技术条件会被明确拒绝
+> - `universe=a_share`：有行情算出的技术指标，**没有真实财务数据** → 财务条件会被明确拒绝
+>
+> 技术指标仍**未对外提供接口**，也**未做复权**（`price_basis = raw`）。
+> 两个股票池都没有的数据（支撑位 / 压力位）在校验阶段就被 `UNSUPPORTED_CONDITION` 拦下。
 
 ## 第一原则
 
@@ -45,14 +49,20 @@ Tushare 日线 Provider、本地样本行情 Provider、日线行情 API
 （MA20 / MA60 及趋势、MACD DIF / DEA / Histogram / 金叉死叉、RSI14、
 成交量与成交量均线）。只做计算，不接筛选、不新增 API。
 
-**Phase 2B-2B（当前）**：把 `TechnicalMetrics` 接入确定性筛选引擎 ——
+**Phase 2B-2B**：把 `TechnicalMetrics` 接入确定性筛选引擎 ——
 技术字段成为可执行的筛选条件（数值、状态、字段间比较），
 数据不足一律判定为不满足。仍然**不新增任何 API**，也不改自然语言 Parser。
 
-**尚未包含**：把技术指标对外暴露成 API、技术信号解释、支撑位 / 压力位、
-趋势形态判断、复权处理、财务数据库、真实财务指标（PE / PB / ROE）、
-综合评分、买卖建议、新闻分析、回测、投资组合、真实 LLM 接入、
-港股 / 美股数据、业务数据落库。
+**Phase 2B-3（当前）**：新增 `universe=a_share` 股票池 ——
+把「股票列表 → 日线行情 → 技术指标 → 筛选标的」整条链路接起来，
+让 A 股股票池真正能执行技术条件；同时引入**股票池能力模型**与
+**逐标的数据状态**（`evaluated` / `insufficient` / `unavailable`），
+并把统计口径拆成 `evaluated_count` / `skipped_count` / `data_unavailable_count`。
+仍然**不新增任何 API、不改前端、不改指标算法**。
+
+**尚未包含**：真实财务数据层、支撑位 / 压力位、趋势形态判断、复权处理、
+综合评分、买卖建议、AI 解析与信号解释、新闻公告、回测、投资组合、
+真实 LLM 接入、港股 / 美股数据、行情与指标落库。
 
 ---
 
@@ -126,12 +136,16 @@ InvestBox/
 │     │  ├─ screening/              # 确定性筛选引擎（Phase 2A）
 │     │  │  ├─ domain/             # fields / operators / rules
 │     │  │  ├─ parser/             # ScreeningParser 接口 + mock 实现
+│     │  │  ├─ universes/          # 筛选股票池（Phase 2B-3）
+│     │  │  │  ├─ base.py          # 能力模型 / 数据状态 / Provider 抽象
+│     │  │  │  ├─ mock.py          # universe=mock（财务 / 估值模拟指标）
+│     │  │  │  └─ a_share.py       # universe=a_share（行情 → 技术指标）
 │     │  │  ├─ data/mock_metrics.json   # ⚠️ 模拟指标数据（人工编造）
 │     │  │  ├─ technical_adapter.py     # DailyQuote → 筛选取值（Phase 2B-2B）
 │     │  │  ├─ dsl.py              # 原始 JSON → 规则树（结构层）
 │     │  │  ├─ validator.py        # ScreeningValidator
 │     │  │  ├─ engine.py           # ScreeningEngine（执行 + 逐条解释）
-│     │  │  ├─ universe.py         # 模拟股票池加载
+│     │  │  ├─ universe.py         # 模拟股票池数据文件加载
 │     │  │  └─ codes.py            # 错误码 / 提示码
 │     │  └─ routers/{health,stocks,screening}.py
 │     ├─ tests/                     # pytest 测试
@@ -502,6 +516,9 @@ DailyQuote[]  →  compute_technical_metrics  →  TechnicalMetrics
 > **本阶段刻意不接筛选**：`screening/domain/fields.py` 里技术字段的 `executable`
 > 仍是 `false`，`/screening/run` 的行为与 Phase 2A 完全一致。
 > 也**没有新增任何 API** —— 指标目前只通过单元测试验证。
+>
+> （这两条在 Phase 2B-2B 与 2B-3 中先后被打破：技术字段已可执行，
+> 且 `universe=a_share` 会用行情算出技术指标。指标层本身没有变。）
 
 ### 固定参数
 
@@ -677,33 +694,143 @@ matched / unmatched
 | --- | --- | --- |
 | 有取值 | 数值 / 状态字符串 | 按 operator 正常判断 |
 | 指标因数据不足为 None | `null` | **不满足** |
-| 该标的完全没有行情 | `null` | **不满足**（标的仍参与筛选） |
 | 被引用字段缺失 | 左侧值照常回传 | **不满足** |
 
 一律**不报错、不当成 0、不缩短窗口、不自动补数据**。
 AND / OR / NOT 沿用既有布尔语义，**不引入三值逻辑**。
 
-### 当前边界：股票池还没有技术数据
+「完全没有行情的标的」由上游股票池拦在引擎之外，见下一节。
 
-`/screening/run` 目前只支持 `universe=mock`（16 只标的的财务 / 估值模拟指标），
-而技术取值来自行情序列，因此：
+---
 
-- 技术条件**语法合法、校验通过**（`executable: true`）；
-- 但跑起来每条技术条件都不满足，`actual` 为 `null`。
+## 筛选股票池（Phase 2B-3）
 
-这是刻意的诚实行为，不是缺陷。把行情接进筛选股票池属于后续阶段；
-本阶段只保证「已经算出来的指标，能够被筛选引擎执行」。
+### 两个股票池，能力互补且都不完整
 
-在 Python 内部可以这样用（测试就是这么做的）：
+| 股票池 | 数据来源 | 能力 | 说明 |
+| --- | --- | --- | --- |
+| `mock` | `data/mock_metrics.json` | `financial`、`valuation` | 16 只标的的**人工编造**指标；**没有行情**，算不出技术指标 |
+| `a_share` | 股票列表 + 日线行情 | `technical` | 技术指标由**真实行情链路**算出；**没有真实财务数据** |
 
-```python
-from app.screening.engine import ScreeningEngine
-from app.screening.technical_adapter import QuoteInput, build_technical_targets
+`GET /screening/fields` 会返回 `universes`，前端可在用户动手之前就知道该用哪个池子。
 
-engine = ScreeningEngine(
-    build_technical_targets([QuoteInput(stock=stock, quotes=daily_quotes)])
-)
+> `mock` 的能力是 `financial` + `valuation`，**不包含 `technical`**。
+> 这一点是如实声明而不是保守：`mock_metrics.json` 里没有任何行情，
+> 声称它能做技术筛选只会让用户拿到一个看起来正常的空结果。
+
+### 数据流
+
+```text
+StockProvider → StockRepository              股票列表（56 只样本）
+      ↓
+QuoteProvider                                逐只取日线行情（每只 120 个交易日）
+      ↓
+DailyQuote[]
+      ↓  app.indicators.compute_technical_metrics      ← 指标算法唯一来源
+TechnicalMetrics
+      ↓  app.screening.technical_adapter               ← 只做字段映射
+ScreeningTarget.technical
+      ↓
+ScreeningEngine                              只做「取值 → operator 判断」
 ```
+
+每一段都复用已有组件：`a_share` 不重写 Tushare 请求，也不重算任何指标
+（`app/screening/universes/a_share.py` 既不 import `app.indicators`、也不出现 HTTP 客户端，
+并由测试用 AST 静态校验）。
+
+### 能力闸门（执行之前）
+
+用某个股票池不具备的能力去筛选时，`/screening/run` 返回 **400 `UNSUPPORTED_DATA_CAPABILITY`**：
+
+```json
+{
+  "error": "UNSUPPORTED_DATA_CAPABILITY",
+  "message": "股票池 a_share 不提供以下字段所需的数据：roe（需要 financial）。该股票池当前具备的数据能力：technical。为避免把「没有数据」误报成「没有一只符合条件」，本次筛选未执行。…",
+  "details": {
+    "universe": "a_share",
+    "unsupported_fields": ["roe"],
+    "capabilities": ["technical"]
+  }
+}
+```
+
+| 请求 | 结果 |
+| --- | --- |
+| `universe=mock` + `ROE >= 15` | 正常执行 |
+| `universe=mock` + `RSI < 70` | 400 `UNSUPPORTED_DATA_CAPABILITY` |
+| `universe=a_share` + `RSI < 70` | 正常执行（真实行情链路） |
+| `universe=a_share` + `ROE >= 15` | 400 `UNSUPPORTED_DATA_CAPABILITY` |
+
+闸门在**拉取行情之前**执行：注定跑不通的规则不会先白白请求一遍全市场行情。
+`ROE >= 15 AND RSI < 70` 这类混合条件整体拒绝，而不是「先算 RSI、再把 ROE 当 false」——
+后者会返回一个看起来很正常的 0，正是最难被察觉的误导。
+
+`/screening/validate` **不做**能力判断：它只回答「规则本身写对了吗」，
+否则同一份规则会因为请求里带不带 `universe` 而拿到不同的 `valid`。
+
+### 逐标的数据状态
+
+| 状态 | 含义 | 是否进入执行器 |
+| --- | --- | --- |
+| `evaluated` | 行情与规则所需指标都齐全 | ✅ |
+| `insufficient` | 有行情，但某些指标因 K 线不足而无值 | ✅（缺值条件判为不满足） |
+| `unavailable` | 数据源没有提供这只标的的行情 | ❌ |
+
+「数据够不够」是**相对规则**而言的：同一只只有 45 根 K 线的股票，
+在 `MA20 > 10` 下是 `evaluated`，在 `MA60 > 10` 下才是 `insufficient`。
+
+`unavailable` 的标的**不进执行器**。否则一条 `NOT (RSI > 70)` 会因为
+该标的 `RSI` 为 `None` 而判成满足，得出一只「完全没有数据」的股票入选的荒谬结论。
+
+### 统计口径
+
+| 字段 | 口径 |
+| --- | --- |
+| `universe_size` | 本轮考虑的标的总数（含没有行情的） |
+| `evaluated_count` | 行情与规则所需指标都齐全、判断结果可信 |
+| `skipped_count` | 有行情但指标不全（`insufficient`） |
+| `data_unavailable_count` | 数据源没有提供行情，**未参与判断** |
+| `matched_count` | 符合条件的总数，不受 `limit` 影响 |
+
+`evaluated_count + skipped_count + data_unavailable_count == universe_size`。
+
+分开统计的原因是「筛出来 0 只」必须能区分两种完全不同的情况：
+**真的没有一只满足**，还是**数据根本没拿到**。把它们都算成「不匹配」，
+用户就永远无法发现数据侧的故障。
+
+### 默认取数窗口
+
+`a_share` 默认每只标的取 **120 个交易日**（`SCREENING_QUOTE_DAYS`），
+直接把 `days=120` 交给 `QuoteProvider`，由它按交易日切片：
+
+- 这是**取数窗口**，不是指标参数。MA20 / MA60 / MACD(12-26-9) / RSI14 的窗口
+  写死在 `app.indicators` 里，不受这个值影响，也没有任何理由在本阶段改动。
+- **不会**用「最近 120 个自然日」硬凑，**不会**给周末 / 节假日补一根成交量 0 的假 K 线
+  ——那会直接污染 `volume_ma20`。
+- 缺数据就是缺数据：30 根 K 线时 `MA60` 为 `null`，绝不会被补出来或改成 MA30。
+
+### 失败处理与熔断
+
+| 情况 | 行为 |
+| --- | --- |
+| 单只标的请求抛错 | 标记 `unavailable`，其余标的照常判断 |
+| 请求成功但没有该标的的数据 | 同上（这是正常结果，**不计入**熔断计数） |
+| 连续 5 次请求抛错（`SCREENING_QUOTE_FAILURE_THRESHOLD`） | 熔断，判定行情源整体不可用 → **503** |
+| 全部请求都失败 | 同上，即使未达熔断阈值 |
+| 行情源未配置（例如缺 `TUSHARE_TOKEN`） | 原样抛出 → 503 `QUOTE_PROVIDER_NOT_CONFIGURED` |
+
+**任何情况下都不会降级到样本行情。** 拿不到真实行情就明确失败，
+否则用户会把基于人造价格的筛选结果当成真实 A 股结论。
+`data_source.is_live` 要求股票列表与行情**两侧都是真实在线数据**，
+任何一侧是样本数据都为 `false`。
+
+### 性能与扩展点
+
+本阶段刻意使用最直白的顺序 `await`，以正确、可测试、可扩展为先，
+不引入并发池（那也容易触发数据源限流）。`ScreeningUniverseProvider`
+这个抽象就是留给后续加批量拉取 / 缓存 / 落库的位置 ——
+新实现只需在 `app/screening/universes/__init__.py` 的注册表里登记，
+路由与执行器都不用改。
 
 ---
 
@@ -832,7 +959,11 @@ value 类型是否正确、数值范围是否合法、AND/OR/NOT 结构是否合
 | `EMPTY_CONDITIONS` / `INVALID_STRUCTURE` / `INVALID_LOGIC` | 结构问题 |
 | `NOT_ARITY` | `NOT` 必须且只能有一个子条件 |
 | `TOO_MANY_CONDITIONS` / `TOO_DEEP` | 条件数 / 嵌套层数超限 |
-| `UNSUPPORTED_CONDITION` | 字段合法但当前阶段无法执行 |
+| `UNSUPPORTED_CONDITION` | 字段合法但当前阶段无法执行（例如支撑位 / 压力位还没有算法） |
+
+> `UNSUPPORTED_CONDITION` 与 `UNSUPPORTED_DATA_CAPABILITY` 是两种不同的错误：
+> 前者**换哪个股票池都执行不了**，后者**换一个股票池就能执行**
+> （例如 `a_share` 上的财务条件）。混成一个会让用户不知道该改条件还是改股票池。
 
 每个错误都带 `code` + `path` + 可读 `message`，前端可直接定位到具体条件行。
 
@@ -907,13 +1038,22 @@ value 类型是否正确、数值范围是否合法、AND/OR/NOT 结构是否合
 
 | 接口 | 说明 |
 | --- | --- |
-| `GET /screening/fields` | 字段与 operator 注册表 |
-| `POST /screening/validate` | 校验规则。**规则不合法也返回 200**，用 `valid` 表达结论 |
+| `GET /screening/fields` | 字段 / operator 注册表 + 可用股票池与能力 |
+| `POST /screening/validate` | 校验规则。**规则不合法也返回 200**，用 `valid` 表达结论。不做能力判断 |
 | `POST /screening/run` | 执行筛选。规则不合法返回 400，`details.errors` 带完整问题列表 |
-| `POST /screening/parse` | 自然语言 → 结构化规则 |
+| `POST /screening/parse` | 自然语言 → 结构化规则（仍为 mock parser） |
 
-`run` 的请求体就是 DSL 本身，另可带 `universe`（当前仅 `mock`）、
+`run` 的请求体就是 DSL 本身，另可带 `universe`（`mock` / `a_share`，默认 `mock`）、
 `limit`（1-200）、`include_failed`（默认 true）。
+
+| 状态码 | 场景 |
+| --- | --- |
+| 400 `UNSUPPORTED_UNIVERSE` | 不支持的股票池 |
+| 400 `INVALID_RULE` | 规则不合法（含字段不可执行） |
+| 400 `UNSUPPORTED_DATA_CAPABILITY` | 股票池不具备规则所需的数据能力（在取行情之前拒绝） |
+| 400 `VALIDATION_ERROR` | `limit` 等参数不合法 |
+| 503 `SCREENING_DATA_UNAVAILABLE` | 股票池或行情源整体不可用（**不降级**） |
+| 503 `QUOTE_PROVIDER_NOT_CONFIGURED` | 行情源未配置（例如缺 `TUSHARE_TOKEN`） |
 
 ---
 
@@ -1001,18 +1141,30 @@ value 类型是否正确、数值范围是否合法、AND/OR/NOT 结构是否合
     - **登记为可执行的前提是真的有算法**：没有算法就保持 `executable=False`
       并写明原因，不要为了「字段完整」而伪造支持。
     - **取值缺失一律判定为不满足**：不引入三值逻辑，也不自动补数据。
+14. **筛选股票池**（Phase 2B-3）：
+    - 新增股票池实现 `ScreeningUniverseProvider`，在
+      `screening/universes/__init__.py` 的注册表里登记；路由与执行器都不用改。
+    - **能力必须如实声明**：`capabilities` 描述「这个池子有没有这组数据」，
+      与字段的 `executable` 是两个维度。缺数据就写缺，不要为了让接口看起来更全而声称有。
+    - **执行器不知道行情来源**：`engine.py` 不得出现 Tushare / 取数窗口 / 交易日
+      之类的概念 —— 那些都属于股票池层。
+    - **不做降级**：`universe=a_share` 拿不到真实行情就 503，
+      绝不回落到样本数据。
+    - **单只失败不拖垮整池**，但整体故障要熔断并明确报错。
+    - **数据状态必须可区分**：`evaluated` / `insufficient` / `unavailable` 三者
+      不能合并成「不匹配」，否则「筛出来 0 只」永远无法归因。
+    - `unavailable` 的标的**不进执行器**（否则 `NOT` 规则会把它误判成入选）。
 
 ### 后续阶段的扩展位置
 
 | 后续能力 | 落点 |
 | --- | --- |
-| 真实财务数据源 | `services/analysis/app/datasource/` 新增 Provider |
+| 真实财务数据源 | `services/analysis/app/datasource/` 新增 Provider，并给 `a_share` 加上 `financial` / `valuation` 能力；**不要**把财务值塞进技术字段 |
 | 复权处理（前复权 / 后复权） | 行情层之上新增独立模块；**不要**改 `DailyQuote` 的语义，也不要改指标算法 |
-| 把行情与指标接进筛选股票池 | 让 `/screening/run` 能按标的取到行情并算出 `TechnicalMetrics`（当前 `universe=mock` 只有财务数据），届时技术条件才会真正命中 |
+| 批量取数 / 行情缓存 / 落库 | 实现新的 `ScreeningUniverseProvider` 并在 `app/screening/universes/__init__.py` 登记；**不要**把取数逻辑写进路由或执行器 |
 | 指标对外接口 | 届时再新增路由；**不要**为了测试而扩 API（单元测试足够） |
 | KDJ / 支撑压力位等新指标 | 加在 `app/indicators/series.py` + `technical.py`，同步 `TechnicalMetrics`、适配层映射与门槛文档 |
 | 趋势形态判断（需要历史序列） | 建议在指标层就算成枚举再交给筛选引擎，不要让序列进入执行器 |
-| 行情 / 指标落库或缓存 | `database/init/` 递增迁移脚本 + 在数据层内实现，保持对外接口不变 |
 | 综合评分 | 新增独立模块，**不要**混进 `engine.py` |
 | 真实 LLM 解析 | 新增 `ScreeningParser` 实现，替换 `deps.create_screening_parser` |
 | 筛选结果持久化 / 股票详情页 | `database/init/` 迁移脚本 + `apps/web/app/` 新路由 |

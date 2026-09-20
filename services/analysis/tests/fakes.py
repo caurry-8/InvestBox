@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterable
 from datetime import date
 
 from app.datasource.base import (
@@ -13,7 +14,11 @@ from app.datasource.base import (
     StockDataError,
     StockProvider,
 )
-from app.datasource.quote_provider import QuoteProvider, QuoteRequestError
+from app.datasource.quote_provider import (
+    QuoteProvider,
+    QuoteRequestError,
+    apply_days_window,
+)
 from app.domain.quote import DailyQuote
 from app.domain.stock import Stock
 
@@ -42,10 +47,10 @@ class StaticProvider(StockProvider):
     """返回固定列表的数据源，用于隔离测试。"""
 
     name = "static"
-    is_live = False
 
-    def __init__(self, stocks: list[Stock]) -> None:
+    def __init__(self, stocks: list[Stock], *, is_live: bool = False) -> None:
         self._stocks = stocks
+        self.is_live = is_live
 
     async def fetch_stocks(self) -> list[Stock]:
         return list(self._stocks)
@@ -53,7 +58,7 @@ class StaticProvider(StockProvider):
     def describe(self) -> DataSourceInfo:
         return DataSourceInfo(
             provider=self.name,
-            is_live=False,
+            is_live=self.is_live,
             message="测试用静态数据源",
         )
 
@@ -117,6 +122,57 @@ class StubQuoteProvider(QuoteProvider):
             provider=self.name,
             is_live=self.is_live,
             message="测试用固定行情源",
+        )
+
+
+class MappingQuoteProvider(QuoteProvider):
+    """按代码返回**不同**行情的行情源。
+
+    用于验证股票池里的逐标的隔离：A 数据齐全、B 数据不足、C 直接失败、
+    D 完全没有行情，四者互不影响。
+
+    同时记录每次请求的 `(symbol, days, start_date, end_date)`，
+    便于断言股票池确实按约定的交易日数量取数（而不是「最近 120 个自然日」）。
+    """
+
+    def __init__(
+        self,
+        quotes_by_symbol: dict[str, list[DailyQuote]],
+        *,
+        name: str = "mapping-quotes",
+        is_live: bool = False,
+        fail_for: Iterable[str] = (),
+        error: StockDataError | None = None,
+    ) -> None:
+        self.name = name
+        self.is_live = is_live
+        self._quotes = {symbol: list(items) for symbol, items in quotes_by_symbol.items()}
+        self._fail_for = set(fail_for)
+        self._error = error or QuoteRequestError("模拟单只标的行情失败")
+        #: 每次请求的记录，用于断言取数窗口
+        self.calls: list[tuple[str, int | None]] = []
+
+    async def fetch_daily_quotes(
+        self,
+        symbol: str,
+        *,
+        days: int | None = None,
+        start_date: date | None = None,
+        end_date: date | None = None,
+    ) -> list[DailyQuote]:
+        self.calls.append((symbol, days))
+
+        if symbol in self._fail_for:
+            raise self._error
+
+        # 与真实实现一致：只在交易日序列上切片，不按自然日补数据
+        return apply_days_window(list(self._quotes.get(symbol, [])), days)
+
+    def describe(self) -> DataSourceInfo:
+        return DataSourceInfo(
+            provider=self.name,
+            is_live=self.is_live,
+            message="测试用逐标的行情源",
         )
 
 

@@ -8,6 +8,7 @@ API 层只依赖本仓库，不直接接触数据源，便于替换数据源与�
 from __future__ import annotations
 
 import logging
+from collections.abc import Sequence
 
 from app.datasource.base import DataSourceInfo, StockDataError, StockProvider
 from app.datasource.enrich import enrich_stocks
@@ -55,6 +56,16 @@ class StockRepository:
     def is_ready(self) -> bool:
         """索引是否可用（已装载且非空）。"""
         return self._engine is not None and self._engine.size > 0
+
+    @property
+    def stocks(self) -> Sequence[Stock]:
+        """索引中的完整股票列表（只读）。
+
+        返回元组而不是列表：这是进程级共享快照，任何原地修改都会影响
+        之后所有请求。`universe=a_share` 需要遍历全量标的，因此必须暴露出来，
+        但仍然以只读的形式给出。
+        """
+        return self._engine.stocks if self._engine is not None else ()
 
     # ---------------------------------------------------------------- 装载
 
