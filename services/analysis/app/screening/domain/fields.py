@@ -3,19 +3,29 @@
 字段是 DSL 的「词汇表」：任何条件里的 `field` 都必须在这里登记，
 否则校验阶段会直接报 `UNKNOWN_FIELD`。
 
-字段分四类：
+字段按「值形态」（`kind`）与「业务分类」（`category`）两个维度描述：
 
-| kind | 类别 | Phase 2A 可执行 | 说明 |
-| --- | --- | --- | --- |
-| `numeric` | 财务 / 估值 | ✅ | 参与真实筛选计算 |
-| `trend` | 趋势 | ❌ | 只建立规则类型，趋势判断需要历史时间序列 |
-| `technical` | 技术指标 | ❌ | 只建立规则类型，MA/MACD/RSI 等算法尚未实现 |
+| kind | 值形态 | 取值 |
+| --- | --- | --- |
+| `numeric` | 数值 | 财务 / 估值 / 技术指标的标量 |
+| `trend` | 状态枚举 | `rising` / `falling` / `stable` |
+| `technical` | 技术指标 | 数值，或声明了 `allowed_values` 的离散状态 |
+
+**可执行性以 `executable` 为准**（不是 `kind`）：
+
+| 分组 | 可执行 | 说明 |
+| --- | --- | --- |
+| 财务 / 估值 11 个 | ✅ | 来自模拟指标数据（`mock_metrics.json`） |
+| 技术 11 个 | ✅ | 来自 `app/indicators` 的技术指标计算层（Phase 2B-2B 接入） |
+| 财务趋势 3 个 | ❌ | 财务指标的历史序列尚未落库 |
+| 支撑位 / 压力位 | ❌ | 确定性算法尚未实现 |
 
 **不可执行的字段不是「非法字段」**：它们在语法上完全合法，
 只是当前阶段无法计算，校验器会以 `UNSUPPORTED_CONDITION` 明确说明原因，
 而不是含糊地报一个「字段不存在」。
 
-数据来源说明：本文件只声明字段元信息，不包含任何指标数值。
+数据来源说明：本文件只声明字段元信息，不包含任何指标数值，
+也不包含任何指标算法 —— 算法唯一来源是 `app.indicators`。
 """
 
 from __future__ import annotations
@@ -78,7 +88,9 @@ _TREND_OPS: frozenset[Operator] = frozenset(
     }
 )
 
-#: 技术字段（MACD 这类同时支持数值比较与枚举取值的）使用的 operator
+#: 数值型技术字段使用的 operator。
+#: 与财务 / 估值字段一致（含 `between`），因为它们同样是标量。
+#: `above` / `below` 是 `>` / `<` 的同义写法。
 _TECHNICAL_OPS: frozenset[Operator] = frozenset(
     {
         Operator.GT,
@@ -86,13 +98,21 @@ _TECHNICAL_OPS: frozenset[Operator] = frozenset(
         Operator.LT,
         Operator.LTE,
         Operator.EQ,
+        Operator.BETWEEN,
         Operator.ABOVE,
         Operator.BELOW,
     }
 )
 
-_REASON_TECHNICAL = "技术指标计算尚未实现（Phase 2A 只建立规则类型），当前无法执行该条件。"
-_REASON_TREND = "趋势判断需要历史时间序列，Phase 2A 只建立规则类型，当前无法执行该条件。"
+#: 只表达离散状态的字段（例如 MACD 金叉 / 死叉）使用的 operator：
+#: 只能判等，不能做量级比较，也不能用状态 operator。
+_ENUM_ONLY_OPS: frozenset[Operator] = frozenset({Operator.EQ})
+
+#: 趋势字段的状态取值（`MA20 trend` 与财务趋势字段共用）
+_TREND_VALUES: tuple[str, ...] = ("rising", "falling", "stable")
+
+_REASON_FINANCIAL_TREND = "财务指标的历史序列尚未落库，当前无法执行该条件。"
+_REASON_SUPPORT_RESISTANCE = "支撑位 / 压力位的确定性算法尚未实现，当前无法执行该条件。"
 
 
 @dataclass(frozen=True, slots=True)
@@ -269,10 +289,10 @@ _FIELDS: tuple[FieldDefinition, ...] = (
         kind=FieldKind.TREND,
         operators=_TREND_OPS,
         description="营业收入变化趋势",
-        allowed_values=("rising", "falling", "stable"),
+        allowed_values=_TREND_VALUES,
         numeric_comparable=False,
         executable=False,
-        unsupported_reason=_REASON_TREND,
+        unsupported_reason=_REASON_FINANCIAL_TREND,
     ),
     FieldDefinition(
         name="net_profit_trend",
@@ -281,10 +301,10 @@ _FIELDS: tuple[FieldDefinition, ...] = (
         kind=FieldKind.TREND,
         operators=_TREND_OPS,
         description="净利润变化趋势",
-        allowed_values=("rising", "falling", "stable"),
+        allowed_values=_TREND_VALUES,
         numeric_comparable=False,
         executable=False,
-        unsupported_reason=_REASON_TREND,
+        unsupported_reason=_REASON_FINANCIAL_TREND,
     ),
     FieldDefinition(
         name="roe_trend",
@@ -293,12 +313,15 @@ _FIELDS: tuple[FieldDefinition, ...] = (
         kind=FieldKind.TREND,
         operators=_TREND_OPS,
         description="ROE 变化趋势",
-        allowed_values=("rising", "falling", "stable"),
+        allowed_values=_TREND_VALUES,
         numeric_comparable=False,
         executable=False,
-        unsupported_reason=_REASON_TREND,
+        unsupported_reason=_REASON_FINANCIAL_TREND,
     ),
     # --------------------------------------------------------------- 技术
+    # 以下 11 个字段由 `app.indicators` 的技术指标计算层提供，
+    # 经 `app.screening.technical_adapter` 映射为筛选标的上的取值。
+    # 算法唯一来源是 `app.indicators`，执行器只负责「取值 → operator 判断」。
     FieldDefinition(
         name="ma20",
         label="MA20",
@@ -306,9 +329,7 @@ _FIELDS: tuple[FieldDefinition, ...] = (
         kind=FieldKind.TECHNICAL,
         operators=_TECHNICAL_OPS,
         unit="元",
-        description="20 日均线",
-        executable=False,
-        unsupported_reason=_REASON_TECHNICAL,
+        description="20 日简单移动平均；不足 20 根 K 线时无值",
     ),
     FieldDefinition(
         name="ma60",
@@ -317,9 +338,43 @@ _FIELDS: tuple[FieldDefinition, ...] = (
         kind=FieldKind.TECHNICAL,
         operators=_TECHNICAL_OPS,
         unit="元",
-        description="60 日均线",
-        executable=False,
-        unsupported_reason=_REASON_TECHNICAL,
+        description="60 日简单移动平均；不足 60 根 K 线时无值",
+    ),
+    FieldDefinition(
+        name="ma20_trend",
+        label="MA20 趋势",
+        category=FieldCategory.TECHNICAL,
+        kind=FieldKind.TREND,
+        operators=_TREND_OPS,
+        description="MA20 相对前一日的方向：rising / falling / stable",
+        allowed_values=_TREND_VALUES,
+        numeric_comparable=False,
+    ),
+    FieldDefinition(
+        name="ma60_trend",
+        label="MA60 趋势",
+        category=FieldCategory.TECHNICAL,
+        kind=FieldKind.TREND,
+        operators=_TREND_OPS,
+        description="MA60 相对前一日的方向：rising / falling / stable",
+        allowed_values=_TREND_VALUES,
+        numeric_comparable=False,
+    ),
+    FieldDefinition(
+        name="macd_dif",
+        label="MACD DIF",
+        category=FieldCategory.TECHNICAL,
+        kind=FieldKind.TECHNICAL,
+        operators=_TECHNICAL_OPS,
+        description="DIF = EMA12 − EMA26；不足 34 根 K 线时无值",
+    ),
+    FieldDefinition(
+        name="macd_dea",
+        label="MACD DEA",
+        category=FieldCategory.TECHNICAL,
+        kind=FieldKind.TECHNICAL,
+        operators=_TECHNICAL_OPS,
+        description="DEA = EMA9(DIF)；不足 34 根 K 线时无值",
     ),
     FieldDefinition(
         name="macd",
@@ -327,10 +382,17 @@ _FIELDS: tuple[FieldDefinition, ...] = (
         category=FieldCategory.TECHNICAL,
         kind=FieldKind.TECHNICAL,
         operators=_TECHNICAL_OPS,
-        description="MACD 指标，支持数值比较或 golden_cross / dead_cross",
-        allowed_values=("golden_cross", "dead_cross"),
-        executable=False,
-        unsupported_reason=_REASON_TECHNICAL,
+        description="MACD 柱（Histogram）= 2 × (DIF − DEA)，始终是数值；交叉事件见 macd_signal",
+    ),
+    FieldDefinition(
+        name="macd_signal",
+        label="MACD 交叉事件",
+        category=FieldCategory.TECHNICAL,
+        kind=FieldKind.TECHNICAL,
+        operators=_ENUM_ONLY_OPS,
+        description="当日是否发生 DIF 穿越 DEA 的事件：golden_cross / death_cross / none",
+        allowed_values=("golden_cross", "death_cross", "none"),
+        numeric_comparable=False,
     ),
     FieldDefinition(
         name="rsi",
@@ -338,11 +400,9 @@ _FIELDS: tuple[FieldDefinition, ...] = (
         category=FieldCategory.TECHNICAL,
         kind=FieldKind.TECHNICAL,
         operators=_TECHNICAL_OPS,
-        description="相对强弱指标",
+        description="RSI14（Wilder 平滑）；不足 15 根 K 线时无值",
         min_value=0,
         max_value=100,
-        executable=False,
-        unsupported_reason=_REASON_TECHNICAL,
     ),
     FieldDefinition(
         name="volume",
@@ -351,10 +411,18 @@ _FIELDS: tuple[FieldDefinition, ...] = (
         kind=FieldKind.TECHNICAL,
         operators=_TECHNICAL_OPS,
         unit="手",
-        description="成交量",
-        executable=False,
-        unsupported_reason=_REASON_TECHNICAL,
+        description="最新交易日的成交量",
     ),
+    FieldDefinition(
+        name="volume_ma20",
+        label="成交量 MA20",
+        category=FieldCategory.TECHNICAL,
+        kind=FieldKind.TECHNICAL,
+        operators=_TECHNICAL_OPS,
+        unit="手",
+        description="最近 20 个交易日成交量均值；不足 20 根 K 线时无值",
+    ),
+    # ---- 以下两个仍然不可执行：没有对应的确定性算法，不伪造支持 ----
     FieldDefinition(
         name="support",
         label="支撑位",
@@ -362,9 +430,9 @@ _FIELDS: tuple[FieldDefinition, ...] = (
         kind=FieldKind.TECHNICAL,
         operators=_TECHNICAL_OPS,
         unit="元",
-        description="支撑位",
+        description="支撑位（算法尚未实现）",
         executable=False,
-        unsupported_reason=_REASON_TECHNICAL,
+        unsupported_reason=_REASON_SUPPORT_RESISTANCE,
     ),
     FieldDefinition(
         name="resistance",
@@ -373,9 +441,9 @@ _FIELDS: tuple[FieldDefinition, ...] = (
         kind=FieldKind.TECHNICAL,
         operators=_TECHNICAL_OPS,
         unit="元",
-        description="压力位",
+        description="压力位（算法尚未实现）",
         executable=False,
-        unsupported_reason=_REASON_TECHNICAL,
+        unsupported_reason=_REASON_SUPPORT_RESISTANCE,
     ),
 )
 

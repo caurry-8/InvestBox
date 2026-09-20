@@ -1,0 +1,123 @@
+"""把行情数据接到筛选引擎上的适配层（Phase 2B-2B）。
+
+```text
+DailyQuote[]
+    ↓  app.indicators.compute_technical_metrics
+TechnicalMetrics
+    ↓  本模块（字段映射，唯一的职责）
+ScreeningTarget.technical
+    ↓
+ScreeningEngine   ← 只做「取值 → operator 判断」
+```
+
+**职责刻意只有一个：映射。**
+
+- 指标算法唯一来源是 `app.indicators` —— 本模块不计算任何指标，
+  执行器（`ScreeningEngine`）也不会自己去算 MA / EMA / MACD / RSI；
+- 本模块也不做条件判断，不读配置、不访问网络、不落库。
+
+取值语义（与 `TechnicalMetrics` 一致）：
+
+| 情况 | 映射结果 | 筛选行为 |
+| --- | --- | --- |
+| 有值 | 数值 | 按 operator 做数值比较 |
+| 状态字段 | 字符串（`rising` / `golden_cross` / …） | 按字符串比较 |
+| 数据不足 | `None` | 该条件**不满足**，`actual` 为 `null` |
+| 完全没有行情 | 字段全部缺失 | 同上（标的仍参与筛选，不会被悄悄丢掉） |
+"""
+
+from __future__ import annotations
+
+from collections.abc import Iterable, Mapping, Sequence
+from enum import StrEnum
+from types import MappingProxyType
+from typing import NamedTuple
+
+from app.domain.quote import DailyQuote
+from app.domain.stock import Stock
+from app.indicators.models import TechnicalMetrics
+from app.indicators.technical import compute_technical_metrics
+from app.screening.models import ScreeningTarget
+
+__all__ = [
+    "TECHNICAL_FIELD_SOURCES",
+    "QuoteInput",
+    "build_technical_target",
+    "build_technical_targets",
+    "technical_values",
+]
+
+#: 筛选字段名 -> `TechnicalMetrics` 上的属性名。
+#: 目前两边同名，仍然显式写出来：这张表就是两个模块之间的**契约**，
+#: 让「登记了字段却忘了接线」变成一眼可见的事，而不是靠命名巧合。
+TECHNICAL_FIELD_SOURCES: Mapping[str, str] = MappingProxyType(
+    {
+        "ma20": "ma20",
+        "ma60": "ma60",
+        "ma20_trend": "ma20_trend",
+        "ma60_trend": "ma60_trend",
+        "macd_dif": "macd_dif",
+        "macd_dea": "macd_dea",
+        "macd": "macd",
+        "macd_signal": "macd_signal",
+        "rsi": "rsi",
+        "volume": "volume",
+        "volume_ma20": "volume_ma20",
+    }
+)
+
+#: 没有技术取值时的空映射（不可变，可安全共享）
+_EMPTY_TECHNICAL: Mapping[str, object] = MappingProxyType({})
+
+
+class QuoteInput(NamedTuple):
+    """一只标的的静态信息 + 它的行情序列。"""
+
+    stock: Stock
+    quotes: Sequence[DailyQuote]
+
+
+def technical_values(metrics: TechnicalMetrics) -> dict[str, object]:
+    """把 `TechnicalMetrics` 摊平成「筛选字段名 → 取值」。
+
+    状态类字段（趋势、MACD 事件）转成字符串，数值字段保持 `float`，
+    缺失值保持 `None`。执行器不对这里的结果做二次加工。
+    """
+    values: dict[str, object] = {}
+
+    for field_name, attribute in TECHNICAL_FIELD_SOURCES.items():
+        value = getattr(metrics, attribute)
+        values[field_name] = value.value if isinstance(value, StrEnum) else value
+
+    return values
+
+
+def build_technical_target(
+    stock: Stock,
+    quotes: Sequence[DailyQuote],
+) -> ScreeningTarget:
+    """由标的静态信息 + 行情序列构造一个带技术取值的筛选标的。
+
+    - `quotes` 为空时**不报错**，而是构造一个没有技术取值的标的：
+      它仍然参与筛选，只是所有技术条件都判定为不满足（`actual` 为 null）。
+      这样一只标的没有行情不会让整轮筛选失败，也不会把它从股票池里悄悄删掉。
+    - 只填技术取值，`metrics`（财务 / 估值）留空 —— 当前没有财务数据源，
+      不编造。需要财务字段时由调用方另行提供。
+    """
+    technical: Mapping[str, object] = _EMPTY_TECHNICAL
+    if quotes:
+        technical = MappingProxyType(technical_values(compute_technical_metrics(quotes)))
+
+    return ScreeningTarget(
+        symbol=stock.symbol,
+        name=stock.name,
+        market=stock.market,
+        exchange=stock.exchange,
+        metrics=MappingProxyType({}),
+        technical=technical,
+    )
+
+
+def build_technical_targets(inputs: Iterable[QuoteInput]) -> list[ScreeningTarget]:
+    """批量构造筛选标的（顺序与输入一致）。"""
+    return [build_technical_target(item.stock, item.quotes) for item in inputs]

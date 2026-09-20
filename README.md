@@ -2,7 +2,7 @@
 
 AI 股票研究与智能选股平台。
 
-- **当前阶段：Phase 2B-2A — 纯技术指标计算层（MA / MACD / RSI，尚未接入筛选引擎）。**
+- **当前阶段：Phase 2B-2B — 技术指标接入确定性筛选引擎。**
 - **当前市场：仅 A 股（CN）**，港股 / 美股为后续扩展预留（数据模型已支持）。
 - **核心方向**：智能选股、财务分析、技术分析、估值、风险识别、AI 研究。
 
@@ -14,9 +14,9 @@ AI 股票研究与智能选股平台。
 > 三类数据都会在接口响应里明确标记（`data_source.is_live` / `kind`），
 > 请勿用于任何投资决策。
 >
-> **技术指标已能计算，但没有对外接口、也没有接入筛选**：计算层只用单元测试验证，
-> 行情接口仍然只返回原始 OHLCV；`/screening/run` 里的技术字段依旧不可执行。
-> 另外**未做复权**，指标基于原始价格（`price_basis = raw`）。
+> 技术条件**已经可以执行**（Phase 2B-2B），但要注意当前股票池只有财务 / 估值数据，
+> 因此 `/screening/run` 上的技术条件会全部判定为不满足（`actual` 为 `null`）。
+> 技术指标本身由 `app.indicators` 计算，仍未对外提供接口，也**未做复权**（`price_basis = raw`）。
 
 ## 第一原则
 
@@ -41,12 +41,16 @@ AI 负责理解  →  把自然语言变成结构化筛选规则
 Tushare 日线 Provider、本地样本行情 Provider、日线行情 API
 （真实源与样本源走**同一套接口**）。
 
-**Phase 2B-2A（当前）**：纯技术指标计算层 `DailyQuote[] → TechnicalMetrics`
+**Phase 2B-2A**：纯技术指标计算层 `DailyQuote[] → TechnicalMetrics`
 （MA20 / MA60 及趋势、MACD DIF / DEA / Histogram / 金叉死叉、RSI14、
-成交量与成交量均线）。**只做计算，不接筛选、不新增 API。**
+成交量与成交量均线）。只做计算，不接筛选、不新增 API。
 
-**尚未包含**：把技术指标接入筛选引擎、支撑位 / 压力位、趋势形态判断、
-复权处理、财务数据库、真实财务指标（PE / PB / ROE）、
+**Phase 2B-2B（当前）**：把 `TechnicalMetrics` 接入确定性筛选引擎 ——
+技术字段成为可执行的筛选条件（数值、状态、字段间比较），
+数据不足一律判定为不满足。仍然**不新增任何 API**，也不改自然语言 Parser。
+
+**尚未包含**：把技术指标对外暴露成 API、技术信号解释、支撑位 / 压力位、
+趋势形态判断、复权处理、财务数据库、真实财务指标（PE / PB / ROE）、
 综合评分、买卖建议、新闻分析、回测、投资组合、真实 LLM 接入、
 港股 / 美股数据、业务数据落库。
 
@@ -123,6 +127,7 @@ InvestBox/
 │     │  │  ├─ domain/             # fields / operators / rules
 │     │  │  ├─ parser/             # ScreeningParser 接口 + mock 实现
 │     │  │  ├─ data/mock_metrics.json   # ⚠️ 模拟指标数据（人工编造）
+│     │  │  ├─ technical_adapter.py     # DailyQuote → 筛选取值（Phase 2B-2B）
 │     │  │  ├─ dsl.py              # 原始 JSON → 规则树（结构层）
 │     │  │  ├─ validator.py        # ScreeningValidator
 │     │  │  ├─ engine.py           # ScreeningEngine（执行 + 逐条解释）
@@ -601,6 +606,107 @@ macd      = 2 × (DIF − DEA)      ← Histogram，固定含义
 
 ---
 
+## 技术指标接入筛选（Phase 2B-2B）
+
+### 数据流与职责边界
+
+```text
+DailyQuote[]
+    ↓  app.indicators.compute_technical_metrics      ← 唯一的算法来源
+TechnicalMetrics
+    ↓  app.screening.technical_adapter               ← 只做字段映射
+ScreeningTarget.technical
+    ↓  app.screening.engine                          ← 只做「取值 → operator 判断」
+matched / unmatched
+```
+
+**执行器不计算任何指标**：`engine.py` 不 import `app.indicators`，
+也不定义任何指标函数（这条由测试用 AST 静态校验，见下）。
+适配层只调用指标引擎的入口，不碰数列层（`app.indicators.series`）。
+
+### 字段映射
+
+| 筛选字段 | `TechnicalMetrics` | 类型 | 比较方式 |
+| --- | --- | --- | --- |
+| `ma20` / `ma60` | `ma20` / `ma60` | 数值 | 数值比较 |
+| `ma20_trend` / `ma60_trend` | 同名 | 状态 | `rising` / `falling` / `stable` |
+| `macd_dif` / `macd_dea` | 同名 | 数值 | 数值比较 |
+| `macd` | `macd` | 数值 | 数值比较（**Histogram**） |
+| `macd_signal` | `macd_signal` | 状态 | `golden_cross` / `death_cross` / `none` |
+| `rsi` | `rsi` | 数值 | 数值比较 |
+| `volume` / `volume_ma20` | 同名 | 数值 | 数值比较 |
+
+映射表写在 `technical_adapter.TECHNICAL_FIELD_SOURCES` 里，并有**双向一致性测试**：
+既要求「登记为可执行的技术字段」与「已接线字段」完全相同，
+也要求 `TechnicalMetrics` 的每个指标字段都被接线 —— 忘接线会立刻失败。
+
+### 支持的条件写法
+
+```json
+{ "field": "rsi", "operator": ">", "value": 70 }
+{ "field": "ma60", "operator": "between", "value": [30, 50] }
+{ "field": "ma20", "operator": ">", "value": { "field_ref": "ma60" } }
+{ "field": "ma20_trend", "operator": "rising" }
+{ "field": "ma20_trend", "operator": "=", "value": "rising" }
+{ "field": "macd_signal", "operator": "=", "value": "golden_cross" }
+```
+
+状态类条件由**字段的枚举值**确定性判断，不重新实现成数值比较；
+也没有新增 `cross_up` / `cross_down` 之类的 operator。
+
+### MACD 交叉事件
+
+`macd_signal` 表示「当日是否发生穿越」，所以：
+
+```text
+前一日 DIF <= DEA 且当日 DIF > DEA  →  golden_cross
+前一日 DIF >= DEA 且当日 DIF < DEA  →  death_cross
+其余                                →  none
+```
+
+**DIF 连续多日位于 DEA 上方时只有穿越当天是 `golden_cross`**，
+之后每天都是 `none`。因此 `macd_signal = golden_cross` 只在事件当天匹配，
+不会因为「当前 DIF 在 DEA 上方」而命中。
+
+`none` 是一个正常取值（「比较过、没有发生交叉」），
+与「数据不足所以无法判断」的 `null` 是两件事。
+
+### 数据不足的处理
+
+| 情况 | `actual` | 条件结果 |
+| --- | --- | --- |
+| 有取值 | 数值 / 状态字符串 | 按 operator 正常判断 |
+| 指标因数据不足为 None | `null` | **不满足** |
+| 该标的完全没有行情 | `null` | **不满足**（标的仍参与筛选） |
+| 被引用字段缺失 | 左侧值照常回传 | **不满足** |
+
+一律**不报错、不当成 0、不缩短窗口、不自动补数据**。
+AND / OR / NOT 沿用既有布尔语义，**不引入三值逻辑**。
+
+### 当前边界：股票池还没有技术数据
+
+`/screening/run` 目前只支持 `universe=mock`（16 只标的的财务 / 估值模拟指标），
+而技术取值来自行情序列，因此：
+
+- 技术条件**语法合法、校验通过**（`executable: true`）；
+- 但跑起来每条技术条件都不满足，`actual` 为 `null`。
+
+这是刻意的诚实行为，不是缺陷。把行情接进筛选股票池属于后续阶段；
+本阶段只保证「已经算出来的指标，能够被筛选引擎执行」。
+
+在 Python 内部可以这样用（测试就是这么做的）：
+
+```python
+from app.screening.engine import ScreeningEngine
+from app.screening.technical_adapter import QuoteInput, build_technical_targets
+
+engine = ScreeningEngine(
+    build_technical_targets([QuoteInput(stock=stock, quotes=daily_quotes)])
+)
+```
+
+---
+
 ## 智能选股（Phase 2A：确定性筛选引擎）
 
 ### 流程
@@ -655,26 +761,30 @@ group     := { logic: "and" | "or" | "not", conditions: [rule, ...] }
 
 ### 字段体系
 
-完整清单见 `GET /screening/fields`。`kind` 决定当前是否可执行：
+完整清单见 `GET /screening/fields`。能否执行以字段的 `executable` 为准
+（`executable_kinds` 是从注册表推导出来的，不是硬编码）：
 
-| kind | 字段 | 当前可执行 |
+| 分组 | 字段 | 当前可执行 |
 | --- | --- | --- |
 | 财务 | `revenue` `revenue_growth` `net_profit` `net_profit_growth` `roe` `operating_cash_flow` `debt_ratio` | ✅ |
 | 估值 | `pe` `pb` `dividend_yield` `market_cap` | ✅ |
-| 趋势 | `revenue_trend` `net_profit_trend` `roe_trend` | ❌ 需要历史序列 |
-| 技术 | `ma20` `ma60` `macd` `rsi` `volume` `support` `resistance` | ❌ 算法尚未实现 |
+| 财务趋势 | `revenue_trend` `net_profit_trend` `roe_trend` | ❌ 财务历史序列尚未落库 |
+| 技术（数值） | `ma20` `ma60` `macd_dif` `macd_dea` `macd` `rsi` `volume` `volume_ma20` | ✅ |
+| 技术（状态） | `ma20_trend` `ma60_trend` `macd_signal` | ✅ |
+| 技术（未实现） | `support` `resistance` | ❌ 确定性算法尚未实现 |
 
 不可执行**不等于非法**：它们在语法上合法，校验时会返回
 `UNSUPPORTED_CONDITION` 并说明原因，而不是含糊地报「字段不存在」。
+**没有算法就不登记为可执行**，不为了「字段完整」而伪造支持。
 
-技术条件连**字段间比较**都能表达，包括需求里给出的 `MA20 > MA60`：
+技术条件支持**字段间比较**，包括需求里给出的 `MA20 > MA60`：
 
 ```json
 { "field": "ma20", "operator": ">", "value": { "field_ref": "ma60" } }
 ```
 
-它同样会在校验阶段以 `UNSUPPORTED_CONDITION` 明确拒绝执行 ——
-规则类型已就位，等 Phase 2B 实现指标计算后把 `executable` 置为 true 即可生效。
+被引用字段同样从当前标的取值，任一侧缺失都判定为不满足。
+技术条件已从 Phase 2B-2B 起真正可执行，细节见后文「技术指标接入筛选」。
 
 ### operator
 
@@ -693,12 +803,16 @@ group     := { logic: "and" | "or" | "not", conditions: [rule, ...] }
 | --- | --- | --- |
 | 数值 | `{ "field": "roe", "operator": ">=", "value": 15 }` | 绝大多数条件 |
 | 区间数组 | `{ "field": "roe", "operator": "between", "value": [15, 40] }` | `between` |
-| 枚举字符串 | `{ "field": "macd", "operator": "=", "value": "golden_cross" }` | 声明了 `allowed_values` 的字段 |
+| 枚举字符串 | `{ "field": "macd_signal", "operator": "=", "value": "golden_cross" }` | 声明了 `allowed_values` 的字段 |
 | 字段引用 | `{ "field": "ma20", "operator": ">", "value": { "field_ref": "ma60" } }` | 字段间比较，如 `MA20 > MA60` |
 
 字段是否接受数值比较由字段元数据里的 `numeric_comparable` 决定：
-MACD 两者都支持（`macd > 0` 与 `macd = golden_cross` 都合法），
-趋势字段为 `false`（只能取 `rising` / `falling` / `stable`）。
+`macd` / `macd_dif` 这类数值字段为 `true`（可做量级比较），
+状态字段为 `false`（只能取 `allowed_values` 里的枚举值）。
+
+> `macd` 是**数值**字段（Histogram），不接受字符串取值；
+> 金叉 / 死叉属于 `macd_signal`。`macd = golden_cross` 会明确报错，
+> 而不是被悄悄解释成 DIF 或交叉事件。
 
 ### 校验器
 
@@ -877,6 +991,16 @@ value 类型是否正确、数值范围是否合法、AND/OR/NOT 结构是否合
     - **不引入黑盒指标库**：EMA / RSI 的初始化规则必须写在代码里并能被测试断言。
     - **不做逐步 round**：全程完整浮点精度，精度处理留给展示层。
     - 修改任何指标算法后，必须同步更新 fixture 相关测试与门槛文档。
+13. **指标与筛选的分工**（Phase 2B-2B）：
+    - **执行器不算指标**：`screening/engine.py` 不得 import `app.indicators`，
+      也不得定义任何指标函数（有 AST 静态校验兜底）。
+    - **适配层只做映射**：`screening/technical_adapter.py` 只调用
+      `compute_technical_metrics`，不碰 `app.indicators.series`，也不做条件判断。
+    - 新增技术字段必须同时改三处：字段注册表、适配层映射表、指标模型 ——
+      三者的双向一致性有测试保证。
+    - **登记为可执行的前提是真的有算法**：没有算法就保持 `executable=False`
+      并写明原因，不要为了「字段完整」而伪造支持。
+    - **取值缺失一律判定为不满足**：不引入三值逻辑，也不自动补数据。
 
 ### 后续阶段的扩展位置
 
@@ -884,11 +1008,11 @@ value 类型是否正确、数值范围是否合法、AND/OR/NOT 结构是否合
 | --- | --- |
 | 真实财务数据源 | `services/analysis/app/datasource/` 新增 Provider |
 | 复权处理（前复权 / 后复权） | 行情层之上新增独立模块；**不要**改 `DailyQuote` 的语义，也不要改指标算法 |
-| 把技术指标接入筛选 | 让 `/screening/run` 能取到 `TechnicalMetrics`（这会引入"按标的、按日期取指标"的依赖），再把 `screening/domain/fields.py` 里对应字段的 `executable` 置为 true |
-| KDJ / 支撑压力位等新指标 | 加在 `app/indicators/series.py` + `technical.py`，并同步 `TechnicalMetrics` 与门槛文档 |
+| 把行情与指标接进筛选股票池 | 让 `/screening/run` 能按标的取到行情并算出 `TechnicalMetrics`（当前 `universe=mock` 只有财务数据），届时技术条件才会真正命中 |
+| 指标对外接口 | 届时再新增路由；**不要**为了测试而扩 API（单元测试足够） |
+| KDJ / 支撑压力位等新指标 | 加在 `app/indicators/series.py` + `technical.py`，同步 `TechnicalMetrics`、适配层映射与门槛文档 |
 | 趋势形态判断（需要历史序列） | 建议在指标层就算成枚举再交给筛选引擎，不要让序列进入执行器 |
 | 行情 / 指标落库或缓存 | `database/init/` 递增迁移脚本 + 在数据层内实现，保持对外接口不变 |
-| 指标对外接口 | 届时再新增路由；**不要**为了测试而扩 API（单元测试足够） |
 | 综合评分 | 新增独立模块，**不要**混进 `engine.py` |
 | 真实 LLM 解析 | 新增 `ScreeningParser` 实现，替换 `deps.create_screening_parser` |
 | 筛选结果持久化 / 股票详情页 | `database/init/` 迁移脚本 + `apps/web/app/` 新路由 |

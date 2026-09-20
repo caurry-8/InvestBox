@@ -13,10 +13,19 @@
 
 求值语义（会体现在返回结果里，务必明确）：
 
-- 某个条件所需的指标缺失时，该条件判定为 **不满足**，同时 `actual` 为 `null`，
+- 某个条件所需的取值缺失时（财务指标没有该字段、技术指标因数据不足为 None），
+  该条件判定为 **不满足**，同时 `actual` 为 `null`，
   让调用方能看到「是因为没有数据」而不是「数据不达标」。
+- 数值字段按数值比较；状态 / 枚举字段按字符串比较
+  （趋势的 `rising` / `falling` / `stable`、MACD 事件的 `golden_cross` 等）。
+- `value` 可以是字面量，也可以是字段引用（`{"field_ref": "ma60"}`），
+  后者用于字段间比较（`MA20 > MA60`）。
 - `passed_rules` / `failed_rules` 只是逐个叶子条件的结果。在 OR / NOT 结构下，
   出现 failed 的叶子**不代表**股票被淘汰；股票是否入选只看 `passed`。
+
+本引擎**不计算任何指标**：只做「取值 → operator 判断」。
+MA / MACD / RSI 的算法唯一来源是 `app.indicators`，经
+`app.screening.technical_adapter` 映射到 `ScreeningTarget.technical`。
 """
 
 from __future__ import annotations
@@ -30,6 +39,7 @@ from app.screening.domain.rules import (
     ConditionGroup,
     LogicOperator,
     RuleNode,
+    field_reference_name,
 )
 from app.screening.models import (
     ConditionOutcome,
@@ -41,11 +51,13 @@ from app.screening.models import (
 
 __all__ = ["ScreeningEngine"]
 
-#: 不需要 value 的 operator，在引擎里一律判定为不满足
-#: （校验阶段已经会拦截这类条件，这里只是防御性兜底）
-_NON_COMPARABLE_OPERATORS: frozenset[Operator] = frozenset(
-    {Operator.RISING, Operator.FALLING, Operator.STABLE}
-)
+#: 状态类 operator -> 它要求的取值。
+#: `MA20 trend rising` 这种写法不带 value，直接和字段的状态字符串比较。
+_STATE_OPERATORS: dict[Operator, str] = {
+    Operator.RISING: "rising",
+    Operator.FALLING: "falling",
+    Operator.STABLE: "stable",
+}
 
 
 def _as_float(value: object) -> float | None:
@@ -153,16 +165,52 @@ class ScreeningEngine:
             operator=condition.operator.value,
             expected=condition.value,
             actual=actual,
-            passed=self._compare(condition.operator, actual, condition.value),
+            passed=self._compare(condition.operator, actual, condition.value, target),
         )
 
-    def _compare(self, operator: Operator, actual: float | None, expected: object) -> bool:
+    def _compare(
+        self,
+        operator: Operator,
+        actual: object,
+        expected: object,
+        target: ScreeningTarget,
+    ) -> bool:
         """比较单个条件。
 
-        指标缺失（`actual is None`）时一律判定为不满足：
-        筛选只基于「确实拿到的数据」，不猜测、不填充默认值。
+        `actual is None`（没有该字段，或指标因数据不足而没有值）时一律判定为
+        **不满足**：筛选只基于「确实拿到的数据」，不猜测、不填充默认值、
+        也不会自动缩短窗口去凑一个值出来。
         """
-        if actual is None or operator in _NON_COMPARABLE_OPERATORS:
+        if actual is None:
+            return False
+
+        # 状态类 operator（rising / falling / stable）：这类写法不带 value，
+        # 直接把字段的状态字符串与 operator 要求的状态比对。
+        state = _STATE_OPERATORS.get(operator)
+        if state is not None:
+            return isinstance(actual, str) and actual == state
+
+        # 枚举取值比较：两侧都是字符串（例如 MACD 交叉事件 = golden_cross）。
+        # 注意 `none` 是一个正常取值，不是「没有数据」。
+        if isinstance(expected, str):
+            return isinstance(actual, str) and actual == expected
+
+        # 字段间比较（`MA20 > MA60`）：被引用字段同样从本标的取值，
+        # 任一侧缺失都判定为不满足。
+        reference = field_reference_name(expected)
+        if reference is not None:
+            return self._compare_numbers(operator, actual, target.value_of(reference))
+
+        return self._compare_numbers(operator, actual, expected)
+
+    @staticmethod
+    def _compare_numbers(operator: Operator, actual: object, expected: object) -> bool:
+        """数值比较；任一侧不是数值（含 None 与状态字符串）都判定为不满足。
+
+        字面量比较与字段间比较共用这一份实现，避免出现两套各自演化的 evaluator。
+        """
+        actual_value = _as_float(actual)
+        if actual_value is None:
             return False
 
         if operator is Operator.BETWEEN:
@@ -172,27 +220,22 @@ class ScreeningEngine:
             high = _as_float(expected[1])
             if low is None or high is None:
                 return False
-            return low <= actual <= high
-
-        if operator is Operator.EQ and isinstance(expected, str):
-            # 枚举取值（例如 MACD = golden_cross）本阶段不可执行，
-            # 校验阶段已拦截；这里仅作防御。
-            return False
+            return low <= actual_value <= high
 
         target_value = _as_float(expected)
         if target_value is None:
             return False
 
         if operator in (Operator.GT, Operator.ABOVE):
-            return actual > target_value
+            return actual_value > target_value
         if operator is Operator.GTE:
-            return actual >= target_value
+            return actual_value >= target_value
         if operator in (Operator.LT, Operator.BELOW):
-            return actual < target_value
+            return actual_value < target_value
         if operator is Operator.LTE:
-            return actual <= target_value
+            return actual_value <= target_value
         if operator is Operator.EQ:
-            return actual == target_value
+            return actual_value == target_value
 
         return False
 

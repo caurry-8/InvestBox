@@ -7,6 +7,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from dataclasses import dataclass
+from types import MappingProxyType
 
 from app.domain.stock import EXCHANGE_SUFFIX, Exchange, Market
 
@@ -78,26 +79,61 @@ class DataSourceDescriptor:
 # --------------------------------------------------------------------- 标的
 
 
+#: 未提供技术指标时的空映射（不可变，可安全共享）
+_EMPTY_TECHNICAL: Mapping[str, object] = MappingProxyType({})
+
+
 @dataclass(frozen=True, slots=True)
 class ScreeningTarget:
-    """参与筛选的一只股票及其指标值。"""
+    """参与筛选的一只股票及其取值。
+
+    取值分成**两个互不重叠的命名空间**：
+
+    | 字段 | 内容 | 来源 |
+    | --- | --- | --- |
+    | `metrics` | 财务 / 估值标量 | 模拟指标数据（当前）→ 真实财务库（后续） |
+    | `technical` | 技术指标标量与状态 | `app.indicators` 计算出的 `TechnicalMetrics` |
+
+    分开存放而不是混进一个字典：两者的数据来源、更新频率与缺失原因完全不同，
+    混在一起后「这个值为什么是空的」会变得无法回答。
+
+    `technical` 里既有数值（`ma20`、`rsi`），也有状态字符串
+    （`ma20_trend` 的 `rising` / `macd_signal` 的 `golden_cross`）——
+    因此它的值类型是 `object`，具体比较方式由执行器按条件形态决定。
+    """
 
     symbol: str
     name: str
     market: Market
     exchange: Exchange
-    #: 字段名 -> 数值
+    #: 财务 / 估值字段名 -> 数值
     metrics: Mapping[str, float]
+    #: 技术指标字段名 -> 数值或状态字符串；没有技术数据时为空
+    technical: Mapping[str, object] = _EMPTY_TECHNICAL
 
     @property
     def ts_code(self) -> str:
         suffix = EXCHANGE_SUFFIX.get(self.exchange, "")
         return f"{self.symbol}.{suffix}" if suffix else self.symbol
 
-    def value_of(self, field_name: str) -> float | None:
-        """取字段值；该标的没有这个指标时返回 None。"""
-        value = self.metrics.get(field_name)
-        return float(value) if isinstance(value, (int, float)) else None
+    def value_of(self, field_name: str) -> float | str | None:
+        """取字段值；该标的没有这个字段时返回 None。
+
+        查找顺序：先财务 / 估值，再技术指标。两个命名空间不重叠，
+        因此顺序不影响结果，但显式写出来可以避免以后有人往两边填同一个名字。
+
+        返回 None 只表示「没有这个值」，不表示 0 —— 执行器会把它判定为不满足。
+        """
+        metric = self.metrics.get(field_name)
+        if isinstance(metric, (int, float)) and not isinstance(metric, bool):
+            return float(metric)
+
+        technical = self.technical.get(field_name)
+        if isinstance(technical, (int, float)) and not isinstance(technical, bool):
+            return float(technical)
+        if isinstance(technical, str):
+            return technical
+        return None
 
     def to_summary(self) -> dict[str, object]:
         return {

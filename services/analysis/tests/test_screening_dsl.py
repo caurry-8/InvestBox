@@ -1,10 +1,13 @@
 """Screening DSL 解析与校验测试。
 
 覆盖需求里列出的全部校验场景：非法字段、非法 operator、缺少 value、
-空条件、结构问题、取值范围、以及「技术条件暂时无法执行」。
+空条件、结构问题、取值范围、字段间比较，以及可执行 / 不可执行的边界
+（技术字段在 Phase 2B-2B 已接入；支撑位 / 压力位与财务趋势仍不可执行）。
 """
 
 from __future__ import annotations
+
+import pytest
 
 from app.domain.stock import Exchange, Market
 from app.screening import codes
@@ -161,7 +164,7 @@ class TestFieldAndOperatorValidation:
         assert report.valid is True
 
     def test_enum_value_not_allowed(self, screening_validator: ScreeningValidator) -> None:
-        report = screening_validator.validate(rule(cond("macd", "=", "silver_cross")))
+        report = screening_validator.validate(rule(cond("macd_signal", "=", "silver_cross")))
         assert report.valid is False
         assert codes.CODE_VALUE_NOT_ALLOWED in codes_of(report)
 
@@ -173,19 +176,33 @@ class TestFieldAndOperatorValidation:
         assert report.valid is False
         assert codes.CODE_INVALID_VALUE_TYPE in codes_of(report)
 
-    def test_enum_capable_field_accepts_both_forms(
-        self, screening_validator: ScreeningValidator
-    ) -> None:
-        """MACD 同时支持枚举取值与数值比较，两种写法语法上都应通过。"""
-        enum_form = screening_validator.validate(rule(cond("macd", "=", "golden_cross")))
-        assert codes.CODE_VALUE_NOT_ALLOWED not in codes_of(enum_form)
-        assert codes.CODE_INVALID_VALUE_TYPE not in codes_of(enum_form)
+    def test_macd_is_numeric_only(self, screening_validator: ScreeningValidator) -> None:
+        """MACD 数值字段固定表示 Histogram，只做数值比较。
 
+        它**不是**枚举字段：金叉 / 死叉事件已经独立成 `macd_signal`，
+        因此 `macd = golden_cross` 必须明确报错，而不是被悄悄解释成 DIF 或交叉事件。
+        """
         numeric_form = screening_validator.validate(rule(cond("macd", ">", 0)))
-        assert codes.CODE_INVALID_VALUE_TYPE not in codes_of(numeric_form)
-        assert codes.CODE_OPERATOR_NOT_ALLOWED not in codes_of(numeric_form)
-        # 语法合法，但技术指标算法未实现，因此仍是不可执行
-        assert codes.CODE_UNSUPPORTED_CONDITION in codes_of(numeric_form)
+        assert numeric_form.valid is True
+
+        enum_form = screening_validator.validate(rule(cond("macd", "=", "golden_cross")))
+        assert enum_form.valid is False
+        assert codes.CODE_INVALID_VALUE_TYPE in codes_of(enum_form)
+
+    def test_macd_signal_is_enum_only(self, screening_validator: ScreeningValidator) -> None:
+        """交叉事件字段只判等：不接受量级 operator，也不接受数值。"""
+        assert (
+            screening_validator.validate(rule(cond("macd_signal", "=", "golden_cross"))).valid
+            is True
+        )
+
+        magnitude = screening_validator.validate(rule(cond("macd_signal", ">", 0)))
+        assert magnitude.valid is False
+        assert codes.CODE_OPERATOR_NOT_ALLOWED in codes_of(magnitude)
+
+        numeric_value = screening_validator.validate(rule(cond("macd_signal", "=", 1)))
+        assert numeric_value.valid is False
+        assert codes.CODE_INVALID_VALUE_TYPE in codes_of(numeric_value)
 
     def test_above_below_are_usable(self, screening_validator: ScreeningValidator) -> None:
         """above / below 是 > / < 的同义写法，必须真的有字段能用，而不是死配置。"""
@@ -196,7 +213,8 @@ class TestFieldAndOperatorValidation:
     def test_above_on_technical_field(self, screening_validator: ScreeningValidator) -> None:
         report = screening_validator.validate(rule(cond("ma20", "above", 10)))
         assert codes.CODE_OPERATOR_NOT_ALLOWED not in codes_of(report)
-        assert codes.CODE_UNSUPPORTED_CONDITION in codes_of(report)
+        # 技术指标已由 app.indicators 提供，因此可执行
+        assert report.valid is True
 
     def test_unsupported_market(self, screening_validator: ScreeningValidator) -> None:
         report = screening_validator.validate(
@@ -207,32 +225,49 @@ class TestFieldAndOperatorValidation:
 
 
 class TestExecutability:
-    """趋势 / 技术字段：语法合法，但当前阶段不可执行。"""
+    """可执行性的边界：技术字段已接入，但仍有明确不可执行的分组。"""
 
-    def test_technical_field_reports_unsupported(
-        self, screening_validator: ScreeningValidator
-    ) -> None:
+    def test_technical_field_is_executable(self, screening_validator: ScreeningValidator) -> None:
         report = screening_validator.validate(rule(cond("ma20", ">", 10)))
-        assert report.valid is False
 
+        assert report.valid is True
+        assert codes.CODE_UNSUPPORTED_CONDITION not in codes_of(report)
+        assert report.normalized_rule is not None
+
+    @pytest.mark.parametrize("field", ["support", "resistance"])
+    def test_support_and_resistance_stay_unsupported(
+        self, screening_validator: ScreeningValidator, field: str
+    ) -> None:
+        """没有对应算法就不伪造支持：这两个字段仍然明确报「不可执行」。"""
+        report = screening_validator.validate(rule(cond(field, ">", 10)))
+
+        assert report.valid is False
         errors = report.errors
         assert len(errors) == 1
         assert errors[0].code == codes.CODE_UNSUPPORTED_CONDITION
+        assert errors[0].field == field
         # 报错信息要说清「为什么不能执行」，而不是笼统的「字段非法」
         assert "尚未实现" in errors[0].message
-        assert errors[0].field == "ma20"
 
-    def test_technical_enum_operator_is_recognized(
+    def test_financial_trend_stays_unsupported(
         self, screening_validator: ScreeningValidator
     ) -> None:
-        # 先判可执行性，所以这里报的是 UNSUPPORTED 而不是取值错误
-        report = screening_validator.validate(rule(cond("macd", "=", "golden_cross")))
-        assert codes.CODE_UNSUPPORTED_CONDITION in codes_of(report)
-
-    def test_trend_field_reports_unsupported(self, screening_validator: ScreeningValidator) -> None:
         report = screening_validator.validate(rule(cond("net_profit_trend", "=", "rising")))
+
         assert report.valid is False
         assert codes.CODE_UNSUPPORTED_CONDITION in codes_of(report)
+
+    def test_technical_trend_is_executable(self, screening_validator: ScreeningValidator) -> None:
+        report = screening_validator.validate(rule(cond("ma20_trend", "rising")))
+
+        assert report.valid is True
+        assert codes.CODE_UNSUPPORTED_CONDITION not in codes_of(report)
+
+    def test_technical_signal_is_executable(self, screening_validator: ScreeningValidator) -> None:
+        report = screening_validator.validate(rule(cond("macd_signal", "=", "golden_cross")))
+
+        assert report.valid is True
+        assert codes.CODE_UNSUPPORTED_CONDITION not in codes_of(report)
 
     def test_unknown_field_is_not_reported_as_unsupported(
         self, screening_validator: ScreeningValidator
@@ -249,12 +284,12 @@ class TestFieldReference:
     def test_technical_field_comparison_is_expressible(
         self, screening_validator: ScreeningValidator
     ) -> None:
-        """需求里给出的 MA20 > MA60 必须能被表达出来。"""
+        """需求里给出的 MA20 > MA60 必须能被表达出来，且技术字段已可执行。"""
         report = screening_validator.validate(rule(cond("ma20", ">", field_ref("ma60"))))
 
-        # 语法完整，只是技术指标算法尚未实现
-        assert codes_of(report) == [codes.CODE_UNSUPPORTED_CONDITION]
-        assert report.normalized_rule is None
+        assert report.valid is True
+        assert codes_of(report) == []
+        assert report.normalized_rule is not None
 
     def test_label_renders_referenced_field(self, screening_validator: ScreeningValidator) -> None:
         assert format_condition_label("ma20", Operator.GT, {"field_ref": "ma60"}) == "MA20 > MA60"
@@ -280,8 +315,8 @@ class TestFieldReference:
         report = screening_validator.validate(rule(cond("ma20", ">", field_ref("roe_trend"))))
         assert codes.CODE_INVALID_VALUE_TYPE in codes_of(report)
 
-    def test_engine_never_evaluates_field_reference(self) -> None:
-        """字段引用条件目前都落在不可执行字段上，引擎遇到时应判定为不满足而不是报错。"""
+    def test_engine_resolves_field_reference(self) -> None:
+        """引擎按标的取值解析字段引用，而不是把引用对象当成字面量。"""
         target = ScreeningTarget(
             symbol="600519",
             name="样例",
@@ -298,10 +333,35 @@ class TestFieldReference:
         )
 
         outcome = ScreeningEngine([target]).run(rule_node)
+
+        assert outcome.matched_total == 1
+        [evaluation] = outcome.matched
+        assert evaluation.outcomes[0].passed is True
+        assert evaluation.outcomes[0].actual == 100.0
+
+    def test_engine_field_reference_needs_the_other_side(self) -> None:
+        """被引用的字段缺失时判定为不满足，而不是报错或当成 0。"""
+        target = ScreeningTarget(
+            symbol="600519",
+            name="样例",
+            market=Market.CN,
+            exchange=Exchange.SSE,
+            metrics={"ma20": 100.0},
+        )
+        rule_node = ConditionGroup(
+            logic=LogicOperator.AND,
+            conditions=(
+                Condition(field="ma20", operator=Operator.GT, value={"field_ref": "ma60"}),
+            ),
+            path="",
+        )
+
+        outcome = ScreeningEngine([target]).run(rule_node)
+
         assert outcome.matched == ()
         [evaluation] = outcome.failed
         assert evaluation.outcomes[0].passed is False
-        # 实际值仍能取到，便于排查
+        # 左侧取到了值，仍然如实返回，便于排查是哪一侧缺数据
         assert evaluation.outcomes[0].actual == 100.0
 
 

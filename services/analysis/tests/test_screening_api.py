@@ -29,14 +29,30 @@ class TestFieldsEndpoint:
         assert {">", ">=", "<", "<=", "=", "between"} <= operators
         assert {"rising", "falling", "stable", "above", "below"} <= operators
 
-    def test_marks_non_executable_fields(self, client: TestClient) -> None:
+    def test_marks_executability_per_field(self, client: TestClient) -> None:
         body = client.get("/screening/fields").json()
         fields = {field["name"]: field for field in body["fields"]}
 
+        # 财务 / 估值与已接入的技术指标都可执行
         assert fields["roe"]["executable"] is True
-        assert fields["ma20"]["executable"] is False
-        assert fields["net_profit_trend"]["executable"] is False
-        assert fields["ma20"]["unsupported_reason"]
+        assert fields["ma20"]["executable"] is True
+        assert fields["macd_signal"]["executable"] is True
+
+        # 没有对应算法的仍然不可执行，并且要说明原因
+        for name in ("support", "resistance", "net_profit_trend"):
+            assert fields[name]["executable"] is False, name
+            assert fields[name]["unsupported_reason"], name
+
+    def test_executable_kinds_follow_the_registry(self, client: TestClient) -> None:
+        """可执行的 kind 必须从字段注册表推出来，不能硬编码。"""
+        body = client.get("/screening/fields").json()
+        declared = {field["kind"] for field in body["fields"] if field["executable"]}
+
+        assert set(body["executable_kinds"]) == declared
+        assert {"numeric", "technical", "trend"} <= declared
+        # 技术条件已可执行，提示语不应再说「尚未实现计算」
+        assert "尚未实现计算" not in body["note"]
+        assert "支撑位" in body["note"]
 
     def test_between_is_offered(self, client: TestClient) -> None:
         body = client.get("/screening/fields").json()
@@ -71,7 +87,8 @@ class TestValidateEndpoint:
         assert body["normalized_rule"] is None
 
     def test_unsupported_condition_is_explained(self, client: TestClient) -> None:
-        response = client.post("/screening/validate", json=rule(cond("ma20", ">", 10)))
+        # 支撑位仍然没有确定性算法，因此依旧报「不可执行」而不是「字段不存在」
+        response = client.post("/screening/validate", json=rule(cond("support", ">", 10)))
         assert response.status_code == 200
 
         body = response.json()
@@ -79,6 +96,51 @@ class TestValidateEndpoint:
         issue = body["errors"][0]
         assert issue["code"] == codes.CODE_UNSUPPORTED_CONDITION
         assert "尚未实现" in issue["message"]
+
+    def test_technical_condition_is_now_valid(self, client: TestClient) -> None:
+        """技术字段已接入筛选引擎：校验应通过，不再报不可执行。"""
+        response = client.post("/screening/validate", json=rule(cond("ma20", ">", 10)))
+        assert response.status_code == 200
+
+        body = response.json()
+        assert body["valid"] is True
+        assert body["referenced_fields"] == ["ma20"]
+
+
+class TestTechnicalConditionsWithoutTechnicalData:
+    """mock 股票池只有财务 / 估值数据，因此技术条件是「可执行但不会匹配」。
+
+    这是刻意的结果，不是缺陷：没有数据就是没有数据，
+    既不当成 0，也不缩短窗口去凑一个值，而且必须能从 `actual: null` 看出来。
+    """
+
+    def test_condition_is_accepted_but_never_matches(self, client: TestClient) -> None:
+        response = client.post("/screening/run", json=rule(cond("rsi", ">", 0)))
+        assert response.status_code == 200
+
+        body = response.json()
+        assert body["universe_size"] == 16
+        assert body["matched_count"] == 0
+
+        condition = body["failed_stocks"][0]["conditions"][0]
+        assert condition["field"] == "rsi"
+        assert condition["actual"] is None
+        assert condition["passed"] is False
+
+    def test_statistics_count_every_stock_as_failed(self, client: TestClient) -> None:
+        body = client.post("/screening/run", json=rule(cond("ma20", ">", 0))).json()
+
+        [statistic] = body["rule_statistics"]
+        assert statistic["passed_count"] == 0
+        assert statistic["failed_count"] == 16
+
+    def test_combined_with_financial_condition_is_and_semantics(self, client: TestClient) -> None:
+        """技术条件不满足时，AND 整体必然不满足 —— 不引入三值逻辑。"""
+        body = client.post(
+            "/screening/run", json=rule(cond("roe", ">=", 15), cond("rsi", ">", 0))
+        ).json()
+
+        assert body["matched_count"] == 0
 
 
 class TestRunEndpoint:

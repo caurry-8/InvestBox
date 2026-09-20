@@ -336,8 +336,11 @@ export interface ScreeningConditionOutcome {
   label: string;
   operator: string;
   expected: unknown;
-  /** 实际指标值；为 null 表示该标的没有这个指标 */
-  actual: number | null;
+  /**
+   * 实际取值；为 null 表示该标的没有这个值（没有数据，或指标因数据不足无值）。
+   * 数值字段是 number，状态 / 枚举字段（趋势、MACD 交叉事件）是 string。
+   */
+  actual: number | string | null;
   passed: boolean;
 }
 

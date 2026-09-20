@@ -71,6 +71,11 @@ async def list_screening_fields() -> dict[str, object]:
         for operator in sorted(Operator, key=lambda item: item.value)
     ]
 
+    # 可执行的 kind 从字段注册表推出来，不再硬编码 ——
+    # 硬编码的值会在技术指标接入后变成一句谎话。
+    executable_kinds = sorted({field.kind.value for field in list_fields() if field.executable})
+    unimplemented = "、".join(field.label for field in list_fields() if not field.executable)
+
     try:
         _, data_source = load_mock_universe()
         source_payload = data_source.to_dict()
@@ -85,11 +90,14 @@ async def list_screening_fields() -> dict[str, object]:
     return {
         "fields": fields,
         "operators": operators,
-        "executable_kinds": ["numeric"],
+        "executable_kinds": executable_kinds,
         "data_source": source_payload,
         "note": (
-            "kind 为 trend / technical 的字段当前只建立了规则类型，"
-            "尚未实现计算，校验时会返回 UNSUPPORTED_CONDITION。"
+            "字段能否执行以 executable 为准，executable_kinds 列出当前可执行的 kind；"
+            f"当前不可执行的字段：{unimplemented}（校验时返回 UNSUPPORTED_CONDITION）。"
+            "注意：当前股票池只提供财务 / 估值模拟指标，没有技术指标数据，"
+            "因此技术字段虽然可执行，但在 /screening/run 上会全部判定为不满足"
+            "（actual 为 null）—— 技术条件需要行情算出的指标作为输入。"
         ),
     }
 
