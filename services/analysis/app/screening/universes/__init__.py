@@ -1,14 +1,17 @@
-"""筛选股票池（Phase 2B-3）。
+"""筛选股票池（Phase 2B-3 起）。
 
-当前提供两个股票池，能力互不重叠 —— 这不是巧合，而是现状的如实反映：
+当前提供两个股票池，能力**互补但都不完整** —— 这不是巧合，而是现状的如实反映：
 
 | 股票池 | 数据来源 | 能力 | 说明 |
 | --- | --- | --- | --- |
 | `mock` | 本地模拟指标文件 | 财务、估值 | 回归测试用；**没有行情**，算不出技术指标 |
-| `a_share` | 股票列表 + 日线行情 | 技术 | 真实链路；**没有真实财务数据**，财务条件会被明确拒绝 |
+| `a_share` | 股票列表 + 行情 + 财务 | 技术、财务 | 真实链路；**没有估值数据** |
 
-需要「技术条件」用 `a_share`，需要「财务条件」用 `mock`。
-两者都不可用的字段（支撑位 / 压力位）在校验阶段就会被 `UNSUPPORTED_CONDITION` 拦下。
+需要技术条件或真实财务条件用 `a_share`，需要估值条件用 `mock`。
+两个池子都没有的字段（支撑位 / 压力位）在校验阶段就会被 `UNSUPPORTED_CONDITION` 拦下。
+
+`a_share` 按规则实际需要的能力取数（`required_capabilities`）：纯技术条件不会
+去拉财务，纯财务条件也不会去拉行情。
 """
 
 from __future__ import annotations
@@ -17,6 +20,7 @@ from collections.abc import Mapping
 from types import MappingProxyType
 
 from app.config import Settings
+from app.datasource.financial_provider import FinancialProvider
 from app.datasource.quote_provider import QuoteProvider
 from app.repository import StockRepository
 from app.screening.universes.a_share import AShareUniverseProvider
@@ -31,6 +35,7 @@ from app.screening.universes.base import (
     classify_target,
     field_capability,
     missing_capabilities,
+    required_capabilities,
 )
 from app.screening.universes.mock import MockUniverseProvider
 
@@ -50,6 +55,7 @@ __all__ = [
     "describe_universes",
     "field_capability",
     "missing_capabilities",
+    "required_capabilities",
     "universe_capabilities",
     "universe_names",
 ]
@@ -72,8 +78,8 @@ def universe_names() -> tuple[str, ...]:
 def universe_capabilities(name: str) -> frozenset[UniverseCapability] | None:
     """查询某个股票池的能力；未知股票池返回 None。
 
-    刻意做成**静态查询**：能力闸门必须在拉取行情**之前**执行，
-    否则一个注定无法执行的规则会先白白请求上千只标的的行情。
+    刻意做成**静态查询**：能力闸门必须在拉取数据**之前**执行，
+    否则一个注定无法执行的规则会先白白请求上千只标的的行情与财务数据。
     """
     provider = UNIVERSE_PROVIDERS.get(name)
     return None if provider is None else provider.capabilities
@@ -85,6 +91,7 @@ def create_universe_provider(
     settings: Settings,
     repository: StockRepository,
     quote_provider: QuoteProvider,
+    financial_provider: FinancialProvider,
 ) -> ScreeningUniverseProvider:
     """按名称创建股票池实现。
 
@@ -96,8 +103,10 @@ def create_universe_provider(
         return AShareUniverseProvider(
             repository,
             quote_provider,
+            financial_provider,
             quote_days=settings.screening_quote_days,
-            failure_threshold=settings.screening_quote_failure_threshold,
+            quote_failure_threshold=settings.screening_quote_failure_threshold,
+            financial_failure_threshold=settings.screening_financial_failure_threshold,
         )
     return provider()
 

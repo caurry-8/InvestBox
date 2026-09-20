@@ -10,10 +10,13 @@ from fastapi import Request
 
 from app.config import Settings, StockProviderName
 from app.datasource.base import StockProvider
+from app.datasource.financial_provider import FinancialProvider
 from app.datasource.local import LocalSeedProvider
+from app.datasource.local_financials import LocalSeedFinancialProvider
 from app.datasource.local_quotes import LocalSeedQuoteProvider
 from app.datasource.quote_provider import QuoteProvider
 from app.datasource.tushare import TushareProvider
+from app.datasource.tushare_financials import TushareFinancialProvider
 from app.datasource.tushare_quotes import TushareDailyQuoteProvider
 from app.repository import StockRepository
 from app.screening.parser.base import ScreeningParser
@@ -22,6 +25,7 @@ from app.screening.parser.mock import MockScreeningParser
 REPOSITORY_STATE_KEY = "stock_repository"
 SCREENING_PARSER_STATE_KEY = "screening_parser"
 QUOTE_PROVIDER_STATE_KEY = "quote_provider"
+FINANCIAL_PROVIDER_STATE_KEY = "financial_provider"
 
 
 def create_screening_parser() -> ScreeningParser:
@@ -69,6 +73,22 @@ def create_quote_provider(settings: Settings) -> QuoteProvider:
     return LocalSeedQuoteProvider()
 
 
+def create_financial_provider(settings: Settings) -> FinancialProvider:
+    """按配置创建财务数据源。
+
+    与行情一致，数据源跟随 `stock_provider`，避免出现
+    「股票列表来自 Tushare、财务来自本地样本」这种半真半假的组合；
+    同样**不装配降级数据源** —— 真实财务拿不到时宁可 503，
+    也不回落到样本报表。
+    """
+    if settings.stock_provider == "tushare":
+        return TushareFinancialProvider(
+            settings.tushare_token,
+            timeout=settings.stock_request_timeout,
+        )
+    return LocalSeedFinancialProvider()
+
+
 def get_repository(request: Request) -> StockRepository:
     """从应用状态取出股票仓库（由 lifespan 装载）。"""
     repository = getattr(request.app.state, REPOSITORY_STATE_KEY, None)
@@ -82,4 +102,12 @@ def get_quote_provider(request: Request) -> QuoteProvider:
     provider = getattr(request.app.state, QUOTE_PROVIDER_STATE_KEY, None)
     if not isinstance(provider, QuoteProvider):
         raise RuntimeError("行情数据源尚未初始化，请检查应用 lifespan 是否执行。")
+    return provider
+
+
+def get_financial_provider(request: Request) -> FinancialProvider:
+    """从应用状态取出财务数据源（由 lifespan 装配）。"""
+    provider = getattr(request.app.state, FINANCIAL_PROVIDER_STATE_KEY, None)
+    if not isinstance(provider, FinancialProvider):
+        raise RuntimeError("财务数据源尚未初始化，请检查应用 lifespan 是否执行。")
     return provider

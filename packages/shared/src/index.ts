@@ -10,7 +10,7 @@
 export const APP_NAME = "InvestBox";
 
 /** 当前开发阶段标识，便于前端与接口返回中直观看到进度。 */
-export const PHASE = "phase-2b-3";
+export const PHASE = "phase-2b-4a";
 
 /**
  * 市场标识。
@@ -238,8 +238,11 @@ export type ScreeningUniverseName = "mock" | "a_share";
 
 /**
  * 股票池的数据能力。
- * `mock` 只有财务 / 估值模拟指标，`a_share` 只有行情算出的技术指标，
- * 两者能力互补且都不完整 —— 这是现状的如实反映。
+ *
+ * `mock` 只有财务 / 估值模拟指标，`a_share` 有行情算出的技术指标与真实财务数据，
+ * 但两者都**没有估值数据**（PE / PB / 股息率 / 市值的数据层尚未实现）。
+ * 用某个股票池不具备的能力筛选，会在执行前返回
+ * `UNSUPPORTED_DATA_CAPABILITY`，而不是静默返回「0 只符合」。
  */
 export type ScreeningUniverseCapability = "financial" | "valuation" | "technical";
 

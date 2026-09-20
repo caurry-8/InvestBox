@@ -74,25 +74,57 @@ class TestSuccessfulLoad:
         pool = valid_pool()
         pool["stocks"][0]["metrics"] = {"roe": 34}  # type: ignore[index]
         targets, _ = load_mock_universe(write_stock_pool(tmp_dir, pool))
-        assert isinstance(targets[0].metrics["roe"], float)
+        assert isinstance(targets[0].financial["roe"], float)
+
+    def test_metrics_are_split_by_field_category(self, tmp_dir: Path) -> None:
+        """数据文件里的扁平 metrics 按字段注册表的业务分类拆进两个命名空间。
+
+        分类口径只有一处定义（`domain/fields.py`），数据文件不重复声明，
+        因此不会出现「文件里算财务、注册表里算估值」这种分歧。
+        """
+        targets, _ = load_mock_universe(write_stock_pool(tmp_dir, valid_pool()))
+        [target] = targets
+
+        assert target.financial == {"roe": 34.2}
+        assert target.valuation == {"pe": 28.0}
+        # 两个命名空间都不接受技术字段
+        assert target.technical == {}
+
+    def test_official_dataset_splits_financial_and_valuation(self) -> None:
+        targets, _ = load_mock_universe()
+        first = targets[0]
+
+        assert set(first.financial) == {
+            "revenue",
+            "revenue_growth",
+            "net_profit",
+            "net_profit_growth",
+            "roe",
+            "operating_cash_flow",
+            "debt_ratio",
+        }
+        assert set(first.valuation) == {"pe", "pb", "dividend_yield", "market_cap"}
 
     def test_official_dataset_loads(self) -> None:
         targets, descriptor = load_mock_universe()
         assert len(targets) >= 10
         assert descriptor.is_live is False
-        assert all(target.metrics for target in targets)
+        assert all(target.financial for target in targets)
+        assert all(target.valuation for target in targets)
 
     def test_metrics_are_read_only(self, tmp_dir: Path) -> None:
-        """股票池是进程级缓存的，指标必须是只读映射。
+        """股票池是进程级缓存的，取值必须是只读映射。
 
-        否则任何一个调用方原地改一下 metrics，就会污染之后所有请求的数据，
+        否则任何一个调用方原地改一下取值，就会污染之后所有请求的数据，
         而且这种 bug 极难复现（只在特定请求顺序下出现）。
         """
         targets, _ = load_mock_universe(write_stock_pool(tmp_dir, valid_pool()))
-        metrics = targets[0].metrics
+        [target] = targets
 
         with pytest.raises(TypeError):
-            metrics["roe"] = 0.0  # type: ignore[index]
+            target.financial["roe"] = 0.0  # type: ignore[index]
+        with pytest.raises(TypeError):
+            target.valuation["pe"] = 0.0  # type: ignore[index]
 
     def test_repeated_loads_share_the_same_targets(self) -> None:
         """确认缓存生效（每次请求重新解析 JSON 会成为不必要的开销）。"""

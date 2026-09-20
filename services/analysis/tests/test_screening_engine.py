@@ -222,7 +222,6 @@ class TestExplainability:
             name="缺少指标样例",
             market=Market.CN,
             exchange=Exchange.SZSE,
-            metrics={},
         )
         engine = ScreeningEngine([target])
         report, parsed = ScreeningValidator().inspect(rule(cond("roe", ">=", 15)))

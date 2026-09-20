@@ -80,7 +80,8 @@ class DataSourceDescriptor:
 # --------------------------------------------------------------------- 标的
 
 
-#: 未提供技术指标时的空映射（不可变，可安全共享）
+#: 没有取值时的空映射（不可变，可安全共享）
+_EMPTY_METRICS: Mapping[str, float] = MappingProxyType({})
 _EMPTY_TECHNICAL: Mapping[str, object] = MappingProxyType({})
 
 #: 单只标的的数据状态默认值。
@@ -93,27 +94,35 @@ DATA_STATUS_EVALUATED = "evaluated"
 class ScreeningTarget:
     """参与筛选的一只股票及其取值。
 
-    取值分成**两个互不重叠的命名空间**：
+    取值分成**三个互不重叠的命名空间**：
 
-    | 字段 | 内容 | 来源 |
+    | 命名空间 | 内容 | 来源 |
     | --- | --- | --- |
-    | `metrics` | 财务 / 估值标量 | 模拟指标数据（当前）→ 真实财务库（后续） |
+    | `financial` | 财务标量（营收 / ROE / 增长率 / …） | 财务数据源（Phase 2B-4A 起） |
+    | `valuation` | 估值标量（PE / PB / 股息率 / 市值） | 尚无数据源，当前恒为空 |
     | `technical` | 技术指标标量与状态 | `app.indicators` 计算出的 `TechnicalMetrics` |
 
-    分开存放而不是混进一个字典：两者的数据来源、更新频率与缺失原因完全不同，
-    混在一起后「这个值为什么是空的」会变得无法回答。
+    分开存放而不是混进一个字典：三者的数据来源、更新频率与缺失原因完全不同，
+    混在一起后「这个值为什么是空的」会变得无法回答。也让「本股票池具备哪些能力」
+    可以直接由命名空间是否为空推导出来。
 
     `technical` 里既有数值（`ma20`、`rsi`），也有状态字符串
     （`ma20_trend` 的 `rising` / `macd_signal` 的 `golden_cross`）——
     因此它的值类型是 `object`，具体比较方式由执行器按条件形态决定。
+    财务与估值目前都是纯数值，类型收得更紧。
+
+    三个命名空间都可以为空：一只标的可能只有行情没有财务，也可能反过来。
+    完全没有数据时它就是「不可用」，由股票池层拦在执行器之外。
     """
 
     symbol: str
     name: str
     market: Market
     exchange: Exchange
-    #: 财务 / 估值字段名 -> 数值
-    metrics: Mapping[str, float]
+    #: 财务字段名 -> 数值
+    financial: Mapping[str, float] = _EMPTY_METRICS
+    #: 估值字段名 -> 数值（当前没有估值数据源，恒为空）
+    valuation: Mapping[str, float] = _EMPTY_METRICS
     #: 技术指标字段名 -> 数值或状态字符串；没有技术数据时为空
     technical: Mapping[str, object] = _EMPTY_TECHNICAL
 
@@ -125,14 +134,16 @@ class ScreeningTarget:
     def value_of(self, field_name: str) -> float | str | None:
         """取字段值；该标的没有这个字段时返回 None。
 
-        查找顺序：先财务 / 估值，再技术指标。两个命名空间不重叠，
-        因此顺序不影响结果，但显式写出来可以避免以后有人往两边填同一个名字。
+        查找顺序：先财务、再估值、最后技术指标。三个命名空间不重叠
+        （同一个字段名不会同时出现在两个命名空间里），因此顺序不影响结果，
+        但显式写出来可以避免以后有人往两边填同一个名字。
 
         返回 None 只表示「没有这个值」，不表示 0 —— 执行器会把它判定为不满足。
         """
-        metric = self.metrics.get(field_name)
-        if isinstance(metric, (int, float)) and not isinstance(metric, bool):
-            return float(metric)
+        for namespace in (self.financial, self.valuation):
+            value = namespace.get(field_name)
+            if isinstance(value, (int, float)) and not isinstance(value, bool):
+                return float(value)
 
         technical = self.technical.get(field_name)
         if isinstance(technical, (int, float)) and not isinstance(technical, bool):

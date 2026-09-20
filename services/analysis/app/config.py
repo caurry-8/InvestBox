@@ -78,6 +78,14 @@ class Settings(BaseSettings):
     #: 注意：请求成功但没有该标的的数据不算失败，不影响本计数。
     screening_quote_failure_threshold: int = 5
 
+    #: 财务数据源跟随 `stock_provider`（与行情一致），不单独配置。
+    # 财务同样**没有降级**：拿不到就明确失败，绝不用样本财务数据顶替真实 A 股。
+    #
+    #: 连续多少次财务请求抛错后判定财务源整体不可用（熔断）。
+    #: 与行情分开计数：两路数据源的失败互不相干，
+    #: 「只筛技术条件」时也不会因为财务源挂掉而失败。
+    screening_financial_failure_threshold: int = 5
+
     @property
     def fallback_provider(self) -> StockProviderName | None:
         """降级数据源；首选已是 local 时无需再降级。"""

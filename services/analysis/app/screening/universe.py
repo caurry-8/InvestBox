@@ -22,6 +22,7 @@ from types import MappingProxyType
 from app.datasource.base import StockDataError
 from app.domain.stock import EXCHANGE_MARKET, Exchange
 from app.screening.codes import CODE_UNIVERSE_UNAVAILABLE
+from app.screening.domain.fields import FieldCategory, get_field
 from app.screening.models import DataSourceDescriptor, ScreeningTarget
 
 __all__ = [
@@ -106,13 +107,25 @@ def _load(path: Path) -> tuple[tuple[ScreeningTarget, ...], DataSourceDescriptor
         if not isinstance(raw_metrics, dict):
             raise MockUniverseError(f"模拟数据条目缺少 metrics：{item!r}")
 
-        metrics: dict[str, float] = {}
+        # 数据文件里是扁平的 metrics，这里按**字段注册表的业务分类**拆进
+        # financial / valuation 两个命名空间 —— 分类口径只有一处定义（fields.py），
+        # 数据文件不必重复声明，也不会出现「文件说是财务、注册表说是估值」。
+        financial: dict[str, float] = {}
+        valuation: dict[str, float] = {}
         for field_name, value in raw_metrics.items():
             if isinstance(value, bool) or not isinstance(value, (int, float)):
                 raise MockUniverseError(
                     f"{symbol} 的指标 {field_name} 必须是数值，当前为 {value!r}"
                 )
-            metrics[str(field_name)] = float(value)
+
+            name_key = str(field_name)
+            definition = get_field(name_key)
+            # 注册表里没有的字段放进 financial：它无论如何都不会被校验器接受，
+            # 放在哪个命名空间都不影响筛选，但放错会让人以为它是估值字段
+            if definition is not None and definition.category is FieldCategory.VALUATION:
+                valuation[name_key] = float(value)
+            else:
+                financial[name_key] = float(value)
 
         targets.append(
             ScreeningTarget(
@@ -121,9 +134,10 @@ def _load(path: Path) -> tuple[tuple[ScreeningTarget, ...], DataSourceDescriptor
                 market=EXCHANGE_MARKET[exchange],
                 exchange=exchange,
                 # 转成只读映射：股票池是**进程级缓存**的，
-                # 一旦有调用方原地修改 metrics，就会污染之后所有请求的数据。
+                # 一旦有调用方原地修改取值，就会污染之后所有请求的数据。
                 # 只读映射让这个约束由运行时保证，而不只是写在类型注解里。
-                metrics=MappingProxyType(metrics),
+                financial=MappingProxyType(financial),
+                valuation=MappingProxyType(valuation),
             )
         )
 

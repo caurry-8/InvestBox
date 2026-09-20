@@ -27,6 +27,7 @@ from __future__ import annotations
 import ast
 import dataclasses
 from pathlib import Path
+from types import MappingProxyType
 
 import pytest
 
@@ -273,7 +274,8 @@ class TestAdapterWiring:
         """没有财务数据源就不填财务字段 —— 留空，由执行器判定为不满足。"""
         target = build_technical_target(SAMPLE_STOCK, make_quotes(flat_closes(25)))
 
-        assert target.metrics == {}
+        assert target.financial == {}
+        assert target.valuation == {}
         assert target.value_of("roe") is None
 
     def test_batch_builder_keeps_order(self) -> None:
@@ -656,7 +658,7 @@ class TestLogicCombinations:
     def test_technical_and_financial_condition_together(self) -> None:
         """技术条件可以与财务条件组合：这里手工补上财务取值。"""
         target = build_technical_target(SAMPLE_STOCK, make_quotes(flat_closes(30)))
-        enriched = dataclasses.replace(target, metrics={"roe": 20.0})
+        enriched = dataclasses.replace(target, financial=MappingProxyType({"roe": 20.0}))
         engine = ScreeningEngine([enriched])
 
         payload = rule(cond("roe", ">=", 15), cond("ma20", ">", 0))

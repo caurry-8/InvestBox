@@ -27,8 +27,9 @@ from typing import Annotated
 from fastapi import APIRouter, Body, Depends, Request
 
 from app.config import get_settings
+from app.datasource.financial_provider import FinancialProvider
 from app.datasource.quote_provider import QuoteProvider
-from app.deps import get_quote_provider, get_repository
+from app.deps import get_financial_provider, get_quote_provider, get_repository
 from app.errors import ApiError
 from app.repository import StockRepository
 from app.screening import codes
@@ -52,6 +53,7 @@ from app.screening.universes import (
     describe_universes,
     field_capability,
     missing_capabilities,
+    required_capabilities,
     universe_capabilities,
     universe_names,
 )
@@ -66,9 +68,10 @@ SUPPORTED_UNIVERSES = universe_names()
 
 MAX_RUN_LIMIT = 200
 
-#: 依赖：已装载的股票仓库 / 行情数据源（都由 lifespan 装配）
+#: 依赖：已装载的股票仓库 / 行情数据源 / 财务数据源（都由 lifespan 装配）
 RepositoryDep = Annotated[StockRepository, Depends(get_repository)]
 QuoteProviderDep = Annotated[QuoteProvider, Depends(get_quote_provider)]
+FinancialProviderDep = Annotated[FinancialProvider, Depends(get_financial_provider)]
 
 
 def get_screening_parser(request: Request) -> ScreeningParser:
@@ -87,7 +90,7 @@ async def list_screening_fields() -> dict[str, object]:
     """返回全部字段定义，供前端渲染条件编辑器和提示可用取值。
 
     同时返回可用股票池及各自的数据能力 —— 让前端在**用户动手筛选之前**
-    就能知道「技术条件要用 a_share、财务条件要用 mock」，
+    就能知道「技术条件与真实财务条件要用 a_share、估值条件要用 mock」，
     而不是等执行完才告知。
     """
     fields = [field.to_dict() for field in list_fields()]
@@ -116,8 +119,9 @@ async def list_screening_fields() -> dict[str, object]:
         "note": (
             "字段能否执行以 executable 为准，executable_kinds 列出当前可执行的 kind；"
             f"当前不可执行的字段：{unimplemented}（校验时返回 UNSUPPORTED_CONDITION）。"
-            "股票池的数据能力见 universes：universe=a_share 只提供技术指标（由日线行情计算），"
-            "universe=mock 只提供财务 / 估值模拟指标。"
+            "股票池的数据能力见 universes：universe=a_share 提供技术指标（由日线行情计算）"
+            "与真实财务数据，但没有估值数据；universe=mock 提供财务 / 估值模拟指标，"
+            "但没有行情。"
             "用某个股票池不支持的字段筛选时，会在执行前返回 UNSUPPORTED_DATA_CAPABILITY，"
             "而不是静默把所有标的判定为不符合条件。"
         ),
@@ -158,6 +162,7 @@ async def validate_screening_rule(
 async def run_screening(
     repository: RepositoryDep,
     quote_provider: QuoteProviderDep,
+    financial_provider: FinancialProviderDep,
     payload: Annotated[dict[str, object] | None, Body()] = None,
 ) -> dict[str, object]:
     """在服务端股票池上执行筛选。
@@ -167,7 +172,7 @@ async def run_screening(
     1. 股票池名称是否合法
     2. `limit` 是否合法
     3. 规则本身是否合法（含字段可执行性）
-    4. **股票池是否具备规则所需的数据能力** ← 在拉取行情之前
+    4. **股票池是否具备规则所需的数据能力** ← 在拉取数据之前
     5. 构建股票池（可能失败 → 503，**不做任何降级**）
     6. 交给 `ScreeningEngine` 逐只判断
     """
@@ -220,15 +225,21 @@ async def run_screening(
         # resolve_market 的失败已经计入 report.errors，正常走不到这里
         raise ApiError(400, codes.CODE_UNSUPPORTED_MARKET, "市场参数不合法。")
 
+    # 本轮到底需要哪几路数据：只筛技术条件时不去拉财务，反之亦然。
+    # 这既是省事，也是正确性上的必要 —— 否则财务源挂掉会把一条
+    # 跟财务无关的技术筛选一起拖成败。
+    required = required_capabilities(report.referenced_fields)
+
     provider = create_universe_provider(
         universe_name,
         settings=get_settings(),
         repository=repository,
         quote_provider=quote_provider,
+        financial_provider=financial_provider,
     )
 
     try:
-        universe = await provider.load()
+        universe = await provider.load(required=required)
     except UniverseUnavailableError as error:
         raise ApiError(503, error.code, str(error)) from error
 

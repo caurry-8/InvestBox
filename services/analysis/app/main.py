@@ -5,8 +5,11 @@ Phase 2A：确定性筛选引擎（Screening DSL + 校验 + 执行 + 自然语�
 Phase 2B-1：A 股日线行情数据层（可替换的 QuoteProvider + 日线行情接口）。
 Phase 2B-2A：纯技术指标计算层（MA / MACD / RSI / 成交量）。
 Phase 2B-3：A 股行情进入筛选股票池（`universe=a_share` 可执行技术条件）。
+Phase 2B-4A：A 股财务数据层（FinancialProvider + FinancialMetrics），
+`universe=a_share` 同时具备技术能力与财务能力。
 
-不包含：真实财务数据层、复权处理、AI 解析、股票评分、买卖建议等后续阶段能力。
+不包含：估值数据层（PE / PB / 股息率 / 市值）、复权处理、AI 解析、
+股票评分、买卖建议等后续阶段能力。
 """
 
 from collections.abc import AsyncIterator
@@ -16,11 +19,14 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
 from app.config import get_settings
+from app.datasource.financial_provider import FinancialProvider
 from app.datasource.quote_provider import QuoteProvider
 from app.deps import (
+    FINANCIAL_PROVIDER_STATE_KEY,
     QUOTE_PROVIDER_STATE_KEY,
     REPOSITORY_STATE_KEY,
     SCREENING_PARSER_STATE_KEY,
+    create_financial_provider,
     create_quote_provider,
     create_repository,
     create_screening_parser,
@@ -30,18 +36,20 @@ from app.repository import StockRepository
 from app.routers import health, screening, stocks
 
 SERVICE_VERSION = "0.1.0"
-SERVICE_PHASE = "phase-2b-3"
+SERVICE_PHASE = "phase-2b-4a"
 
 
 def create_app(
     repository: StockRepository | None = None,
     quote_provider: QuoteProvider | None = None,
+    financial_provider: FinancialProvider | None = None,
 ) -> FastAPI:
     """装配 FastAPI 应用。
 
-    `repository` / `quote_provider` 用于测试时注入自定义数据源；
-    传入时仍会走完整的装载流程，以便覆盖数据源降级等行为。
-    生产路径由 `create_repository` / `create_quote_provider` 按配置构造。
+    `repository` / `quote_provider` / `financial_provider` 用于测试时注入自定义
+    数据源；传入时仍会走完整的装载流程，以便覆盖数据源降级等行为。
+    生产路径由 `create_repository` / `create_quote_provider` /
+    `create_financial_provider` 按配置构造。
     """
     settings = get_settings()
 
@@ -51,19 +59,24 @@ def create_app(
         await active_repository.load()
         setattr(app.state, REPOSITORY_STATE_KEY, active_repository)
         setattr(app.state, SCREENING_PARSER_STATE_KEY, create_screening_parser())
-        # 行情不做启动期全量装载：按代码、按时间窗按需拉取，
-        # 全市场 5000+ 标的的历史行情不可能（也不应该）在启动时载入内存。
+        # 行情与财务都**不做启动期全量装载**：按代码按需拉取，
+        # 全市场 5000+ 标的的历史行情与报表不可能（也不应该）在启动时载入内存。
         setattr(
             app.state,
             QUOTE_PROVIDER_STATE_KEY,
             quote_provider or create_quote_provider(settings),
+        )
+        setattr(
+            app.state,
+            FINANCIAL_PROVIDER_STATE_KEY,
+            financial_provider or create_financial_provider(settings),
         )
         yield
 
     app = FastAPI(
         title="InvestBox Analysis Service",
         description=(
-            "InvestBox 分析引擎：A 股股票基础信息、搜索、确定性筛选（含技术指标股票池）与日线行情"
+            "InvestBox 分析引擎：A 股股票基础信息、搜索、确定性筛选（技术 / 财务股票池）与日线行情"
         ),
         version=SERVICE_VERSION,
         lifespan=lifespan,

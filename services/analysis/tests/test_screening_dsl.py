@@ -7,6 +7,8 @@
 
 from __future__ import annotations
 
+from types import MappingProxyType
+
 import pytest
 
 from app.domain.stock import Exchange, Market
@@ -322,7 +324,7 @@ class TestFieldReference:
             name="样例",
             market=Market.CN,
             exchange=Exchange.SSE,
-            metrics={"ma20": 100.0, "ma60": 90.0},
+            technical=MappingProxyType({"ma20": 100.0, "ma60": 90.0}),
         )
         rule_node = ConditionGroup(
             logic=LogicOperator.AND,
@@ -346,7 +348,7 @@ class TestFieldReference:
             name="样例",
             market=Market.CN,
             exchange=Exchange.SSE,
-            metrics={"ma20": 100.0},
+            technical=MappingProxyType({"ma20": 100.0}),
         )
         rule_node = ConditionGroup(
             logic=LogicOperator.AND,

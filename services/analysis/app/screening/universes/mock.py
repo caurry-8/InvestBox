@@ -31,7 +31,16 @@ class MockUniverseProvider(ScreeningUniverseProvider):
     name = "mock"
     capabilities = frozenset({UniverseCapability.FINANCIAL, UniverseCapability.VALUATION})
 
-    async def load(self) -> ScreeningUniverse:
+    async def load(  # noqa: ARG002 - 接口要求带 required，本池不需要区分
+        self,
+        *,
+        required: frozenset[UniverseCapability] = frozenset(),
+    ) -> ScreeningUniverse:
+        """加载模拟数据文件。
+
+        `required` 被忽略：这套数据是一次性从文件读出来的，
+        没有「按维度分路取数」的成本，也就不需要按需裁剪。
+        """
         try:
             targets, descriptor = load_mock_universe()
         except MockUniverseError as error:

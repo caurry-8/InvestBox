@@ -72,6 +72,7 @@ __all__ = [
     "classify_target",
     "field_capability",
     "missing_capabilities",
+    "required_capabilities",
 ]
 
 
@@ -146,6 +147,22 @@ def missing_capabilities(
     return tuple(unsupported)
 
 
+def required_capabilities(field_names: Sequence[str]) -> frozenset[UniverseCapability]:
+    """一条规则引用到的字段需要哪些数据能力。
+
+    用于告诉股票池「本轮到底要取哪几路数据」：只筛技术条件时不必去拉财务，
+    只筛财务条件时也不必去拉行情。这既是性能上的省事，也是**正确性**上的必要 ——
+    否则财务源挂掉会把一条纯技术筛选也一起拖成败。
+
+    无法识别的字段会被跳过（它已经在校验阶段被 `UNKNOWN_FIELD` 拦下了）。
+    """
+    return frozenset(
+        capability
+        for capability in (field_capability(name) for name in field_names)
+        if capability is not None
+    )
+
+
 def classify_target(
     target: ScreeningTarget,
     required_fields: Sequence[str],
@@ -211,8 +228,17 @@ class ScreeningUniverseProvider(ABC):
     capabilities: frozenset[UniverseCapability] = frozenset()
 
     @abstractmethod
-    async def load(self) -> ScreeningUniverse:
+    async def load(
+        self,
+        *,
+        required: frozenset[UniverseCapability] = frozenset(),
+    ) -> ScreeningUniverse:
         """构建股票池。
+
+        Args:
+            required: 本轮规则实际需要的数据能力。空集合表示「不限定」，
+                由实现自行决定取哪些维度。路由层在调用前已经用能力闸门保证
+                `required` 是 `capabilities` 的子集。
 
         整体不可用时抛出 `UniverseUnavailableError`（→ 503）。
         单只标的取不到数据属于正常情况，标记为 `unavailable` 继续，不得抛出。

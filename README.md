@@ -2,24 +2,25 @@
 
 AI 股票研究与智能选股平台。
 
-- **当前阶段：Phase 2B-3 — A 股行情进入筛选股票池（`universe=a_share`）。**
+- **当前阶段：Phase 2B-4A — A 股财务数据层（`universe=a_share` 具备财务能力）。**
 - **当前市场：仅 A 股（CN）**，港股 / 美股为后续扩展预留（数据模型已支持）。
 - **核心方向**：智能选股、财务分析、技术分析、估值、风险识别、AI 研究。
 
 > ⚠️ **数据源状态**
 > - 股票基础信息：真实数据源（Tushare）尚未连接，当前使用本地样本数据（56 只）。
 > - 日线行情：真实行情源尚未连接，当前使用**人工生成的样本行情**（5 只 × 30 个交易日）。
-> - 筛选指标：`universe=mock` 使用**人工编造的模拟数据**（16 只），既不是真实财务数据，也不是实时行情。
+> - 财务数据：真实财务源尚未连接，当前使用**人工编造的样本财务数据**（5 只，同一报告期）。
+> - `universe=mock`：**人工编造的模拟数据**（16 只），既不是真实财务数据，也不是实时行情。
 >
 > 所有数据都会在接口响应里明确标记（`data_source.is_live` / `kind`），
 > 请勿用于任何投资决策。
 >
-> `/screening/run` 现在有两个股票池，能力**互补且都不完整**
-> （见下文「筛选股票池（Phase 2B-3）」）：
+> `/screening/run` 现在有两个股票池（见下文「筛选股票池」）：
 > - `universe=mock`：有财务 / 估值模拟指标，**没有行情** → 技术条件会被明确拒绝
-> - `universe=a_share`：有行情算出的技术指标，**没有真实财务数据** → 财务条件会被明确拒绝
+> - `universe=a_share`：有行情算出的技术指标与真实财务数据，**没有估值数据**
+>   → PE / PB / 股息率 / 市值条件会被明确拒绝
 >
-> 技术指标仍**未对外提供接口**，也**未做复权**（`price_basis = raw`）。
+> 技术指标与财务数据都**未对外提供接口**，技术指标也**未做复权**（`price_basis = raw`）。
 > 两个股票池都没有的数据（支撑位 / 压力位）在校验阶段就被 `UNSUPPORTED_CONDITION` 拦下。
 
 ## 第一原则
@@ -53,16 +54,21 @@ Tushare 日线 Provider、本地样本行情 Provider、日线行情 API
 技术字段成为可执行的筛选条件（数值、状态、字段间比较），
 数据不足一律判定为不满足。仍然**不新增任何 API**，也不改自然语言 Parser。
 
-**Phase 2B-3（当前）**：新增 `universe=a_share` 股票池 ——
+**Phase 2B-3**：新增 `universe=a_share` 股票池 ——
 把「股票列表 → 日线行情 → 技术指标 → 筛选标的」整条链路接起来，
 让 A 股股票池真正能执行技术条件；同时引入**股票池能力模型**与
 **逐标的数据状态**（`evaluated` / `insufficient` / `unavailable`），
 并把统计口径拆成 `evaluated_count` / `skipped_count` / `data_unavailable_count`。
-仍然**不新增任何 API、不改前端、不改指标算法**。
 
-**尚未包含**：真实财务数据层、支撑位 / 压力位、趋势形态判断、复权处理、
-综合评分、买卖建议、AI 解析与信号解释、新闻公告、回测、投资组合、
-真实 LLM 接入、港股 / 美股数据、行情与指标落库。
+**Phase 2B-4A（当前）**：A 股财务数据层 —— 独立的 `FinancialMetrics` 领域模型
+与 `FinancialProvider` 抽象、Tushare 财务 Provider（`income` / `fina_indicator` /
+`cashflow`）、本地样本财务 Provider，7 个财务字段接入筛选。
+`universe=a_share` 的能力从 `technical` 扩展为 `technical + financial`，
+并按规则实际需要的维度取数。仍然**不新增任何 API、不改前端、不改指标算法**。
+
+**尚未包含**：估值数据层（PE / PB / 股息率 / 市值）、支撑位 / 压力位、
+趋势形态判断、复权处理、综合评分、买卖建议、AI 解析与信号解释、新闻公告、
+回测、投资组合、真实 LLM 接入、港股 / 美股数据、财务与行情落库。
 
 ---
 
@@ -114,7 +120,8 @@ InvestBox/
 │     │  ├─ errors.py               # 统一错误结构
 │     │  ├─ domain/
 │     │  │  ├─ stock.py             # 股票领域模型
-│     │  │  └─ quote.py             # 日线行情领域模型（Phase 2B-1）
+│     │  │  ├─ quote.py             # 日线行情领域模型（Phase 2B-1）
+│     │  │  └─ financial.py         # 财务领域模型（Phase 2B-4A）
 │     │  ├─ datasource/
 │     │  │  ├─ base.py              # StockProvider 抽象 + 数据源状态
 │     │  │  ├─ local.py             # 本地样本股票数据源
@@ -122,10 +129,14 @@ InvestBox/
 │     │  │  ├─ quote_provider.py    # QuoteProvider 抽象（Phase 2B-1）
 │     │  │  ├─ local_quotes.py      # 本地样本日线行情源
 │     │  │  ├─ tushare_quotes.py    # Tushare daily 日线行情源
+│     │  │  ├─ financial_provider.py   # FinancialProvider 抽象（Phase 2B-4A）
+│     │  │  ├─ local_financials.py     # 本地样本财务源
+│     │  │  ├─ tushare_financials.py   # Tushare income / fina_indicator / cashflow
 │     │  │  ├─ enrich.py            # 拼音 / 别名补全
 │     │  │  ├─ aliases.py           # 本地维护的别名表
 │     │  │  ├─ seed_a_share.json    # 本地样本股票（56 只）
-│     │  │  └─ seed_daily_quotes.json  # ⚠️ 样本日线行情（5 只 × 30 个交易日）
+│     │  │  ├─ seed_daily_quotes.json  # ⚠️ 样本日线行情（5 只 × 30 个交易日）
+│     │  │  └─ seed_financials.json    # ⚠️ 样本财务数据（5 只，同一报告期）
 │     │  ├─ indicators/            # 技术指标计算层（Phase 2B-2A）
 │     │  │  ├─ models.py           # TechnicalMetrics + 枚举 + 输入错误
 │     │  │  ├─ series.py           # 纯数列数学：SMA / EMA / RSI / MACD 信号
@@ -703,20 +714,22 @@ AND / OR / NOT 沿用既有布尔语义，**不引入三值逻辑**。
 
 ---
 
-## 筛选股票池（Phase 2B-3）
+## 筛选股票池（Phase 2B-3 起）
 
-### 两个股票池，能力互补且都不完整
+### 两个股票池，能力互补但都不完整
 
 | 股票池 | 数据来源 | 能力 | 说明 |
 | --- | --- | --- | --- |
 | `mock` | `data/mock_metrics.json` | `financial`、`valuation` | 16 只标的的**人工编造**指标；**没有行情**，算不出技术指标 |
-| `a_share` | 股票列表 + 日线行情 | `technical` | 技术指标由**真实行情链路**算出；**没有真实财务数据** |
+| `a_share` | 股票列表 + 日线行情 + 财务 | `technical`、`financial` | 技术指标由**真实行情**算出，财务指标由**真实财务源**给出；**没有估值数据** |
 
 `GET /screening/fields` 会返回 `universes`，前端可在用户动手之前就知道该用哪个池子。
 
-> `mock` 的能力是 `financial` + `valuation`，**不包含 `technical`**。
+> `mock` 的能力是 `financial` + `valuation`，**不包含 `technical`**；
+> `a_share` 的能力是 `technical` + `financial`，**不包含 `valuation`**。
 > 这一点是如实声明而不是保守：`mock_metrics.json` 里没有任何行情，
-> 声称它能做技术筛选只会让用户拿到一个看起来正常的空结果。
+> 声称它能做技术筛选只会让用户拿到一个看起来正常的空结果；
+> 估值数据层（PE / PB / 股息率 / 市值）尚未实现，a_share 不会假装自己有。
 
 ### 数据流
 
@@ -730,6 +743,12 @@ DailyQuote[]
 TechnicalMetrics
       ↓  app.screening.technical_adapter               ← 只做字段映射
 ScreeningTarget.technical
+      │
+      │     FinancialProvider                          逐只取财务数据（同一报告期）
+      ↓           ↓
+FinancialMetrics
+      ↓  app.screening.financial_adapter               ← 只做字段映射
+ScreeningTarget.financial
       ↓
 ScreeningEngine                              只做「取值 → operator 判断」
 ```
@@ -738,6 +757,9 @@ ScreeningEngine                              只做「取值 → operator 判断
 （`app/screening/universes/a_share.py` 既不 import `app.indicators`、也不出现 HTTP 客户端，
 并由测试用 AST 静态校验）。
 
+按规则实际需要的能力取数（`required_capabilities`）：纯技术条件不会去拉财务，
+纯财务条件也不会去拉行情 —— 财务源挂掉时一条 `RSI < 70` 不会因此失败。
+
 ### 能力闸门（执行之前）
 
 用某个股票池不具备的能力去筛选时，`/screening/run` 返回 **400 `UNSUPPORTED_DATA_CAPABILITY`**：
@@ -745,11 +767,11 @@ ScreeningEngine                              只做「取值 → operator 判断
 ```json
 {
   "error": "UNSUPPORTED_DATA_CAPABILITY",
-  "message": "股票池 a_share 不提供以下字段所需的数据：roe（需要 financial）。该股票池当前具备的数据能力：technical。为避免把「没有数据」误报成「没有一只符合条件」，本次筛选未执行。…",
+  "message": "股票池 a_share 不提供以下字段所需的数据：pe（需要 valuation）。该股票池当前具备的数据能力：financial, technical。为避免把「没有数据」误报成「没有一只符合条件」，本次筛选未执行。…",
   "details": {
     "universe": "a_share",
-    "unsupported_fields": ["roe"],
-    "capabilities": ["technical"]
+    "unsupported_fields": ["pe"],
+    "capabilities": ["financial", "technical"]
   }
 }
 ```
@@ -759,10 +781,12 @@ ScreeningEngine                              只做「取值 → operator 判断
 | `universe=mock` + `ROE >= 15` | 正常执行 |
 | `universe=mock` + `RSI < 70` | 400 `UNSUPPORTED_DATA_CAPABILITY` |
 | `universe=a_share` + `RSI < 70` | 正常执行（真实行情链路） |
-| `universe=a_share` + `ROE >= 15` | 400 `UNSUPPORTED_DATA_CAPABILITY` |
+| `universe=a_share` + `ROE >= 15` | 正常执行（真实财务链路，Phase 2B-4A 起） |
+| `universe=a_share` + `PE <= 30` | 400 `UNSUPPORTED_DATA_CAPABILITY`（估值数据层尚未实现） |
+| `universe=a_share` + `ROE >= 15 AND PE <= 30` | 400 `UNSUPPORTED_DATA_CAPABILITY`（混合也整条拒绝） |
 
-闸门在**拉取行情之前**执行：注定跑不通的规则不会先白白请求一遍全市场行情。
-`ROE >= 15 AND RSI < 70` 这类混合条件整体拒绝，而不是「先算 RSI、再把 ROE 当 false」——
+闸门在**拉取数据之前**执行：注定跑不通的规则不会先白白请求一遍全市场行情与财务。
+`PE <= 30 AND RSI < 70` 这类混合条件整体拒绝，而不是「先算 RSI、再把 PE 当 false」——
 后者会返回一个看起来很正常的 0，正是最难被察觉的误导。
 
 `/screening/validate` **不做**能力判断：它只回答「规则本身写对了吗」，
@@ -813,15 +837,17 @@ ScreeningEngine                              只做「取值 → operator 判断
 
 | 情况 | 行为 |
 | --- | --- |
-| 单只标的请求抛错 | 标记 `unavailable`，其余标的照常判断 |
+| 单只标的请求抛错（行情 / 财务） | 标记 `unavailable`，其余标的照常判断 |
 | 请求成功但没有该标的的数据 | 同上（这是正常结果，**不计入**熔断计数） |
-| 连续 5 次请求抛错（`SCREENING_QUOTE_FAILURE_THRESHOLD`） | 熔断，判定行情源整体不可用 → **503** |
+| 连续 5 次行情请求抛错（`SCREENING_QUOTE_FAILURE_THRESHOLD`） | 熔断，判定行情源整体不可用 → **503** |
+| 连续 5 次财务请求抛错（`SCREENING_FINANCIAL_FAILURE_THRESHOLD`） | 熔断，判定财务源整体不可用 → **503** |
 | 全部请求都失败 | 同上，即使未达熔断阈值 |
 | 行情源未配置（例如缺 `TUSHARE_TOKEN`） | 原样抛出 → 503 `QUOTE_PROVIDER_NOT_CONFIGURED` |
+| 财务源未配置（例如缺 `TUSHARE_TOKEN`） | 原样抛出 → 503 `FINANCIAL_PROVIDER_NOT_CONFIGURED` |
 
-**任何情况下都不会降级到样本行情。** 拿不到真实行情就明确失败，
-否则用户会把基于人造价格的筛选结果当成真实 A 股结论。
-`data_source.is_live` 要求股票列表与行情**两侧都是真实在线数据**，
+行情与财务**分开计数**：两路数据源互不相干，「只筛技术条件」不会因为财务源挂掉而失败。
+**任何情况下都不会降级到样本数据**。拿不到真实行情就明确失败，
+拿不到真实财务也明确失败；`data_source.is_live` 要求股票列表、行情、财务**三侧都是真实在线数据**，
 任何一侧是样本数据都为 `false`。
 
 ### 性能与扩展点
@@ -831,6 +857,216 @@ ScreeningEngine                              只做「取值 → operator 判断
 这个抽象就是留给后续加批量拉取 / 缓存 / 落库的位置 ——
 新实现只需在 `app/screening/universes/__init__.py` 的注册表里登记，
 路由与执行器都不用改。
+
+---
+
+## 财务数据层（Phase 2B-4A）
+
+本节承接「筛选股票池（Phase 2B-3 起）」中的「财务」那一支数据流，
+解释「财务数据从哪儿来、怎么映射到筛选字段、缺失怎么处理」。
+
+### 这一版覆盖哪些字段
+
+| 字段 | 单位 | 字段注册表分类 |
+| --- | --- | --- |
+| `revenue` | 亿元 | `financial` |
+| `revenue_growth` | % | `financial` |
+| `net_profit` | 亿元 | `financial` |
+| `net_profit_growth` | % | `financial` |
+| `roe` | % | `financial` |
+| `operating_cash_flow` | 亿元 | `financial` |
+| `debt_ratio` | % | `financial` |
+
+**未覆盖**：估值（PE / PB / 股息率 / 市值）、财务趋势（`revenue_trend` / `net_profit_trend` / `roe_trend`）。
+估值字段在字段注册表里已经登记为可执行，但**没有数据源** —— 所以 `a_share` 不声明
+`valuation` 能力，用到 PE 的规则会被能力闸门整条拒绝，而不是返回「0 只符合」；
+`universe=mock` 用人工编造的估值指标兜底（仅用于联调）。
+
+### 数据流
+
+```text
+FinancialProvider.fetch_financials(symbol)
+        ↓
+FinancialMetrics                ← 一份 = 一个报告期 + 一只标的
+        ↓  app.screening.financial_adapter        ← 只做字段映射
+ScreeningTarget.financial
+        ↓
+ScreeningEngine                 ← 只做「取值 → operator 判断」
+```
+
+财务 provider 与行情 provider **完全并列**：各自的接口、错误类型、熔断计数都互不干涉。
+`ScreeningTarget` 用三个**互不重叠**的命名空间（`financial` / `valuation` / `technical`）
+而不是混在一个字典里 —— 这样「这个值为什么是空的」能直接由命名空间是否为空来回答。
+
+### 领域模型：FinancialMetrics
+
+```python
+@dataclass(frozen=True, slots=True)
+class FinancialMetrics:
+    symbol: str
+    report_period: date          # 财务数据所属的报告期（期末日）
+    ann_date: date | None        # 公告日期；数据源未提供时为 None，不猜测
+
+    revenue: float | None = None
+    revenue_growth: float | None = None
+    net_profit: float | None = None
+    net_profit_growth: float | None = None
+    roe: float | None = None
+    operating_cash_flow: float | None = None
+    debt_ratio: float | None = None
+```
+
+#### 报告期 vs 公告日 —— 不能混
+
+| 字段 | 含义 | 例子 |
+| --- | --- | --- |
+| `report_period` | 财务数据**所属**的报告期（期末日） | `2026-06-30`（2026 年中报） |
+| `ann_date` | 该财务数据的**公告日期** | `2026-08-25` |
+
+构造时会校验：`ann_date` 不允许早于 `report_period` —— 报表不可能在期末之前公告。
+一旦出现，要么是数据源串了行，要么是把这两个字段填反了。
+
+#### 缺失值 —— 严格 `None`，绝不用 `0` 顶替
+
+- 一份 `FinancialMetrics` 里**所有非空字段都属于同一个 `report_period`**。
+  不允许为了「看起来最新」把不同报告期的字段拼在一起。
+- 缺失一律是 `None`，**绝不**用 `0` 代替：`roe = 0` 与 `roe = 缺失` 是两件完全不同的事 —
+  `roe >= 15` 下两者结论一样（都不满足），但 `roe <= 0` / `roe < 5` 下会得出相反结论。
+- 适配层只把**有值**的字段写入 `ScreeningTarget.financial`，命名空间里「有键」就代表有值；
+  缺失一律由 `ScreeningTarget.value_of()` 返回 `None`，执行器判定为不满足，
+  `actual` 字段如实记为 `null`。
+
+### Provider 抽象
+
+```python
+class FinancialProvider(ABC):
+    name: str
+    is_live: bool                # 本地样本必须为 False
+
+    async def fetch_financials(self, symbol: str) -> FinancialMetrics | None: ...
+    def describe(self) -> DataSourceInfo: ...
+```
+
+错误类型与 Quarter Provider 用同一套继承树（`StockDataError` → `FinancialDataError`）：
+
+| 错误码 | 含义 |
+| --- | --- |
+| `FINANCIAL_DATA_UNAVAILABLE` | 财务数据源异常基类 |
+| `FINANCIAL_PROVIDER_NOT_CONFIGURED` | 未配置 Token |
+| `FINANCIAL_PROVIDER_REQUEST_FAILED` | HTTP / 超时 / 限流 / 返回结构异常 / 报告期无法解析 |
+
+**三种「没有数据」必须分清**（沿用行情口径）：
+
+| 情况 | 表现 |
+| --- | --- |
+| 数据源没有这只标的的财务数据 | 返回 `None`（正常结果，不是故障） |
+| 单个字段缺失 | `FinancialMetrics` 里该字段为 `None` |
+| 请求本身失败 | 抛出 `FinancialDataError` 子类 |
+
+任何情况下都**不得返回编造的财务数据**，也不得用 `0` 顶替缺失值。
+
+### Tushare 财务 Provider
+
+`TushareFinancialProvider` 调三个接口：
+
+| Tushare 接口 | 取字段 |
+| --- | --- |
+| `income`（利润表） | `revenue`、`n_income_attr_p`、`ann_date` |
+| `fina_indicator`（财务指标） | `roe`、`debt_to_assets`、`revenue_yoy`、`net_profit_yoy` |
+| `cashflow`（现金流量表） | `n_cashflow_act` |
+
+Token **只从 `.env` / 环境变量**读取，代码中不写死：
+
+| 情况 | 行为 |
+| --- | --- |
+| 未配置 Token | `FinancialProviderNotConfiguredError`，**不发起任何请求** |
+| HTTP 状态异常 / 超时 / 限流 | `FinancialRequestError` |
+| 响应不是合法 JSON | `FinancialRequestError` |
+| 业务错误码非 0（Token 失效、积分不足、限流） | `FinancialRequestError` |
+| 缺少 data / fields / items | `FinancialRequestError` |
+| 有数据但所有报告期都无法解析 | `FinancialRequestError` |
+
+返回 `None` 只代表「该代码确实没有财务数据」，不代表请求失败。
+
+#### 报告期的选择规则（最重要的实现细节）
+
+**先定报告期，再取数：**
+
+1. 三个接口各拉一次（不按日期过滤，只按 `ts_code`）；
+2. 汇总所有接口返回记录里出现过的 `end_date`，取**最大值**作为 `report_period`；
+3. 只从「该报告期」的行里取值，其它报告期的数据一律不用。
+
+因此：
+
+- 一份 `FinancialMetrics` 里的**所有非空字段都属于同一个报告期**，
+  绝不会出现「收入取 Q2、ROE 取 Q1」的情况；
+- 某个接口还没更新到最新报告期时，对应字段就是 `None`，
+  **不会从上个报告期借一个值**，也不会用 `0` 顶替。
+
+#### 单位换算
+
+Tushare 金额字段单位是**元**，字段注册表与模拟数据统一用**亿元**。
+换算只发生在 Tushare Provider 层一次（`/ 1e8`）：
+比率字段（增长率 / ROE / 资产负债率）Tushare 本身就是百分数，不做换算。
+
+### 本地样本财务 Provider
+
+`LocalSeedFinancialProvider` 从随代码提交的 `seed_financials.json` 取数（5 只 A 股标的、
+同一报告期 2026 年中报），用于让「财务 provider → 股票池 → 筛选引擎」这条链路
+在真实财务源尚未连接时依然完整可测。
+
+- 始终声明 `is_live = False`，API 响应里的 `data_source` 会带上文件里的警示语；
+- 与行情的 `LocalSeedQuoteProvider` 是**互相独立**的 Provider —— 数据源、更新频率、失败模式都不同；
+- `STOCK_PROVIDER=local` 时两者都使用本地样本，`STOCK_PROVIDER=tushare` 时都走 Tushare，
+  不会出现「股票列表来自 Tushare、财务来自本地样本」这种半真半假的组合。
+
+### 财务字段接入筛选
+
+`app/screening/financial_adapter.py` 是财务接入筛选的**唯一适配层**，职责刻意收得很窄：
+
+```python
+FINANCIAL_FIELD_SOURCES: Mapping[str, str] = MappingProxyType({
+    "revenue": "revenue",
+    "revenue_growth": "revenue_growth",
+    "net_profit": "net_profit",
+    "net_profit_growth": "net_profit_growth",
+    "roe": "roe",
+    "operating_cash_flow": "operating_cash_flow",
+    "debt_ratio": "debt_ratio",
+})
+```
+
+两边同名，但仍然显式写出来：这张表就是「字段注册表」与「领域模型」之间的**契约**，
+让「登记了字段却忘了接线」变成一眼可见的事。
+
+**不做的事**（防止作用域蔓延）：
+
+- 不做计算 —— 增长率、ROE、资产负债率都由数据源直接给出，本模块不会用「本期 / 上期」自己推一个；
+- 不做年化、不做同比、不做行业对比；
+- 不做条件判断，不读配置，不访问网络，不落库；
+- 不做报告期选择 —— 那是 Provider 的职责。
+
+`ScreeningTarget` 由 `target_adapter.build_target` 把 `TechnicalMetrics` 与 `FinancialMetrics`
+合并为同一个目标：
+
+```python
+ScreeningTarget(
+    symbol=...,
+    financial=MappingProxyType(financial_values(financials)),  # 缺失字段不出现在字典里
+    valuation=MappingProxyType({}),                             # 估值数据层尚未实现
+    technical=MappingProxyType(technical_values(technical)),   # 技术字段由 technical_adapter 提供
+)
+```
+
+### 字段扩展路径
+
+后续要加新财务字段时，三处必须同步：
+
+1. `app/domain/financial.py` 的 `FinancialMetrics` 与 `FINANCIAL_FIELDS`；
+2. `app/screening/financial_adapter.py` 的 `FINANCIAL_FIELD_SOURCES`；
+3. `services/analysis/app/screening/domain/fields.py` 的字段注册表（`category=FieldCategory.FINANCIAL`）。
+
+缺失其中一个，**测试**会立刻发现：`test_financial_domain.py` 校验字段集与适配层的契约一致。
 
 ---
 
@@ -1050,10 +1286,11 @@ value 类型是否正确、数值范围是否合法、AND/OR/NOT 结构是否合
 | --- | --- |
 | 400 `UNSUPPORTED_UNIVERSE` | 不支持的股票池 |
 | 400 `INVALID_RULE` | 规则不合法（含字段不可执行） |
-| 400 `UNSUPPORTED_DATA_CAPABILITY` | 股票池不具备规则所需的数据能力（在取行情之前拒绝） |
+| 400 `UNSUPPORTED_DATA_CAPABILITY` | 股票池不具备规则所需的数据能力（在取数据之前拒绝） |
 | 400 `VALIDATION_ERROR` | `limit` 等参数不合法 |
-| 503 `SCREENING_DATA_UNAVAILABLE` | 股票池或行情源整体不可用（**不降级**） |
+| 503 `SCREENING_DATA_UNAVAILABLE` | 股票池、行情源或财务源整体不可用（**不降级**） |
 | 503 `QUOTE_PROVIDER_NOT_CONFIGURED` | 行情源未配置（例如缺 `TUSHARE_TOKEN`） |
+| 503 `FINANCIAL_PROVIDER_NOT_CONFIGURED` | 财务源未配置（例如缺 `TUSHARE_TOKEN`） |
 
 ---
 
@@ -1141,25 +1378,43 @@ value 类型是否正确、数值范围是否合法、AND/OR/NOT 结构是否合
     - **登记为可执行的前提是真的有算法**：没有算法就保持 `executable=False`
       并写明原因，不要为了「字段完整」而伪造支持。
     - **取值缺失一律判定为不满足**：不引入三值逻辑，也不自动补数据。
-14. **筛选股票池**（Phase 2B-3）：
+14. **筛选股票池**（Phase 2B-3 起）：
     - 新增股票池实现 `ScreeningUniverseProvider`，在
       `screening/universes/__init__.py` 的注册表里登记；路由与执行器都不用改。
     - **能力必须如实声明**：`capabilities` 描述「这个池子有没有这组数据」，
       与字段的 `executable` 是两个维度。缺数据就写缺，不要为了让接口看起来更全而声称有。
-    - **执行器不知道行情来源**：`engine.py` 不得出现 Tushare / 取数窗口 / 交易日
-      之类的概念 —— 那些都属于股票池层。
-    - **不做降级**：`universe=a_share` 拿不到真实行情就 503，
+    - **执行器不知道数据来源**：`engine.py` 不得出现 Tushare / 取数窗口 / 交易日 /
+      报告期之类的概念 —— 那些都属于股票池层。
+    - **不做降级**：`universe=a_share` 拿不到真实行情或真实财务就 503，
       绝不回落到样本数据。
-    - **单只失败不拖垮整池**，但整体故障要熔断并明确报错。
+    - **单只失败不拖垮整池**，但整体故障要熔断并明确报错（行情与财务分开计数）。
     - **数据状态必须可区分**：`evaluated` / `insufficient` / `unavailable` 三者
       不能合并成「不匹配」，否则「筛出来 0 只」永远无法归因。
     - `unavailable` 的标的**不进执行器**（否则 `NOT` 规则会把它误判成入选）。
+    - **按需取数**：调用 `load(required=...)` 时只取规则实际需要的能力维度
+      （`required_capabilities`），纯技术条件不会去拉财务，纯财务条件也不会去拉行情。
+15. **财务数据**（Phase 2B-4A）：
+    - 新增财务源实现 `FinancialProvider` 并在 `deps.create_financial_provider` 注册，
+      **不要**绕开抽象直接调 HTTP。
+    - 财务数据源**跟随 `stock_provider`**：`STOCK_PROVIDER=local` 用本地样本，
+      `STOCK_PROVIDER=tushare` 用 Tushare —— 不允许「股票列表来自 Tushare、财务来自本地样本」
+      这种半真半假的组合。
+    - **报告期选择是 Provider 的职责**：一份 `FinancialMetrics` 里的所有非空字段都必须同属
+      一个报告期；适配层不做报告期选择、不做年化、不做同比推算、不做行业对比。
+    - **缺失值严格 `None`**：不允许用 `0` 顶替，也不允许从上一个报告期借值；
+      `ScreeningTarget.financial` 里「有键」就代表有值，缺失由 `value_of()` 返回 `None`。
+    - **命名空间隔离**：`ScreeningTarget` 的 `financial` / `valuation` / `technical` 三套
+      命名空间互不重叠；同一字段名不允许同时出现在两个命名空间里。
+    - **不做降级**：真实财务拿不到即返回 503，绝不回落到样本报表 —— 与行情口径一致。
+    - 新增财务字段必须三处同步：`app/domain/financial.py` 的 `FinancialMetrics`、
+      `app/screening/financial_adapter.py` 的 `FINANCIAL_FIELD_SOURCES`、
+      `screening/domain/fields.py` 的字段注册表；三处的双向一致性由测试保证。
 
 ### 后续阶段的扩展位置
 
 | 后续能力 | 落点 |
 | --- | --- |
-| 真实财务数据源 | `services/analysis/app/datasource/` 新增 Provider，并给 `a_share` 加上 `financial` / `valuation` 能力；**不要**把财务值塞进技术字段 |
+| 估值数据源（PE / PB / 股息率 / 市值） | `services/analysis/app/datasource/` 新增 `ValuationProvider`（与 `FinancialProvider` 并列），把字段映射到 `ScreeningTarget.valuation`，并给 `a_share` 加上 `valuation` 能力；**不要**把估值字段塞进 `financial` |
 | 复权处理（前复权 / 后复权） | 行情层之上新增独立模块；**不要**改 `DailyQuote` 的语义，也不要改指标算法 |
 | 批量取数 / 行情缓存 / 落库 | 实现新的 `ScreeningUniverseProvider` 并在 `app/screening/universes/__init__.py` 登记；**不要**把取数逻辑写进路由或执行器 |
 | 指标对外接口 | 届时再新增路由；**不要**为了测试而扩 API（单元测试足够） |

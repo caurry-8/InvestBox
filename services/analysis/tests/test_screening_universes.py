@@ -17,10 +17,15 @@ from types import MappingProxyType
 import pytest
 
 from app.config import Settings
+from app.datasource.financial_provider import (
+    FinancialProvider,
+    FinancialProviderNotConfiguredError,
+)
 from app.datasource.quote_provider import (
     QuoteProvider,
     QuoteProviderNotConfiguredError,
 )
+from app.domain.financial import FinancialMetrics
 from app.domain.quote import DailyQuote
 from app.domain.stock import Exchange, ListStatus, Market, Stock
 from app.repository import StockRepository
@@ -43,10 +48,13 @@ from app.screening.universes import (
 )
 from app.screening.universes import a_share as ashare_module
 from tests.fakes import (
+    FailingFinancialProvider,
     FailingProvider,
     FailingQuoteProvider,
+    MappingFinancialProvider,
     MappingQuoteProvider,
     StaticProvider,
+    make_financials,
 )
 from tests.helpers import load_repository, make_quotes, run_async, zigzag_closes
 
@@ -75,16 +83,21 @@ def quotes_for(counts: dict[str, int]) -> dict[str, list[DailyQuote]]:
 def make_provider(
     *,
     quotes: dict[str, list[DailyQuote]] | None = None,
+    financials: dict[str, FinancialMetrics] | None = None,
     quote_provider: QuoteProvider | None = None,
+    financial_provider: FinancialProvider | None = None,
     quote_days: int = 120,
     failure_threshold: int = 5,
+    financial_threshold: int = 5,
     repo: StockRepository | None = None,
 ) -> AShareUniverseProvider:
     return AShareUniverseProvider(
         repo or repository(),
         quote_provider or MappingQuoteProvider(quotes or {}),
+        financial_provider or MappingFinancialProvider(financials or {}),
         quote_days=quote_days,
-        failure_threshold=failure_threshold,
+        quote_failure_threshold=failure_threshold,
+        financial_failure_threshold=financial_threshold,
     )
 
 
@@ -98,7 +111,6 @@ def target_with(technical: dict[str, object]) -> ScreeningTarget:
         name="贵州茅台",
         market=Market.CN,
         exchange=Exchange.SSE,
-        metrics=MappingProxyType({}),
         technical=MappingProxyType(technical),
     )
 
@@ -111,12 +123,17 @@ class TestRegistry:
         assert universe_names() == ("mock", "a_share")
 
     def test_capabilities_are_not_overclaimed(self) -> None:
-        """能力必须如实声明：mock 没有行情，a_share 没有真实财务数据。"""
+        """能力必须如实声明：mock 没有行情，a_share 没有估值数据。"""
         assert universe_capabilities("mock") == {
             UniverseCapability.FINANCIAL,
             UniverseCapability.VALUATION,
         }
-        assert universe_capabilities("a_share") == {UniverseCapability.TECHNICAL}
+        assert universe_capabilities("a_share") == {
+            UniverseCapability.TECHNICAL,
+            UniverseCapability.FINANCIAL,
+        }
+        # 估值是唯一两个池子都没有的能力 —— 估值数据层尚未实现，不声明
+        assert UniverseCapability.VALUATION not in (universe_capabilities("a_share") or set())
 
     def test_unknown_universe_has_no_capabilities(self) -> None:
         assert universe_capabilities("tushare") is None
@@ -125,7 +142,7 @@ class TestRegistry:
         described = {item["name"]: item["capabilities"] for item in describe_universes()}
         assert described == {
             "mock": ["financial", "valuation"],
-            "a_share": ["technical"],
+            "a_share": ["financial", "technical"],
         }
 
     def test_create_mock_provider(self) -> None:
@@ -134,6 +151,7 @@ class TestRegistry:
             settings=settings(),
             repository=repository(),
             quote_provider=MappingQuoteProvider({}),
+            financial_provider=MappingFinancialProvider(),
         )
         assert isinstance(provider, MockUniverseProvider)
 
@@ -141,22 +159,29 @@ class TestRegistry:
         """股票池的取数窗口必须来自配置，不能写死在实现里。"""
         provider = create_universe_provider(
             "a_share",
-            settings=settings(screening_quote_days=77, screening_quote_failure_threshold=3),
+            settings=settings(
+                screening_quote_days=77,
+                screening_quote_failure_threshold=3,
+                screening_financial_failure_threshold=4,
+            ),
             repository=repository(),
             quote_provider=MappingQuoteProvider({}),
+            financial_provider=MappingFinancialProvider(),
         )
         assert isinstance(provider, AShareUniverseProvider)
         assert provider.quote_days == 77
-        assert provider.failure_threshold == 3
+        assert provider.quote_failure_threshold == 3
+        assert provider.financial_failure_threshold == 4
 
     def test_create_unknown_universe_raises(self) -> None:
         """未知股票池由路由层提前拦下，这里保持朴素的 KeyError。"""
         with pytest.raises(KeyError):
             create_universe_provider(
-                "tushare",
+                "x_tushare",
                 settings=settings(),
                 repository=repository(),
                 quote_provider=MappingQuoteProvider({}),
+                financial_provider=MappingFinancialProvider(),
             )
 
 
@@ -268,7 +293,10 @@ class TestAShareUniverse:
         universe = run_async(provider.load())
 
         assert universe.name == "a_share"
-        assert universe.capabilities == {UniverseCapability.TECHNICAL}
+        assert universe.capabilities == {
+            UniverseCapability.TECHNICAL,
+            UniverseCapability.FINANCIAL,
+        }
         # 4 只标的里 2 只有行情
         assert len(universe.targets) == 2
         assert {item.symbol for item in universe.targets} == {"600519", "000858"}
@@ -286,7 +314,8 @@ class TestAShareUniverse:
         # 120 根 K 线足够让所有指标都有值
         for name in ("ma20", "ma60", "macd", "macd_dif", "macd_dea", "rsi", "volume_ma20"):
             assert technical[name] is not None, name
-        assert target.metrics == {}
+        assert target.financial == {}
+        assert target.valuation == {}
         assert target.technical["ma20"] == pytest.approx(sum(closes[-20:]) / 20)
 
     def test_quote_window_is_expressed_in_trading_days(self) -> None:
@@ -344,24 +373,33 @@ class TestAShareUniverse:
 
         assert descriptor.kind == "derived"
         assert descriptor.is_live is False
-        assert descriptor.provider == "static+mapping-quotes"
+        assert descriptor.provider == "static+mapping-quotes+mapping-financials"
         assert "raw" in descriptor.message
         # 必须点明财务字段不可用，避免用户以为可以混着筛
         assert "财务" in descriptor.message
 
     def test_is_live_requires_both_sides_live(self) -> None:
-        """任何一侧是样本数据，整个股票池都不能标成 live。"""
+        """股票列表、行情、财务任何一路是样本数据，整个股票池都不能标成 live。"""
         live_quotes = MappingQuoteProvider(
             quotes_for({"600519": 120}), name="live-quotes", is_live=True
         )
+        live_financials = MappingFinancialProvider(name="live-financials", is_live=True)
 
         mixed = run_async(
-            make_provider(quote_provider=live_quotes, repo=repository(is_live=False)).load()
+            make_provider(
+                quote_provider=live_quotes,
+                financial_provider=live_financials,
+                repo=repository(is_live=False),
+            ).load()
         )
         assert mixed.data_source.is_live is False
 
         both = run_async(
-            make_provider(quote_provider=live_quotes, repo=repository(is_live=True)).load()
+            make_provider(
+                quote_provider=live_quotes,
+                financial_provider=live_financials,
+                repo=repository(is_live=True),
+            ).load()
         )
         assert both.data_source.is_live is True
 
@@ -405,7 +443,7 @@ class TestAShareFailureIsolation:
         everything_fails = MappingQuoteProvider({}, fail_for={"600519", "600036"})
         provider = make_provider(quote_provider=everything_fails, failure_threshold=2)
 
-        with pytest.raises(UniverseUnavailableError, match="不会用样本行情顶替"):
+        with pytest.raises(UniverseUnavailableError, match="不会用样本数据顶替真实数据"):
             run_async(provider.load())
 
         # 熔断后不再继续请求剩下的标的
@@ -479,8 +517,9 @@ class TestAShareArchitecture:
         imports = self._imports()
 
         assert not any(name.startswith("app.indicators") for name in imports)
-        # 指标由 technical_adapter 接线，股票池只负责搬数据
-        assert "app.screening.technical_adapter" in imports
+        # 指标由适配层接线（target_adapter 再用 technical_adapter），
+        # 股票池只负责搬数据
+        assert "app.screening.target_adapter" in imports
 
     def test_quote_provider_is_reused_not_reimplemented(self) -> None:
         imports = self._imports()
@@ -508,7 +547,8 @@ class TestUnavailableTargetsHaveNoValues:
 
         [target] = [item for item in universe.unavailable if item.symbol == "600519"]
         assert target.technical == {}
-        assert target.metrics == {}
+        assert target.financial == {}
+        assert target.valuation == {}
         assert target.name == "贵州茅台"
         assert target.ts_code == "600519.SH"
 
@@ -526,3 +566,307 @@ class TestBuildTechnicalTargetContract:
 
         assert target.technical == {}
         assert target.value_of("ma20") is None
+
+
+# ------------------------------------------------------------------ a_share 财务维度
+
+
+class TestAShareFinancialDimension:
+    """财务维度接入后，a_share 股票池在两种数据上的行为。"""
+
+    def test_financial_values_land_on_the_target(self) -> None:
+        financials = {
+            "600519": make_financials("600519", revenue=886.0, roe=18.6),
+        }
+        provider = make_provider(
+            quotes=quotes_for({"600519": 120}),
+            financials=financials,
+        )
+
+        universe = run_async(provider.load())
+
+        [target] = universe.targets
+        assert target.financial == {"revenue": 886.0, "roe": 18.6}
+        # 缺失的字段整个不出现在命名空间里，由 value_of 统一回答
+        assert target.value_of("net_profit") is None
+        # 估值命名空间仍然为空：本阶段不接估值数据
+        assert target.valuation == {}
+
+    def test_missing_field_is_not_zero(self) -> None:
+        """记录存在但某个字段没有值 —— 保持缺失，绝不写 0。"""
+        financials = {"600519": make_financials("600519", roe=18.6)}
+        provider = make_provider(
+            quotes=quotes_for({"600519": 120}),
+            financials=financials,
+        )
+
+        [target] = run_async(provider.load()).targets
+
+        assert target.value_of("roe") == 18.6
+        assert target.value_of("debt_ratio") is None
+        assert target.financial.get("debt_ratio") is None
+
+    def test_stock_with_quotes_but_no_financials_still_enters(self) -> None:
+        """只有行情的标的照样能用技术条件筛，不能因为缺财务就被丢掉。"""
+        provider = make_provider(quotes=quotes_for({"600519": 120}), financials={})
+
+        universe = run_async(provider.load())
+
+        assert {item.symbol for item in universe.targets} == {"600519"}
+        [target] = universe.targets
+        assert target.financial == {}
+        assert target.technical != {}
+
+    def test_stock_with_financials_but_no_quotes_still_enters(self) -> None:
+        """只有财务的标的照样能用财务条件筛 —— 这是本阶段新增的能力。"""
+        provider = make_provider(
+            quotes={},
+            financials={"600036": make_financials("600036", roe=8.5)},
+        )
+
+        universe = run_async(provider.load())
+
+        assert {item.symbol for item in universe.targets} == {"600036"}
+        [target] = universe.targets
+        assert target.technical == {}
+        assert target.financial == {"roe": 8.5}
+
+    def test_stock_with_neither_is_unavailable(self) -> None:
+        provider = make_provider(quotes={}, financials={})
+
+        universe = run_async(provider.load())
+
+        assert universe.targets == ()
+        assert len(universe.unavailable) == len(sample_stocks())
+
+    def test_empty_record_counts_as_no_financial_data(self) -> None:
+        """一条「七个字段全是 None」的记录等价于没有财务数据。"""
+        provider = make_provider(
+            quotes=quotes_for({"600519": 120}),
+            financials={"600519": make_financials("600519")},
+        )
+
+        [target] = run_async(provider.load()).targets
+
+        assert target.financial == {}
+        # 还有行情，因此仍然是可筛标的，只是财务维度为空
+        assert target.technical != {}
+        assert target.value_of("roe") is None
+
+
+class TestAShareOnDemandFetching:
+    """按规则所需的能力决定取哪几路数据。"""
+
+    def test_technical_only_rule_skips_financials(self) -> None:
+        quote_provider = MappingQuoteProvider(quotes_for({"600519": 120}))
+        financial_provider = MappingFinancialProvider(
+            {"600519": make_financials("600519", roe=18.6)}
+        )
+        provider = make_provider(
+            quote_provider=quote_provider,
+            financial_provider=financial_provider,
+        )
+
+        universe = run_async(provider.load(required=frozenset({UniverseCapability.TECHNICAL})))
+
+        assert quote_provider.calls  # 行情取了
+        assert financial_provider.calls == []  # 财务一次都没请求
+        [target] = universe.targets
+        assert target.financial == {}
+
+    def test_financial_only_rule_skips_quotes(self) -> None:
+        quote_provider = MappingQuoteProvider(quotes_for({"600519": 120}))
+        financial_provider = MappingFinancialProvider(
+            {"600519": make_financials("600519", roe=18.6)}
+        )
+        provider = make_provider(
+            quote_provider=quote_provider,
+            financial_provider=financial_provider,
+        )
+
+        universe = run_async(provider.load(required=frozenset({UniverseCapability.FINANCIAL})))
+
+        assert quote_provider.calls == []  # 行情一次都没请求
+        assert financial_provider.calls  # 财务取了
+        assert universe.quote_days is None
+        [target] = universe.targets
+        assert target.technical == {}
+        assert target.financial == {"roe": 18.6}
+
+    def test_empty_requirement_fetches_everything(self) -> None:
+        quote_provider = MappingQuoteProvider(quotes_for({"600519": 120}))
+        financial_provider = MappingFinancialProvider(
+            {"600519": make_financials("600519", roe=18.6)}
+        )
+        provider = make_provider(
+            quote_provider=quote_provider,
+            financial_provider=financial_provider,
+        )
+
+        run_async(provider.load())
+
+        assert quote_provider.calls
+        assert financial_provider.calls
+
+
+class TestAShareFinancialFailureIsolation:
+    """财务源的问题不能影响技术筛选，反之亦然。"""
+
+    def test_one_stock_financial_failure_does_not_affect_others(self) -> None:
+        financial_provider = MappingFinancialProvider(
+            {
+                "600519": make_financials("600519", roe=18.6),
+                "600036": make_financials("600036", roe=8.5),
+            },
+            fail_for={"000858"},
+        )
+        provider = make_provider(
+            quotes=quotes_for({"600519": 120, "600036": 120, "000858": 120}),
+            financial_provider=financial_provider,
+        )
+
+        universe = run_async(provider.load())
+
+        by_symbol = {item.symbol: item for item in universe.targets}
+        # 000858 的财务取失败，但它仍有行情，因此照常进入池子
+        assert set(by_symbol) == {"600519", "600036", "000858"}
+        assert by_symbol["600519"].financial == {"roe": 18.6}
+        assert by_symbol["000858"].financial == {}
+
+    def test_consecutive_financial_failures_trip_the_breaker(self) -> None:
+        failing = FailingFinancialProvider()
+        provider = make_provider(
+            quote_provider=MappingQuoteProvider(quotes_for({"600519": 120})),
+            financial_provider=failing,
+            financial_threshold=2,
+        )
+
+        with pytest.raises(UniverseUnavailableError, match="财务数据源 failing-financials"):
+            run_async(provider.load(required=frozenset({UniverseCapability.FINANCIAL})))
+
+    def test_technical_rule_survives_a_dead_financial_source(self) -> None:
+        """纯技术筛选不该被财务源拖垮 —— 这正是按需取数的价值。"""
+        provider = make_provider(
+            quote_provider=MappingQuoteProvider(quotes_for({"600519": 120})),
+            financial_provider=FailingFinancialProvider(),
+        )
+
+        universe = run_async(provider.load(required=frozenset({UniverseCapability.TECHNICAL})))
+
+        assert len(universe.targets) == 1
+
+    def test_all_financial_failures_raise(self) -> None:
+        provider = make_provider(
+            quote_provider=MappingQuoteProvider(quotes_for({"600519": 120})),
+            financial_provider=FailingFinancialProvider(),
+            financial_threshold=100,
+        )
+
+        with pytest.raises(UniverseUnavailableError):
+            run_async(provider.load(required=frozenset({UniverseCapability.FINANCIAL})))
+
+    def test_not_configured_financial_provider_propagates(self) -> None:
+        not_configured = FailingFinancialProvider(
+            FinancialProviderNotConfiguredError("未配置 TUSHARE_TOKEN")
+        )
+        provider = make_provider(financial_provider=not_configured)
+
+        with pytest.raises(FinancialProviderNotConfiguredError):
+            run_async(provider.load())
+
+    def test_financial_failure_does_not_break_technical_only_runs(self) -> None:
+        """同一路财务源坏掉时，只有需要财务的那次会失败。"""
+        provider = make_provider(
+            quote_provider=MappingQuoteProvider(quotes_for({"600519": 120})),
+            financial_provider=FailingFinancialProvider(),
+            financial_threshold=1,
+        )
+
+        run_async(provider.load(required=frozenset({UniverseCapability.TECHNICAL})))
+
+        with pytest.raises(UniverseUnavailableError):
+            run_async(provider.load(required=frozenset({UniverseCapability.FINANCIAL})))
+
+
+class TestAShareDataSourceHonesty:
+    def test_message_reports_financial_coverage(self) -> None:
+        provider = make_provider(
+            quotes=quotes_for({"600519": 120}),
+            financials={"600519": make_financials("600519", roe=18.6)},
+        )
+
+        descriptor = run_async(provider.load()).data_source
+
+        assert "财务字段来自 mapping-financials" in descriptor.message
+        assert "1/4 只标的提供财务数据" in descriptor.message
+        assert "不提供估值字段" in descriptor.message
+
+    def test_message_only_mentions_dimensions_that_were_fetched(self) -> None:
+        provider = make_provider(
+            quote_provider=MappingQuoteProvider(quotes_for({"600519": 120})),
+            financial_provider=MappingFinancialProvider(),
+        )
+
+        descriptor = run_async(
+            provider.load(required=frozenset({UniverseCapability.TECHNICAL}))
+        ).data_source
+
+        assert "日线行情计算得出" in descriptor.message
+        assert "财务字段来自" not in descriptor.message
+
+    def test_is_live_requires_every_used_source_to_be_live(self) -> None:
+        """任何一路是样本数据，整个股票池都不能标成 live。"""
+        live_quotes = MappingQuoteProvider(
+            quotes_for({"600519": 120}), name="live-quotes", is_live=True
+        )
+        live_financials = MappingFinancialProvider(
+            {"600519": make_financials("600519", roe=18.6)},
+            name="live-financials",
+            is_live=True,
+        )
+
+        # 股票列表是样本 → 整体不是 live
+        mixed = run_async(
+            make_provider(
+                quote_provider=live_quotes,
+                financial_provider=live_financials,
+                repo=repository(is_live=False),
+            ).load()
+        )
+        assert mixed.data_source.is_live is False
+
+        # 财务是样本 → 整体不是 live
+        mixed_financial = run_async(
+            make_provider(
+                quote_provider=live_quotes,
+                financial_provider=MappingFinancialProvider(
+                    name="sample-financials", is_live=False
+                ),
+                repo=repository(is_live=True),
+            ).load()
+        )
+        assert mixed_financial.data_source.is_live is False
+
+        # 三路都是真实数据才算 live
+        all_live = run_async(
+            make_provider(
+                quote_provider=live_quotes,
+                financial_provider=live_financials,
+                repo=repository(is_live=True),
+            ).load()
+        )
+        assert all_live.data_source.is_live is True
+
+
+class TestAShareFinancialDeterminism:
+    def test_repeated_loads_are_identical(self) -> None:
+        financials = {"600519": make_financials("600519", revenue=886.0, roe=18.6)}
+
+        def load() -> dict[str, float]:
+            provider = make_provider(
+                quotes=quotes_for({"600519": 120}),
+                financials=financials,
+            )
+            return dict(run_async(provider.load()).targets[0].financial)
+
+        assert load() == load()

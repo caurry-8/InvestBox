@@ -14,11 +14,16 @@ from app.datasource.base import (
     StockDataError,
     StockProvider,
 )
+from app.datasource.financial_provider import (
+    FinancialProvider,
+    FinancialRequestError,
+)
 from app.datasource.quote_provider import (
     QuoteProvider,
     QuoteRequestError,
     apply_days_window,
 )
+from app.domain.financial import FinancialMetrics
 from app.domain.quote import DailyQuote
 from app.domain.stock import Stock
 
@@ -174,6 +179,88 @@ class MappingQuoteProvider(QuoteProvider):
             is_live=self.is_live,
             message="测试用逐标的行情源",
         )
+
+
+# ------------------------------------------------------------------ 财务数据
+
+
+class FailingFinancialProvider(FinancialProvider):
+    """始终抛错的财务数据源，用于验证 503 与「绝不伪造财务数据」行为。"""
+
+    name = "failing-financials"
+    is_live = True
+
+    def __init__(self, error: StockDataError | None = None) -> None:
+        self._error = error or FinancialRequestError("模拟财务源故障")
+
+    async def fetch_financials(self, symbol: str) -> FinancialMetrics | None:
+        raise self._error
+
+    def describe(self) -> DataSourceInfo:
+        return DataSourceInfo(
+            provider=self.name,
+            is_live=False,
+            message="模拟故障财务源",
+        )
+
+
+class MappingFinancialProvider(FinancialProvider):
+    """按代码返回**不同**财务数据的财务源。
+
+    未收录的代码返回 `None`（数据源就是没有这只标的的报表，属于正常结果）；
+    `fail_for` 里的代码抛错，用于验证单只失败隔离与熔断。
+
+    同时记录每次请求的代码，便于断言「按需取数」确实生效
+    （纯技术条件不应该去拉财务）。
+    """
+
+    def __init__(
+        self,
+        metrics_by_symbol: dict[str, FinancialMetrics] | None = None,
+        *,
+        name: str = "mapping-financials",
+        is_live: bool = False,
+        fail_for: Iterable[str] = (),
+        error: StockDataError | None = None,
+    ) -> None:
+        self.name = name
+        self.is_live = is_live
+        self._metrics = dict(metrics_by_symbol or {})
+        self._fail_for = set(fail_for)
+        self._error = error or FinancialRequestError("模拟单只标的财务失败")
+        #: 每次请求的代码
+        self.calls: list[str] = []
+
+    async def fetch_financials(self, symbol: str) -> FinancialMetrics | None:
+        self.calls.append(symbol)
+
+        if symbol in self._fail_for:
+            raise self._error
+
+        return self._metrics.get(symbol)
+
+    def describe(self) -> DataSourceInfo:
+        return DataSourceInfo(
+            provider=self.name,
+            is_live=self.is_live,
+            message="测试用逐标的财务源",
+        )
+
+
+def make_financials(
+    symbol: str,
+    *,
+    report_period: date = date(2026, 6, 30),
+    ann_date: date | None = date(2026, 8, 15),
+    **fields: float | None,
+) -> FinancialMetrics:
+    """构造一条财务记录，只填显式传入的字段。"""
+    return FinancialMetrics(
+        symbol=symbol,
+        report_period=report_period,
+        ann_date=ann_date,
+        **fields,
+    )
 
 
 #: Tushare `stock_basic` 的字段顺序。用于把下面的记录转成 `items` 里的行数组。

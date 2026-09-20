@@ -101,8 +101,8 @@ def build_technical_target(
     - `quotes` 为空时**不报错**，而是构造一个没有技术取值的标的：
       它仍然参与筛选，只是所有技术条件都判定为不满足（`actual` 为 null）。
       这样一只标的没有行情不会让整轮筛选失败，也不会把它从股票池里悄悄删掉。
-    - 只填技术取值，`metrics`（财务 / 估值）留空 —— 当前没有财务数据源，
-      不编造。需要财务字段时由调用方另行提供。
+    - 只填技术取值，`financial` / `valuation` 留空 —— 本函数不管财务数据源，
+      需要财务取值时由 `app.screening.target_adapter` 在组合时补上。
     """
     technical: Mapping[str, object] = _EMPTY_TECHNICAL
     if quotes:
@@ -113,7 +113,6 @@ def build_technical_target(
         name=stock.name,
         market=stock.market,
         exchange=stock.exchange,
-        metrics=MappingProxyType({}),
         technical=technical,
     )
 

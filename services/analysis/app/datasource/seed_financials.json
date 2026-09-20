@@ -1,0 +1,93 @@
+{
+  "_meta": {
+    "kind": "mock",
+    "is_live": false,
+    "name": "InvestBox 本地样本财务数据",
+    "description": "随代码提交的确定性样本财务数据，覆盖 5 只 A 股标的的同一报告期（2026 年中报）。字段名与 /screening/fields 注册表一致，用于让「财务 provider → 股票池 → 筛选引擎」这条链路在真实财务源尚未连接时依然完整可测。",
+    "warning": "⚠️ 这些财务数据是人工编造的样本数据，不是真实财务数据，也不是真实公告内容。严禁用于任何投资判断，也不得对外表述为真实财务指标。",
+    "created_at": "2026-09-21",
+    "report_period": "2026-06-30",
+    "stock_count": 5,
+    "fields": "revenue, revenue_growth, net_profit, net_profit_growth, roe, operating_cash_flow, debt_ratio",
+    "units": "revenue / net_profit / operating_cash_flow 单位为亿元；revenue_growth / net_profit_growth / roe / debt_ratio 为百分数",
+    "valuation_fields": "本文件不包含 PE / PB / 股息率 / 市值等估值字段 —— 估值数据层尚未实现，不在这里伪造。",
+    "note": "全部记录同属 2026-06-30 一个报告期，不存在跨报告期拼接。000333 的 debt_ratio 刻意留空，用于在默认配置下就能验证「字段缺失 → null → 该条件不满足」的行为，以及在统计里体现为 skipped_count。本文件只覆盖 5 只标的，其余标的在 a_share 股票池中属于「没有财务数据」。"
+  },
+  "stocks": [
+    {
+      "symbol": "600519",
+      "exchange": "SSE",
+      "report_period": "2026-06-30",
+      "ann_date": "2026-08-15",
+      "metrics": {
+        "revenue": 886.0,
+        "revenue_growth": 15.8,
+        "net_profit": 447.0,
+        "net_profit_growth": 15.1,
+        "roe": 18.6,
+        "operating_cash_flow": 390.0,
+        "debt_ratio": 21.3
+      }
+    },
+    {
+      "symbol": "000858",
+      "exchange": "SZSE",
+      "report_period": "2026-06-30",
+      "ann_date": "2026-08-22",
+      "metrics": {
+        "revenue": 506.0,
+        "revenue_growth": 11.9,
+        "net_profit": 182.0,
+        "net_profit_growth": 11.4,
+        "roe": 16.4,
+        "operating_cash_flow": 190.0,
+        "debt_ratio": 24.8
+      }
+    },
+    {
+      "symbol": "600036",
+      "exchange": "SSE",
+      "report_period": "2026-06-30",
+      "ann_date": "2026-08-27",
+      "metrics": {
+        "revenue": 1690.0,
+        "revenue_growth": 4.6,
+        "net_profit": 760.0,
+        "net_profit_growth": 7.9,
+        "roe": 8.5,
+        "operating_cash_flow": 560.0,
+        "debt_ratio": 90.6
+      }
+    },
+    {
+      "symbol": "000001",
+      "exchange": "SZSE",
+      "report_period": "2026-06-30",
+      "ann_date": "2026-08-20",
+      "metrics": {
+        "revenue": 780.0,
+        "revenue_growth": 1.8,
+        "net_profit": 265.0,
+        "net_profit_growth": 3.1,
+        "roe": 5.9,
+        "operating_cash_flow": 320.0,
+        "debt_ratio": 91.8
+      }
+    },
+    {
+      "symbol": "000333",
+      "exchange": "SZSE",
+      "report_period": "2026-06-30",
+      "ann_date": "2026-08-28",
+      "metrics": {
+        "revenue": 2200.0,
+        "revenue_growth": 9.6,
+        "net_profit": 230.0,
+        "net_profit_growth": 21.5,
+        "roe": 13.1,
+        "operating_cash_flow": 300.0,
+        "debt_ratio": null
+      }
+    }
+  ]
+}
