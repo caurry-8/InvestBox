@@ -12,6 +12,7 @@
 from __future__ import annotations
 
 import json
+from datetime import date
 from pathlib import Path
 
 from app.datasource.base import (
@@ -32,6 +33,21 @@ def _to_status(value: object) -> ListStatus:
         return ListStatus(str(value))
     except ValueError:
         return ListStatus.UNKNOWN
+
+
+def _to_listed_date(value: object) -> date | None:
+    """解析样本条目里的上市日期（`YYYY-MM-DD`）。
+
+    `listed_date` 是可选字段：缺失或格式非法一律返回 None，
+    不应该因为一个附加信息就让整批样本装载失败。
+    """
+    if not isinstance(value, str) or not value.strip():
+        return None
+
+    try:
+        return date.fromisoformat(value.strip())
+    except ValueError:
+        return None
 
 
 class LocalSeedProvider(StockProvider):
@@ -93,6 +109,7 @@ class LocalSeedProvider(StockProvider):
                     symbol=symbol,
                     name=name,
                     full_name=str(full_name).strip() if full_name else None,
+                    listed_date=_to_listed_date(item.get("listed_date")),
                     currency=str(item.get("currency") or "").strip(),
                     status=_to_status(item.get("status", ListStatus.LISTED.value)),
                 )

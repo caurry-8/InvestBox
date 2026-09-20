@@ -5,12 +5,16 @@
 
 from __future__ import annotations
 
+from datetime import date
+
 from app.datasource.base import (
     DataSourceInfo,
     ProviderRequestError,
     StockDataError,
     StockProvider,
 )
+from app.datasource.quote_provider import QuoteProvider, QuoteRequestError
+from app.domain.quote import DailyQuote
 from app.domain.stock import Stock
 
 
@@ -54,6 +58,68 @@ class StaticProvider(StockProvider):
         )
 
 
+# ------------------------------------------------------------------ 日线行情
+
+
+class FailingQuoteProvider(QuoteProvider):
+    """始终抛错的行情数据源，用于验证 503 与「绝不伪造行情」行为。"""
+
+    name = "failing-quotes"
+    is_live = True
+
+    def __init__(self, error: StockDataError | None = None) -> None:
+        self._error = error or QuoteRequestError("模拟行情源故障")
+
+    async def fetch_daily_quotes(
+        self,
+        symbol: str,
+        *,
+        days: int | None = None,
+        start_date: date | None = None,
+        end_date: date | None = None,
+    ) -> list[DailyQuote]:
+        raise self._error
+
+    def describe(self) -> DataSourceInfo:
+        return DataSourceInfo(
+            provider=self.name,
+            is_live=False,
+            message="模拟故障行情源",
+        )
+
+
+class StubQuoteProvider(QuoteProvider):
+    """返回固定行情的行情源，用于隔离测试（含 is_live 传递）。"""
+
+    def __init__(
+        self,
+        quotes: list[DailyQuote],
+        *,
+        name: str = "stub-quotes",
+        is_live: bool = False,
+    ) -> None:
+        self.name = name
+        self.is_live = is_live
+        self._quotes = list(quotes)
+
+    async def fetch_daily_quotes(
+        self,
+        symbol: str,
+        *,
+        days: int | None = None,
+        start_date: date | None = None,
+        end_date: date | None = None,
+    ) -> list[DailyQuote]:
+        return list(self._quotes)
+
+    def describe(self) -> DataSourceInfo:
+        return DataSourceInfo(
+            provider=self.name,
+            is_live=self.is_live,
+            message="测试用固定行情源",
+        )
+
+
 #: Tushare `stock_basic` 的字段顺序。用于把下面的记录转成 `items` 里的行数组。
 _TUSHARE_FIELDS: tuple[str, ...] = (
     "ts_code",
@@ -65,6 +131,7 @@ _TUSHARE_FIELDS: tuple[str, ...] = (
     "market",
     "curr_type",
     "list_status",
+    "list_date",
 )
 
 #: 用于 Tushare 解析测试的**人造**记录。
@@ -81,6 +148,8 @@ _TUSHARE_RECORDS: list[dict[str, object]] = [
         "market": "主板",
         "curr_type": "CNY",
         "list_status": "L",
+        # 上市日期是可选字段：这一行有值，其余行为 None，正好覆盖两种路径
+        "list_date": "20010827",
     },
     {
         "ts_code": "000001.SZ",
@@ -92,6 +161,8 @@ _TUSHARE_RECORDS: list[dict[str, object]] = [
         "market": "主板",
         "curr_type": "CNY",
         "list_status": "L",
+        # 用非法值覆盖「上市日期格式异常时降级为 None，而不是让整批失败」
+        "list_date": "not-a-date",
     },
     {
         # 交易所未收录，应当被跳过而不是让整批装载失败

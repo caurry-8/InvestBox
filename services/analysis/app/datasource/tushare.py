@@ -1,7 +1,8 @@
-"""Tushare 数据源。
+"""Tushare 数据源：股票基础信息（`stock_basic`）。
 
-Phase 1 只调用 `stock_basic` 一个接口（股票基础信息），
-不接入行情、财务等其它接口，避免为骨架阶段引入不必要的依赖面。
+本模块只负责股票列表；日线行情由 `app.datasource.tushare_quotes` 提供，
+两者共用下面的 `post_tushare_api`，因此 HTTP 错误、限流、Token 失效、
+返回结构变动等处理只有一份实现。
 
 Token 一律来自环境变量 / `.env` 的 `TUSHARE_TOKEN`：
 不写死在代码里、不提交到仓库。未配置 Token 时 `fetch_stocks()`
@@ -9,6 +10,8 @@ Token 一律来自环境变量 / `.env` 的 `TUSHARE_TOKEN`：
 """
 
 from __future__ import annotations
+
+from datetime import date
 
 import httpx
 
@@ -26,11 +29,20 @@ from app.domain.stock import (
 )
 from app.search.pinyin import normalize_key
 
+__all__ = [
+    "STOCK_BASIC_FIELDS",
+    "TUSHARE_ENDPOINT",
+    "TushareProvider",
+    "post_tushare_api",
+]
+
 #: Tushare 官方接口地址
 TUSHARE_ENDPOINT = "http://api.tushare.pro"
 
 #: 只取基础信息所需字段，避免拉取无关数据
-STOCK_BASIC_FIELDS = "ts_code,symbol,name,fullname,cnspell,exchange,market,curr_type,list_status"
+STOCK_BASIC_FIELDS = (
+    "ts_code,symbol,name,fullname,cnspell,exchange,market,curr_type,list_status,list_date"
+)
 
 #: Tushare list_status -> 本地上市状态
 _LIST_STATUS_MAP: dict[str, ListStatus] = {
@@ -48,6 +60,70 @@ _EXCHANGE_MAP: dict[str, Exchange] = {
 
 #: 成功返回码
 _SUCCESS_CODE = 0
+
+
+async def post_tushare_api(
+    payload: dict[str, object],
+    *,
+    timeout: float,
+    transport: httpx.AsyncBaseTransport | None = None,
+) -> dict[str, object]:
+    """向 Tushare 发起一次请求并返回顶层响应体。
+
+    所有可预期的失败都统一转成 `ProviderRequestError`（带可读原因），
+    调用方不需要各自识别 HTTP / JSON / 业务错误码：
+
+    - HTTP 状态异常、连接失败、超时 → `Tushare 请求失败：...`
+    - 响应体不是合法 JSON → `Tushare 返回内容不是合法 JSON`
+    - 顶层不是对象 → `Tushare 返回结构异常：顶层不是对象`
+    - 业务错误码非 0 → `Tushare 返回错误码 <code>：<msg>`（Token 失效走这条）
+
+    `transport` 仅用于测试注入 `httpx.MockTransport`，生产路径保持 None。
+    """
+    try:
+        async with httpx.AsyncClient(timeout=timeout, transport=transport) as client:
+            response = await client.post(TUSHARE_ENDPOINT, json=payload)
+            response.raise_for_status()
+    except httpx.HTTPError as error:
+        raise ProviderRequestError(f"Tushare 请求失败：{error}") from error
+
+    try:
+        body = response.json()
+    except ValueError as error:
+        raise ProviderRequestError("Tushare 返回内容不是合法 JSON") from error
+
+    if not isinstance(body, dict):
+        raise ProviderRequestError("Tushare 返回结构异常：顶层不是对象")
+
+    code = body.get("code")
+    if code != _SUCCESS_CODE:
+        message = str(body.get("msg") or "未知错误")
+        raise ProviderRequestError(f"Tushare 返回错误码 {code}：{message}")
+
+    return body
+
+
+def parse_list_date(value: object) -> date | None:
+    """解析 Tushare 的 `list_date`（`YYYYMMDD`）。
+
+    缺失或格式异常一律返回 None：上市日期是**附加信息**，
+    不应该因为一行数据缺这个字段就让整批股票装载失败。
+    """
+    if isinstance(value, date):
+        return value
+    if isinstance(value, int) and not isinstance(value, bool):
+        value = str(value)
+    if not isinstance(value, str):
+        return None
+
+    text = value.strip()
+    if len(text) != 8 or not text.isdigit():
+        return None
+
+    try:
+        return date(int(text[:4]), int(text[4:6]), int(text[6:]))
+    except ValueError:
+        return None
 
 
 class TushareProvider(StockProvider):
@@ -95,31 +171,12 @@ class TushareProvider(StockProvider):
         }
 
         try:
-            async with httpx.AsyncClient(
-                timeout=self._timeout, transport=self._transport
-            ) as client:
-                response = await client.post(TUSHARE_ENDPOINT, json=payload)
-                response.raise_for_status()
-        except httpx.HTTPError as error:
-            self._last_error = f"请求失败：{error}"
-            raise ProviderRequestError(f"Tushare 请求失败：{error}") from error
+            body = await post_tushare_api(payload, timeout=self._timeout, transport=self._transport)
+            stocks = self._parse_rows(body)
+        except ProviderRequestError as error:
+            self._last_error = str(error)
+            raise
 
-        try:
-            body = response.json()
-        except ValueError as error:
-            self._last_error = "返回内容不是合法 JSON"
-            raise ProviderRequestError("Tushare 返回内容不是合法 JSON") from error
-
-        if not isinstance(body, dict):
-            raise ProviderRequestError("Tushare 返回结构异常：顶层不是对象")
-
-        code = body.get("code")
-        if code != _SUCCESS_CODE:
-            message = str(body.get("msg") or "未知错误")
-            self._last_error = f"错误码 {code}：{message}"
-            raise ProviderRequestError(f"Tushare 返回错误码 {code}：{message}")
-
-        stocks = self._parse_rows(body)
         self._authenticated = True
         self._last_error = None
         return stocks
@@ -169,6 +226,7 @@ class TushareProvider(StockProvider):
                     status=_LIST_STATUS_MAP.get(
                         str(record.get("list_status") or "").upper(), ListStatus.UNKNOWN
                     ),
+                    listed_date=parse_list_date(record.get("list_date")),
                 )
             )
 

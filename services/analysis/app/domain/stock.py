@@ -8,6 +8,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from datetime import date
 from enum import StrEnum
 
 
@@ -134,6 +135,9 @@ class Stock:
     symbol: str
     name: str
     full_name: str | None = None
+    #: 上市日期。数据源未提供时为 None —— 它是附加信息，
+    #: 不参与搜索与筛选，缺失不应该影响股票本身可用。
+    listed_date: date | None = None
     pinyin: str | None = None
     pinyin_initials: str | None = None
     currency: str = ""
@@ -161,7 +165,11 @@ class Stock:
         return self.currency or MARKET_CURRENCY.get(self.market, "")
 
     def to_summary(self) -> dict[str, object]:
-        """转成对外返回的摘要结构（snake_case，与前端契约一致）。"""
+        """转成对外返回的摘要结构（snake_case，与前端契约一致）。
+
+        ⚠️ 这里刻意**不含** `listed_date`：摘要是搜索命中的结构，
+        增减字段会改变搜索接口的响应契约。上市日期只在详情里给出。
+        """
         return {
             "market": self.market.value,
             "exchange": self.exchange.value,
@@ -177,6 +185,7 @@ class Stock:
         """转成对外返回的详情结构。"""
         return {
             **self.to_summary(),
+            "listed_date": self.listed_date.isoformat() if self.listed_date else None,
             "pinyin": self.pinyin,
             "pinyin_initials": self.pinyin_initials,
             "aliases": list(self.aliases),

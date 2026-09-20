@@ -50,6 +50,20 @@ class Settings(BaseSettings):
     #: 搜索返回条数上限
     stock_search_limit: int = 20
 
+    # ---------------------------------------------------------- 日线行情
+    # 行情数据源**跟随 `stock_provider`**，不再单独配置：
+    # 同一套配置下不应该出现「股票列表来自 Tushare、行情来自本地样本」
+    # 这种半真半假的组合，那正是最容易被误读成真实数据的情形。
+    #
+    # 与股票基础信息不同，行情**没有降级**：真实行情源不可用时宁可返回 503，
+    # 也不回落到本地样本 —— 把样本行情混进真实链路等于伪造数据。
+
+    #: 未显式指定 days 时，默认返回多少个交易日
+    quote_default_days: int = 120
+
+    #: 单次请求最多返回多少个交易日（防止一次拉取过长时间窗）
+    quote_max_days: int = 1000
+
     @property
     def fallback_provider(self) -> StockProviderName | None:
         """降级数据源；首选已是 local 时无需再降级。"""

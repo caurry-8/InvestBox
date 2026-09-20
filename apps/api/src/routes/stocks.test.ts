@@ -12,6 +12,8 @@ import type { AddressInfo } from "node:net";
 import { once } from "node:events";
 import { after, before, beforeEach, describe, it } from "node:test";
 
+import { STOCK_QUOTE_DAYS_MAX } from "@investbox/shared";
+
 import { createApp } from "../app.js";
 import { config } from "../config.js";
 
@@ -221,5 +223,161 @@ describe("分析服务异常时的降级", () => {
 
     const { status } = await get("/health");
     assert.equal(status, 200);
+  });
+});
+
+describe("日线行情代理", () => {
+  it("转发到分析服务的 /stocks/:symbol/daily 并原样返回", async () => {
+    const payload = {
+      symbol: "600519",
+      ts_code: "600519.SH",
+      name: "贵州茅台",
+      count: 1,
+      items: [
+        {
+          symbol: "600519",
+          trade_date: "2026-09-18",
+          open: 1559.59,
+          high: 1583.12,
+          low: 1554.46,
+          close: 1578.09,
+          volume: 26262,
+          amount: 4120021.95,
+          pre_close: 1576.3,
+        },
+      ],
+      data_source: { provider: "local-seed-quotes", is_live: false, message: "样本行情" },
+    };
+    stubAnalysisFetch(() => jsonResponse(200, payload));
+
+    const { status, body } = await get("/stocks/600519/daily");
+
+    assert.equal(status, 200);
+    assert.deepEqual(body, payload);
+    assert.equal(lastAnalysisUrl?.pathname, "/stocks/600519/daily");
+  });
+
+  it("透传 days / start_date / end_date", async () => {
+    stubAnalysisFetch(() => jsonResponse(200, { count: 0, items: [], data_source: {} }));
+
+    await get("/stocks/600519/daily?days=30&start_date=2026-01-01&end_date=2026-09-18");
+
+    assert.ok(lastAnalysisUrl);
+    assert.equal(lastAnalysisUrl.searchParams.get("days"), "30");
+    assert.equal(lastAnalysisUrl.searchParams.get("start_date"), "2026-01-01");
+    assert.equal(lastAnalysisUrl.searchParams.get("end_date"), "2026-09-18");
+  });
+
+  it("未提供时间窗参数时不向下游传这些键", async () => {
+    stubAnalysisFetch(() => jsonResponse(200, { count: 0, items: [], data_source: {} }));
+
+    await get("/stocks/600519/daily");
+
+    assert.ok(lastAnalysisUrl);
+    for (const key of ["days", "start_date", "end_date"]) {
+      assert.equal(lastAnalysisUrl.searchParams.has(key), false, key);
+    }
+  });
+
+  it("带后缀 / 前缀的代码原样进入路径", async () => {
+    stubAnalysisFetch(() => jsonResponse(200, { count: 0, items: [], data_source: {} }));
+
+    await get("/stocks/600519.SH/daily");
+    assert.equal(lastAnalysisUrl?.pathname, "/stocks/600519.SH/daily");
+
+    await get("/stocks/sh600519/daily");
+    assert.equal(lastAnalysisUrl?.pathname, "/stocks/sh600519/daily");
+  });
+
+  it("days 非法时返回 400，且不请求分析服务", async () => {
+    stubAnalysisFetch(() => {
+      throw new Error("不应请求分析服务");
+    });
+
+    for (const days of ["0", "-1", String(STOCK_QUOTE_DAYS_MAX + 1), "abc", "1.5"]) {
+      const { status, body } = await get(`/stocks/600519/daily?days=${days}`);
+      assert.equal(status, 400, days);
+      assert.equal((body as { error: string }).error, "VALIDATION_ERROR", days);
+      assert.match((body as { message: string }).message, /days/);
+    }
+
+    assert.equal(lastAnalysisUrl, null);
+  });
+
+  it("日期格式非法时返回 400，且不请求分析服务", async () => {
+    stubAnalysisFetch(() => {
+      throw new Error("不应请求分析服务");
+    });
+
+    for (const query of ["start_date=20260101", "end_date=2026/09/18", "start_date=x"]) {
+      const { status, body } = await get(`/stocks/600519/daily?${query}`);
+      assert.equal(status, 400, query);
+      assert.equal((body as { error: string }).error, "VALIDATION_ERROR", query);
+    }
+
+    assert.equal(lastAnalysisUrl, null);
+  });
+
+  it("上游 404 原样透传", async () => {
+    stubAnalysisFetch(() =>
+      jsonResponse(404, { error: "NOT_FOUND", message: "未找到股票：999999" }),
+    );
+
+    const { status, body } = await get("/stocks/999999/daily");
+    assert.equal(status, 404);
+    assert.equal((body as { error: string }).error, "NOT_FOUND");
+  });
+
+  it("行情源不可用的 503 原样透传", async () => {
+    stubAnalysisFetch(() =>
+      jsonResponse(503, {
+        error: "QUOTE_PROVIDER_REQUEST_FAILED",
+        message: "Tushare 请求失败：连接超时",
+      }),
+    );
+
+    const { status, body } = await get("/stocks/600519/daily");
+    assert.equal(status, 503);
+    assert.equal((body as { error: string }).error, "QUOTE_PROVIDER_REQUEST_FAILED");
+  });
+
+  it("上游 400 的 details 会被保留", async () => {
+    stubAnalysisFetch(() =>
+      jsonResponse(400, {
+        error: "VALIDATION_ERROR",
+        message: "start_date 不能晚于 end_date",
+        details: { start_date: "2026-09-01", end_date: "2026-08-01" },
+      }),
+    );
+
+    const { status, body } = await get("/stocks/600519/daily");
+    assert.equal(status, 400);
+    assert.ok((body as { details?: unknown }).details);
+  });
+
+  it("分析服务不可达时返回 503 而不是崩溃", async () => {
+    stubAnalysisFetch(() => {
+      throw new Error("connect ECONNREFUSED 127.0.0.1:8000");
+    });
+
+    const { status, body } = await get("/stocks/600519/daily");
+    assert.equal(status, 503);
+    assert.equal((body as { error: string }).error, "ANALYSIS_SERVICE_UNAVAILABLE");
+  });
+
+  it("行情接口异常不影响详情与搜索", async () => {
+    stubAnalysisFetch(() => {
+      throw new Error("boom");
+    });
+
+    assert.equal((await get("/stocks/600519/daily")).status, 503);
+    assert.equal((await get("/health")).status, 200);
+    assert.equal((await get("/stocks/600519")).status, 503);
+  });
+
+  it("根路由列出了行情接口", async () => {
+    const { body } = await get("/");
+    const endpoints = (body as { endpoints: string[] }).endpoints;
+    assert.ok(endpoints.includes("/stocks/:symbol/daily"));
   });
 });

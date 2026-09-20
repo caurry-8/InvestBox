@@ -2,6 +2,7 @@
 
 `deps.create_repository` / `create_provider` 决定了「用哪个数据源、是否降级」，
 属于配置正确性的一部分 —— 配错了会静默用错数据源，比报错更难发现。
+日线行情（Phase 2B-1）同样如此：它**不做降级**，必须验证配置不会偷偷挂上样本行情。
 """
 
 from __future__ import annotations
@@ -14,14 +15,20 @@ from pydantic import ValidationError
 from app.config import Settings
 from app.datasource.base import StockProvider
 from app.datasource.local import LocalSeedProvider
+from app.datasource.local_quotes import LocalSeedQuoteProvider
+from app.datasource.quote_provider import QuoteProvider, QuoteProviderNotConfiguredError
 from app.datasource.tushare import TushareProvider
+from app.datasource.tushare_quotes import TushareDailyQuoteProvider
 from app.deps import (
     create_provider,
+    create_quote_provider,
     create_repository,
     create_screening_parser,
+    get_quote_provider,
     get_repository,
 )
 from app.screening.parser.mock import MockScreeningParser
+from tests.helpers import run_async
 
 
 def make_settings(**overrides: object) -> Settings:
@@ -79,6 +86,67 @@ class TestScreeningParserFactory:
         assert parser.name == "mock"
 
 
+class TestQuoteProviderFactory:
+    """行情数据源的装配。"""
+
+    def test_local_provider(self) -> None:
+        provider = create_quote_provider(make_settings(stock_provider="local"))
+
+        assert isinstance(provider, LocalSeedQuoteProvider)
+        assert provider.name == "local-seed-quotes"
+        assert provider.is_live is False
+
+    def test_quotes_follow_stock_provider(self) -> None:
+        """行情数据源跟随股票数据源，避免出现半真半假的组合。"""
+        provider = create_quote_provider(
+            make_settings(stock_provider="tushare", tushare_token="from-env")
+        )
+
+        assert isinstance(provider, TushareDailyQuoteProvider)
+        assert provider.is_configured is True
+        # 只配了 Token 不代表已连通
+        assert provider.describe().is_live is False
+
+    def test_tushare_quote_timeout_is_wired(self) -> None:
+        settings = make_settings(stock_provider="tushare", stock_request_timeout=3.5)
+        provider = create_quote_provider(settings)
+        assert provider._timeout == 3.5  # noqa: SLF001
+
+    def test_no_silent_fallback_when_token_missing(self) -> None:
+        """没有 Token 时必须明确报未配置，**不能**偷偷回落到样本行情。"""
+        settings = make_settings(stock_provider="tushare", tushare_token="")
+        provider = create_quote_provider(settings)
+
+        assert isinstance(provider, TushareDailyQuoteProvider)
+        with pytest.raises(QuoteProviderNotConfiguredError):
+            run_async(provider.fetch_daily_quotes("600519"))
+
+    def test_fallback_setting_does_not_apply_to_quotes(self) -> None:
+        """`STOCK_ENABLE_FALLBACK` 只影响股票列表，不影响行情。"""
+        settings = make_settings(
+            stock_provider="tushare", stock_enable_fallback=True, tushare_token=""
+        )
+
+        assert settings.fallback_provider == "local"
+        assert isinstance(create_quote_provider(settings), TushareDailyQuoteProvider)
+
+
+class TestQuoteProviderDependency:
+    def test_raises_when_state_missing(self) -> None:
+        request = SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace()))
+
+        with pytest.raises(RuntimeError, match="尚未初始化"):
+            get_quote_provider(request)
+
+    def test_raises_when_state_holds_wrong_type(self) -> None:
+        request = SimpleNamespace(
+            app=SimpleNamespace(state=SimpleNamespace(quote_provider="not-a-provider"))
+        )
+
+        with pytest.raises(RuntimeError, match="尚未初始化"):
+            get_quote_provider(request)
+
+
 class TestRepositoryDependency:
     def test_raises_when_state_missing(self) -> None:
         """lifespan 没跑时给出明确错误，而不是让请求以一个 None 崩掉。"""
@@ -106,6 +174,12 @@ class TestSettingsDefaults:
         assert settings.tushare_token == ""
         assert settings.stock_search_limit > 0
 
+    def test_quote_window_defaults(self) -> None:
+        settings = make_settings()
+
+        assert settings.quote_default_days > 0
+        assert settings.quote_max_days >= settings.quote_default_days
+
     def test_stock_fields_typed_as_provider_names(self) -> None:
         # 数据源名称是枚举型，拼错时应当立刻报错而不是静默回落到本地
         with pytest.raises(ValidationError):
@@ -116,3 +190,7 @@ class TestProviderContract:
     def test_provider_is_abstract(self) -> None:
         with pytest.raises(TypeError):
             StockProvider()  # type: ignore[abstract]
+
+    def test_quote_provider_is_abstract(self) -> None:
+        with pytest.raises(TypeError):
+            QuoteProvider()  # type: ignore[abstract]

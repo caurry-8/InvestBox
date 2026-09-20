@@ -1,0 +1,1553 @@
+{
+  "_meta": {
+    "provider": "local-seed-quotes",
+    "kind": "mock",
+    "is_live": false,
+    "name": "InvestBox 本地样本日线行情（人工生成）",
+    "description": "供开发与自动化测试使用的日线行情样本，共 5 只股票 × 30 个交易日。",
+    "warning": "⚠️ 这些日线行情是人工生成的样本数据，不是真实行情，也不是真实历史交易记录。严禁用于任何投资判断，也不得对外表述为真实行情。",
+    "generator": "确定性生成（固定随机种子 + 固定日期窗口，仅排除周末、不含节假日日历）；重复运行结果完全一致。",
+    "created_at": "2026-09-20",
+    "stock_count": 5,
+    "trading_days": 30,
+    "date_range": "2026-08-10 ~ 2026-09-18",
+    "units": "价格单位：元；volume 单位：手；amount 单位：千元"
+  },
+  "stocks": [
+    {
+      "symbol": "600519",
+      "exchange": "SSE",
+      "name": "贵州茅台",
+      "quotes": [
+        {
+          "trade_date": "2026-08-10",
+          "open": 1513.26,
+          "high": 1538.57,
+          "low": 1498.15,
+          "close": 1528.54,
+          "volume": 45473,
+          "amount": 6910213.5,
+          "pre_close": 1500.0
+        },
+        {
+          "trade_date": "2026-08-11",
+          "open": 1539.67,
+          "high": 1545.72,
+          "low": 1513.57,
+          "close": 1517.23,
+          "volume": 42824,
+          "amount": 6547993.01,
+          "pre_close": 1528.54
+        },
+        {
+          "trade_date": "2026-08-12",
+          "open": 1520.5,
+          "high": 1523.73,
+          "low": 1483.21,
+          "close": 1487.61,
+          "volume": 43819,
+          "amount": 6589336.9,
+          "pre_close": 1517.23
+        },
+        {
+          "trade_date": "2026-08-13",
+          "open": 1476.26,
+          "high": 1489.08,
+          "low": 1470.12,
+          "close": 1475.44,
+          "volume": 25059,
+          "amount": 3703031.08,
+          "pre_close": 1487.61
+        },
+        {
+          "trade_date": "2026-08-14",
+          "open": 1475.35,
+          "high": 1490.09,
+          "low": 1470.9,
+          "close": 1484.89,
+          "volume": 34387,
+          "amount": 5090333.4,
+          "pre_close": 1475.44
+        },
+        {
+          "trade_date": "2026-08-17",
+          "open": 1469.38,
+          "high": 1525.15,
+          "low": 1466.2,
+          "close": 1521.48,
+          "volume": 37377,
+          "amount": 5589926.58,
+          "pre_close": 1484.89
+        },
+        {
+          "trade_date": "2026-08-18",
+          "open": 1517.02,
+          "high": 1524.26,
+          "low": 1493.21,
+          "close": 1495.52,
+          "volume": 26235,
+          "amount": 3954932.81,
+          "pre_close": 1521.48
+        },
+        {
+          "trade_date": "2026-08-19",
+          "open": 1483.48,
+          "high": 1501.06,
+          "low": 1474.54,
+          "close": 1499.05,
+          "volume": 34131,
+          "amount": 5083923.38,
+          "pre_close": 1495.52
+        },
+        {
+          "trade_date": "2026-08-20",
+          "open": 1486.0,
+          "high": 1520.12,
+          "low": 1482.31,
+          "close": 1518.22,
+          "volume": 33186,
+          "amount": 4983417.17,
+          "pre_close": 1499.05
+        },
+        {
+          "trade_date": "2026-08-21",
+          "open": 1515.15,
+          "high": 1525.13,
+          "low": 1472.46,
+          "close": 1484.67,
+          "volume": 27587,
+          "amount": 4136263.74,
+          "pre_close": 1518.22
+        },
+        {
+          "trade_date": "2026-08-24",
+          "open": 1482.82,
+          "high": 1485.9,
+          "low": 1462.47,
+          "close": 1469.7,
+          "volume": 27402,
+          "amount": 4042404.69,
+          "pre_close": 1484.67
+        },
+        {
+          "trade_date": "2026-08-25",
+          "open": 1460.71,
+          "high": 1480.58,
+          "low": 1453.28,
+          "close": 1465.97,
+          "volume": 40656,
+          "amount": 5956652.86,
+          "pre_close": 1469.7
+        },
+        {
+          "trade_date": "2026-08-26",
+          "open": 1449.73,
+          "high": 1492.94,
+          "low": 1436.46,
+          "close": 1486.59,
+          "volume": 30645,
+          "amount": 4493874.74,
+          "pre_close": 1465.97
+        },
+        {
+          "trade_date": "2026-08-27",
+          "open": 1493.66,
+          "high": 1509.7,
+          "low": 1485.42,
+          "close": 1503.24,
+          "volume": 37651,
+          "amount": 5640138.63,
+          "pre_close": 1486.59
+        },
+        {
+          "trade_date": "2026-08-28",
+          "open": 1485.51,
+          "high": 1493.22,
+          "low": 1465.62,
+          "close": 1473.03,
+          "volume": 27763,
+          "amount": 4107105.52,
+          "pre_close": 1503.24
+        },
+        {
+          "trade_date": "2026-08-31",
+          "open": 1462.0,
+          "high": 1481.37,
+          "low": 1455.59,
+          "close": 1469.86,
+          "volume": 47613,
+          "amount": 6985803.17,
+          "pre_close": 1473.03
+        },
+        {
+          "trade_date": "2026-09-01",
+          "open": 1463.13,
+          "high": 1489.67,
+          "low": 1459.93,
+          "close": 1477.52,
+          "volume": 31636,
+          "amount": 4658598.72,
+          "pre_close": 1469.86
+        },
+        {
+          "trade_date": "2026-09-02",
+          "open": 1479.87,
+          "high": 1509.17,
+          "low": 1469.66,
+          "close": 1498.37,
+          "volume": 41830,
+          "amount": 6229605.95,
+          "pre_close": 1477.52
+        },
+        {
+          "trade_date": "2026-09-03",
+          "open": 1493.2,
+          "high": 1506.11,
+          "low": 1480.77,
+          "close": 1484.49,
+          "volume": 45955,
+          "amount": 6852545.36,
+          "pre_close": 1498.37
+        },
+        {
+          "trade_date": "2026-09-04",
+          "open": 1492.04,
+          "high": 1524.94,
+          "low": 1487.54,
+          "close": 1519.63,
+          "volume": 20315,
+          "amount": 3059515.18,
+          "pre_close": 1484.49
+        },
+        {
+          "trade_date": "2026-09-07",
+          "open": 1517.55,
+          "high": 1559.2,
+          "low": 1510.5,
+          "close": 1544.65,
+          "volume": 19905,
+          "amount": 3051386.74,
+          "pre_close": 1519.63
+        },
+        {
+          "trade_date": "2026-09-08",
+          "open": 1556.11,
+          "high": 1584.84,
+          "low": 1553.93,
+          "close": 1571.76,
+          "volume": 33018,
+          "amount": 5172797.99,
+          "pre_close": 1544.65
+        },
+        {
+          "trade_date": "2026-09-09",
+          "open": 1561.16,
+          "high": 1563.16,
+          "low": 1543.61,
+          "close": 1550.0,
+          "volume": 24176,
+          "amount": 3758116.89,
+          "pre_close": 1571.76
+        },
+        {
+          "trade_date": "2026-09-10",
+          "open": 1551.78,
+          "high": 1568.25,
+          "low": 1542.47,
+          "close": 1555.64,
+          "volume": 25450,
+          "amount": 3956291.58,
+          "pre_close": 1550.0
+        },
+        {
+          "trade_date": "2026-09-11",
+          "open": 1553.86,
+          "high": 1596.05,
+          "low": 1548.24,
+          "close": 1589.9,
+          "volume": 25665,
+          "amount": 4034570.08,
+          "pre_close": 1555.64
+        },
+        {
+          "trade_date": "2026-09-14",
+          "open": 1582.01,
+          "high": 1602.5,
+          "low": 1578.9,
+          "close": 1592.19,
+          "volume": 30927,
+          "amount": 4913991.03,
+          "pre_close": 1589.9
+        },
+        {
+          "trade_date": "2026-09-15",
+          "open": 1577.17,
+          "high": 1598.65,
+          "low": 1574.07,
+          "close": 1593.71,
+          "volume": 25707,
+          "amount": 4076873.13,
+          "pre_close": 1592.19
+        },
+        {
+          "trade_date": "2026-09-16",
+          "open": 1585.2,
+          "high": 1617.78,
+          "low": 1580.13,
+          "close": 1603.33,
+          "volume": 37265,
+          "amount": 5949767.17,
+          "pre_close": 1593.71
+        },
+        {
+          "trade_date": "2026-09-17",
+          "open": 1593.36,
+          "high": 1606.1,
+          "low": 1571.62,
+          "close": 1576.3,
+          "volume": 43003,
+          "amount": 6823909.55,
+          "pre_close": 1603.33
+        },
+        {
+          "trade_date": "2026-09-18",
+          "open": 1559.59,
+          "high": 1583.12,
+          "low": 1554.46,
+          "close": 1578.09,
+          "volume": 26262,
+          "amount": 4120021.95,
+          "pre_close": 1576.3
+        }
+      ]
+    },
+    {
+      "symbol": "000858",
+      "exchange": "SZSE",
+      "name": "五粮液",
+      "quotes": [
+        {
+          "trade_date": "2026-08-10",
+          "open": 130.96,
+          "high": 131.26,
+          "low": 129.97,
+          "close": 130.87,
+          "volume": 238299,
+          "amount": 3116116.87,
+          "pre_close": 130.0
+        },
+        {
+          "trade_date": "2026-08-11",
+          "open": 130.56,
+          "high": 133.41,
+          "low": 130.36,
+          "close": 132.61,
+          "volume": 99386,
+          "amount": 1309261.47,
+          "pre_close": 130.87
+        },
+        {
+          "trade_date": "2026-08-12",
+          "open": 131.09,
+          "high": 131.6,
+          "low": 128.66,
+          "close": 129.91,
+          "volume": 93522,
+          "amount": 1218731.94,
+          "pre_close": 132.61
+        },
+        {
+          "trade_date": "2026-08-13",
+          "open": 130.45,
+          "high": 131.17,
+          "low": 125.46,
+          "close": 126.69,
+          "volume": 124647,
+          "amount": 1600997.23,
+          "pre_close": 129.91
+        },
+        {
+          "trade_date": "2026-08-14",
+          "open": 127.68,
+          "high": 128.42,
+          "low": 122.76,
+          "close": 123.67,
+          "volume": 138759,
+          "amount": 1743264.01,
+          "pre_close": 126.69
+        },
+        {
+          "trade_date": "2026-08-17",
+          "open": 122.49,
+          "high": 123.56,
+          "low": 121.05,
+          "close": 121.19,
+          "volume": 121288,
+          "amount": 1480592.94,
+          "pre_close": 123.67
+        },
+        {
+          "trade_date": "2026-08-18",
+          "open": 122.12,
+          "high": 123.04,
+          "low": 119.22,
+          "close": 119.73,
+          "volume": 128106,
+          "amount": 1550434.89,
+          "pre_close": 121.19
+        },
+        {
+          "trade_date": "2026-08-19",
+          "open": 120.26,
+          "high": 121.79,
+          "low": 119.53,
+          "close": 121.21,
+          "volume": 204434,
+          "amount": 2467467.27,
+          "pre_close": 119.73
+        },
+        {
+          "trade_date": "2026-08-20",
+          "open": 119.95,
+          "high": 120.16,
+          "low": 118.59,
+          "close": 119.54,
+          "volume": 117666,
+          "amount": 1406814.7,
+          "pre_close": 121.21
+        },
+        {
+          "trade_date": "2026-08-21",
+          "open": 120.61,
+          "high": 121.56,
+          "low": 118.84,
+          "close": 119.19,
+          "volume": 117802,
+          "amount": 1414213.01,
+          "pre_close": 119.54
+        },
+        {
+          "trade_date": "2026-08-24",
+          "open": 119.85,
+          "high": 122.67,
+          "low": 118.81,
+          "close": 122.03,
+          "volume": 172609,
+          "amount": 2085807.16,
+          "pre_close": 119.19
+        },
+        {
+          "trade_date": "2026-08-25",
+          "open": 120.71,
+          "high": 124.77,
+          "low": 119.96,
+          "close": 123.58,
+          "volume": 136761,
+          "amount": 1671971.61,
+          "pre_close": 122.03
+        },
+        {
+          "trade_date": "2026-08-26",
+          "open": 123.4,
+          "high": 126.26,
+          "low": 123.06,
+          "close": 125.46,
+          "volume": 102288,
+          "amount": 1273945.9,
+          "pre_close": 123.58
+        },
+        {
+          "trade_date": "2026-08-27",
+          "open": 126.27,
+          "high": 127.28,
+          "low": 125.54,
+          "close": 126.46,
+          "volume": 170505,
+          "amount": 2154970.07,
+          "pre_close": 125.46
+        },
+        {
+          "trade_date": "2026-08-28",
+          "open": 125.14,
+          "high": 126.22,
+          "low": 124.68,
+          "close": 125.63,
+          "volume": 173894,
+          "amount": 2180935.07,
+          "pre_close": 126.46
+        },
+        {
+          "trade_date": "2026-08-31",
+          "open": 126.96,
+          "high": 127.32,
+          "low": 124.79,
+          "close": 125.0,
+          "volume": 216083,
+          "amount": 2723023.95,
+          "pre_close": 125.63
+        },
+        {
+          "trade_date": "2026-09-01",
+          "open": 126.0,
+          "high": 126.35,
+          "low": 121.78,
+          "close": 122.47,
+          "volume": 193867,
+          "amount": 2406858.81,
+          "pre_close": 125.0
+        },
+        {
+          "trade_date": "2026-09-02",
+          "open": 121.84,
+          "high": 124.4,
+          "low": 120.78,
+          "close": 123.54,
+          "volume": 226565,
+          "amount": 2778593.16,
+          "pre_close": 122.47
+        },
+        {
+          "trade_date": "2026-09-03",
+          "open": 122.29,
+          "high": 124.16,
+          "low": 122.15,
+          "close": 123.26,
+          "volume": 156732,
+          "amount": 1927255.04,
+          "pre_close": 123.54
+        },
+        {
+          "trade_date": "2026-09-04",
+          "open": 121.83,
+          "high": 125.86,
+          "low": 121.25,
+          "close": 125.03,
+          "volume": 236981,
+          "amount": 2926537.61,
+          "pre_close": 123.26
+        },
+        {
+          "trade_date": "2026-09-07",
+          "open": 125.69,
+          "high": 126.76,
+          "low": 123.33,
+          "close": 123.86,
+          "volume": 125603,
+          "amount": 1568907.07,
+          "pre_close": 125.03
+        },
+        {
+          "trade_date": "2026-09-08",
+          "open": 122.52,
+          "high": 127.04,
+          "low": 121.97,
+          "close": 126.7,
+          "volume": 125339,
+          "amount": 1561191.25,
+          "pre_close": 123.86
+        },
+        {
+          "trade_date": "2026-09-09",
+          "open": 128.06,
+          "high": 128.93,
+          "low": 126.01,
+          "close": 126.96,
+          "volume": 216162,
+          "amount": 2755849.34,
+          "pre_close": 126.7
+        },
+        {
+          "trade_date": "2026-09-10",
+          "open": 125.81,
+          "high": 127.57,
+          "low": 124.89,
+          "close": 127.26,
+          "volume": 134710,
+          "amount": 1702498.66,
+          "pre_close": 126.96
+        },
+        {
+          "trade_date": "2026-09-11",
+          "open": 126.26,
+          "high": 126.95,
+          "low": 124.96,
+          "close": 125.35,
+          "volume": 176090,
+          "amount": 2216620.92,
+          "pre_close": 127.26
+        },
+        {
+          "trade_date": "2026-09-14",
+          "open": 125.02,
+          "high": 128.3,
+          "low": 123.83,
+          "close": 127.9,
+          "volume": 105105,
+          "amount": 1327082.01,
+          "pre_close": 125.35
+        },
+        {
+          "trade_date": "2026-09-15",
+          "open": 128.16,
+          "high": 129.21,
+          "low": 126.61,
+          "close": 126.92,
+          "volume": 197460,
+          "amount": 2522057.85,
+          "pre_close": 127.9
+        },
+        {
+          "trade_date": "2026-09-16",
+          "open": 125.73,
+          "high": 125.94,
+          "low": 124.47,
+          "close": 125.19,
+          "volume": 91322,
+          "amount": 1144561.46,
+          "pre_close": 126.92
+        },
+        {
+          "trade_date": "2026-09-17",
+          "open": 124.88,
+          "high": 125.36,
+          "low": 124.41,
+          "close": 125.14,
+          "volume": 200794,
+          "amount": 2508870.83,
+          "pre_close": 125.19
+        },
+        {
+          "trade_date": "2026-09-18",
+          "open": 125.08,
+          "high": 129.44,
+          "low": 124.41,
+          "close": 128.27,
+          "volume": 178018,
+          "amount": 2257268.24,
+          "pre_close": 125.14
+        }
+      ]
+    },
+    {
+      "symbol": "600036",
+      "exchange": "SSE",
+      "name": "招商银行",
+      "quotes": [
+        {
+          "trade_date": "2026-08-10",
+          "open": 38.19,
+          "high": 38.27,
+          "low": 37.81,
+          "close": 38.16,
+          "volume": 807984,
+          "amount": 3079025.03,
+          "pre_close": 38.0
+        },
+        {
+          "trade_date": "2026-08-11",
+          "open": 38.1,
+          "high": 38.15,
+          "low": 37.39,
+          "close": 37.67,
+          "volume": 888765,
+          "amount": 3361975.8,
+          "pre_close": 38.16
+        },
+        {
+          "trade_date": "2026-08-12",
+          "open": 38.09,
+          "high": 38.43,
+          "low": 37.53,
+          "close": 37.61,
+          "volume": 630092,
+          "amount": 2388993.82,
+          "pre_close": 37.67
+        },
+        {
+          "trade_date": "2026-08-13",
+          "open": 37.33,
+          "high": 37.68,
+          "low": 37.13,
+          "close": 37.48,
+          "volume": 1199017,
+          "amount": 4484923.09,
+          "pre_close": 37.61
+        },
+        {
+          "trade_date": "2026-08-14",
+          "open": 37.62,
+          "high": 37.83,
+          "low": 36.95,
+          "close": 37.15,
+          "volume": 853451,
+          "amount": 3190839.93,
+          "pre_close": 37.48
+        },
+        {
+          "trade_date": "2026-08-17",
+          "open": 37.26,
+          "high": 37.31,
+          "low": 37.08,
+          "close": 37.24,
+          "volume": 931129,
+          "amount": 3465894.92,
+          "pre_close": 37.15
+        },
+        {
+          "trade_date": "2026-08-18",
+          "open": 37.33,
+          "high": 37.59,
+          "low": 37.17,
+          "close": 37.3,
+          "volume": 635794,
+          "amount": 2374531.64,
+          "pre_close": 37.24
+        },
+        {
+          "trade_date": "2026-08-19",
+          "open": 37.46,
+          "high": 37.53,
+          "low": 36.81,
+          "close": 36.92,
+          "volume": 1262121,
+          "amount": 4692565.88,
+          "pre_close": 37.3
+        },
+        {
+          "trade_date": "2026-08-20",
+          "open": 37.1,
+          "high": 37.44,
+          "low": 36.43,
+          "close": 36.49,
+          "volume": 486490,
+          "amount": 1793445.39,
+          "pre_close": 36.92
+        },
+        {
+          "trade_date": "2026-08-21",
+          "open": 36.45,
+          "high": 36.51,
+          "low": 35.81,
+          "close": 36.07,
+          "volume": 923510,
+          "amount": 3344029.71,
+          "pre_close": 36.49
+        },
+        {
+          "trade_date": "2026-08-24",
+          "open": 36.19,
+          "high": 36.29,
+          "low": 35.44,
+          "close": 35.7,
+          "volume": 530909,
+          "amount": 1906228.76,
+          "pre_close": 36.07
+        },
+        {
+          "trade_date": "2026-08-25",
+          "open": 35.29,
+          "high": 36.4,
+          "low": 35.1,
+          "close": 36.11,
+          "volume": 877528,
+          "amount": 3134968.78,
+          "pre_close": 35.7
+        },
+        {
+          "trade_date": "2026-08-26",
+          "open": 36.21,
+          "high": 36.4,
+          "low": 35.69,
+          "close": 36.0,
+          "volume": 1152666,
+          "amount": 4158242.6,
+          "pre_close": 36.11
+        },
+        {
+          "trade_date": "2026-08-27",
+          "open": 36.11,
+          "high": 36.43,
+          "low": 35.31,
+          "close": 35.37,
+          "volume": 825135,
+          "amount": 2954395.87,
+          "pre_close": 36.0
+        },
+        {
+          "trade_date": "2026-08-28",
+          "open": 35.75,
+          "high": 35.95,
+          "low": 34.98,
+          "close": 35.04,
+          "volume": 1260485,
+          "amount": 4465898.35,
+          "pre_close": 35.37
+        },
+        {
+          "trade_date": "2026-08-31",
+          "open": 34.85,
+          "high": 35.03,
+          "low": 34.42,
+          "close": 34.54,
+          "volume": 774138,
+          "amount": 2687033.0,
+          "pre_close": 35.04
+        },
+        {
+          "trade_date": "2026-09-01",
+          "open": 34.89,
+          "high": 35.56,
+          "low": 34.59,
+          "close": 35.28,
+          "volume": 743138,
+          "amount": 2606928.1,
+          "pre_close": 34.54
+        },
+        {
+          "trade_date": "2026-09-02",
+          "open": 35.27,
+          "high": 35.56,
+          "low": 35.02,
+          "close": 35.52,
+          "volume": 737618,
+          "amount": 2606926.42,
+          "pre_close": 35.28
+        },
+        {
+          "trade_date": "2026-09-03",
+          "open": 35.16,
+          "high": 35.31,
+          "low": 34.67,
+          "close": 34.73,
+          "volume": 493096,
+          "amount": 1724233.44,
+          "pre_close": 35.52
+        },
+        {
+          "trade_date": "2026-09-04",
+          "open": 34.82,
+          "high": 34.93,
+          "low": 34.67,
+          "close": 34.81,
+          "volume": 791716,
+          "amount": 2755765.47,
+          "pre_close": 34.73
+        },
+        {
+          "trade_date": "2026-09-07",
+          "open": 35.01,
+          "high": 35.13,
+          "low": 34.24,
+          "close": 34.31,
+          "volume": 811075,
+          "amount": 2812199.79,
+          "pre_close": 34.81
+        },
+        {
+          "trade_date": "2026-09-08",
+          "open": 34.39,
+          "high": 35.1,
+          "low": 34.19,
+          "close": 35.06,
+          "volume": 908836,
+          "amount": 3152297.67,
+          "pre_close": 34.31
+        },
+        {
+          "trade_date": "2026-09-09",
+          "open": 35.08,
+          "high": 35.32,
+          "low": 33.97,
+          "close": 34.28,
+          "volume": 1051272,
+          "amount": 3643971.57,
+          "pre_close": 35.06
+        },
+        {
+          "trade_date": "2026-09-10",
+          "open": 34.55,
+          "high": 34.64,
+          "low": 33.66,
+          "close": 33.75,
+          "volume": 981448,
+          "amount": 3351644.92,
+          "pre_close": 34.28
+        },
+        {
+          "trade_date": "2026-09-11",
+          "open": 33.61,
+          "high": 34.01,
+          "low": 33.31,
+          "close": 33.9,
+          "volume": 1103894,
+          "amount": 3720950.7,
+          "pre_close": 33.75
+        },
+        {
+          "trade_date": "2026-09-14",
+          "open": 34.2,
+          "high": 34.42,
+          "low": 33.09,
+          "close": 33.4,
+          "volume": 529983,
+          "amount": 1790150.08,
+          "pre_close": 33.9
+        },
+        {
+          "trade_date": "2026-09-15",
+          "open": 33.29,
+          "high": 33.52,
+          "low": 33.18,
+          "close": 33.3,
+          "volume": 510969,
+          "amount": 1702676.45,
+          "pre_close": 33.4
+        },
+        {
+          "trade_date": "2026-09-16",
+          "open": 33.29,
+          "high": 34.17,
+          "low": 33.1,
+          "close": 33.89,
+          "volume": 965148,
+          "amount": 3244103.71,
+          "pre_close": 33.3
+        },
+        {
+          "trade_date": "2026-09-17",
+          "open": 33.7,
+          "high": 34.09,
+          "low": 33.54,
+          "close": 33.77,
+          "volume": 760660,
+          "amount": 2569129.15,
+          "pre_close": 33.89
+        },
+        {
+          "trade_date": "2026-09-18",
+          "open": 34.06,
+          "high": 34.49,
+          "low": 33.98,
+          "close": 34.17,
+          "volume": 1124428,
+          "amount": 3842732.69,
+          "pre_close": 33.77
+        }
+      ]
+    },
+    {
+      "symbol": "000001",
+      "exchange": "SZSE",
+      "name": "平安银行",
+      "quotes": [
+        {
+          "trade_date": "2026-08-10",
+          "open": 10.88,
+          "high": 11.22,
+          "low": 10.86,
+          "close": 11.2,
+          "volume": 1581112,
+          "amount": 1745547.65,
+          "pre_close": 11.0
+        },
+        {
+          "trade_date": "2026-08-11",
+          "open": 11.12,
+          "high": 11.17,
+          "low": 11.1,
+          "close": 11.13,
+          "volume": 1805477,
+          "amount": 2009495.9,
+          "pre_close": 11.2
+        },
+        {
+          "trade_date": "2026-08-12",
+          "open": 11.1,
+          "high": 11.31,
+          "low": 11.0,
+          "close": 11.24,
+          "volume": 753425,
+          "amount": 841010.66,
+          "pre_close": 11.13
+        },
+        {
+          "trade_date": "2026-08-13",
+          "open": 11.24,
+          "high": 11.51,
+          "low": 11.19,
+          "close": 11.43,
+          "volume": 1062799,
+          "amount": 1205479.77,
+          "pre_close": 11.24
+        },
+        {
+          "trade_date": "2026-08-14",
+          "open": 11.44,
+          "high": 11.77,
+          "low": 11.38,
+          "close": 11.7,
+          "volume": 870532,
+          "amount": 1007423.16,
+          "pre_close": 11.43
+        },
+        {
+          "trade_date": "2026-08-17",
+          "open": 11.73,
+          "high": 11.93,
+          "low": 11.7,
+          "close": 11.91,
+          "volume": 1420215,
+          "amount": 1678339.08,
+          "pre_close": 11.7
+        },
+        {
+          "trade_date": "2026-08-18",
+          "open": 11.93,
+          "high": 12.12,
+          "low": 11.9,
+          "close": 12.05,
+          "volume": 1603160,
+          "amount": 1923792.0,
+          "pre_close": 11.91
+        },
+        {
+          "trade_date": "2026-08-19",
+          "open": 12.1,
+          "high": 12.25,
+          "low": 12.04,
+          "close": 12.18,
+          "volume": 1179248,
+          "amount": 1431901.88,
+          "pre_close": 12.05
+        },
+        {
+          "trade_date": "2026-08-20",
+          "open": 12.29,
+          "high": 12.38,
+          "low": 11.93,
+          "close": 11.99,
+          "volume": 1596567,
+          "amount": 1939429.76,
+          "pre_close": 12.18
+        },
+        {
+          "trade_date": "2026-08-21",
+          "open": 12.03,
+          "high": 12.25,
+          "low": 11.99,
+          "close": 12.17,
+          "volume": 945955,
+          "amount": 1145551.51,
+          "pre_close": 11.99
+        },
+        {
+          "trade_date": "2026-08-24",
+          "open": 12.08,
+          "high": 12.13,
+          "low": 11.94,
+          "close": 11.95,
+          "volume": 1264170,
+          "amount": 1520164.42,
+          "pre_close": 12.17
+        },
+        {
+          "trade_date": "2026-08-25",
+          "open": 11.87,
+          "high": 12.24,
+          "low": 11.84,
+          "close": 12.12,
+          "volume": 1862844,
+          "amount": 2238672.78,
+          "pre_close": 11.95
+        },
+        {
+          "trade_date": "2026-08-26",
+          "open": 12.02,
+          "high": 12.08,
+          "low": 11.98,
+          "close": 12.03,
+          "volume": 1039786,
+          "amount": 1250602.61,
+          "pre_close": 12.12
+        },
+        {
+          "trade_date": "2026-08-27",
+          "open": 11.89,
+          "high": 11.92,
+          "low": 11.7,
+          "close": 11.82,
+          "volume": 732272,
+          "amount": 866460.84,
+          "pre_close": 12.03
+        },
+        {
+          "trade_date": "2026-08-28",
+          "open": 11.91,
+          "high": 12.03,
+          "low": 11.83,
+          "close": 11.96,
+          "volume": 1137786,
+          "amount": 1357663.14,
+          "pre_close": 11.82
+        },
+        {
+          "trade_date": "2026-08-31",
+          "open": 11.91,
+          "high": 12.15,
+          "low": 11.81,
+          "close": 12.09,
+          "volume": 1367018,
+          "amount": 1639054.58,
+          "pre_close": 11.96
+        },
+        {
+          "trade_date": "2026-09-01",
+          "open": 12.19,
+          "high": 12.22,
+          "low": 12.06,
+          "close": 12.17,
+          "volume": 1256085,
+          "amount": 1527399.36,
+          "pre_close": 12.09
+        },
+        {
+          "trade_date": "2026-09-02",
+          "open": 12.17,
+          "high": 12.31,
+          "low": 12.08,
+          "close": 12.22,
+          "volume": 1743998,
+          "amount": 2126805.56,
+          "pre_close": 12.17
+        },
+        {
+          "trade_date": "2026-09-03",
+          "open": 12.13,
+          "high": 12.15,
+          "low": 11.97,
+          "close": 12.09,
+          "volume": 1498378,
+          "amount": 1810789.81,
+          "pre_close": 12.22
+        },
+        {
+          "trade_date": "2026-09-04",
+          "open": 12.07,
+          "high": 12.19,
+          "low": 11.78,
+          "close": 11.82,
+          "volume": 1852948,
+          "amount": 2217052.28,
+          "pre_close": 12.09
+        },
+        {
+          "trade_date": "2026-09-07",
+          "open": 11.81,
+          "high": 12.14,
+          "low": 11.71,
+          "close": 12.09,
+          "volume": 1423781,
+          "amount": 1699638.57,
+          "pre_close": 11.82
+        },
+        {
+          "trade_date": "2026-09-08",
+          "open": 12.14,
+          "high": 12.23,
+          "low": 11.72,
+          "close": 11.82,
+          "volume": 1628038,
+          "amount": 1949982.51,
+          "pre_close": 12.09
+        },
+        {
+          "trade_date": "2026-09-09",
+          "open": 11.94,
+          "high": 12.0,
+          "low": 11.9,
+          "close": 11.96,
+          "volume": 1494229,
+          "amount": 1785603.66,
+          "pre_close": 11.82
+        },
+        {
+          "trade_date": "2026-09-10",
+          "open": 11.93,
+          "high": 12.22,
+          "low": 11.85,
+          "close": 12.17,
+          "volume": 1260810,
+          "amount": 1518330.44,
+          "pre_close": 11.96
+        },
+        {
+          "trade_date": "2026-09-11",
+          "open": 12.24,
+          "high": 12.3,
+          "low": 12.19,
+          "close": 12.28,
+          "volume": 797620,
+          "amount": 977283.9,
+          "pre_close": 12.17
+        },
+        {
+          "trade_date": "2026-09-14",
+          "open": 12.36,
+          "high": 12.43,
+          "low": 12.32,
+          "close": 12.4,
+          "volume": 1248610,
+          "amount": 1545467.03,
+          "pre_close": 12.28
+        },
+        {
+          "trade_date": "2026-09-15",
+          "open": 12.31,
+          "high": 12.57,
+          "low": 12.22,
+          "close": 12.48,
+          "volume": 1798527,
+          "amount": 2229274.22,
+          "pre_close": 12.4
+        },
+        {
+          "trade_date": "2026-09-16",
+          "open": 12.46,
+          "high": 12.58,
+          "low": 12.31,
+          "close": 12.38,
+          "volume": 1530513,
+          "amount": 1902810.29,
+          "pre_close": 12.48
+        },
+        {
+          "trade_date": "2026-09-17",
+          "open": 12.35,
+          "high": 12.53,
+          "low": 12.28,
+          "close": 12.42,
+          "volume": 1847660,
+          "amount": 2290174.57,
+          "pre_close": 12.38
+        },
+        {
+          "trade_date": "2026-09-18",
+          "open": 12.44,
+          "high": 12.69,
+          "low": 12.32,
+          "close": 12.6,
+          "volume": 864499,
+          "amount": 1081704.37,
+          "pre_close": 12.42
+        }
+      ]
+    },
+    {
+      "symbol": "000333",
+      "exchange": "SZSE",
+      "name": "美的集团",
+      "quotes": [
+        {
+          "trade_date": "2026-08-10",
+          "open": 68.28,
+          "high": 69.66,
+          "low": 67.65,
+          "close": 69.37,
+          "volume": 182310,
+          "amount": 1253198.94,
+          "pre_close": 68.0
+        },
+        {
+          "trade_date": "2026-08-11",
+          "open": 69.61,
+          "high": 70.0,
+          "low": 67.79,
+          "close": 67.9,
+          "volume": 399505,
+          "amount": 2749593.16,
+          "pre_close": 69.37
+        },
+        {
+          "trade_date": "2026-08-12",
+          "open": 68.18,
+          "high": 68.85,
+          "low": 67.69,
+          "close": 68.26,
+          "volume": 334549,
+          "amount": 2283129.65,
+          "pre_close": 67.9
+        },
+        {
+          "trade_date": "2026-08-13",
+          "open": 68.85,
+          "high": 69.24,
+          "low": 67.16,
+          "close": 67.29,
+          "volume": 380642,
+          "amount": 2593504.27,
+          "pre_close": 68.26
+        },
+        {
+          "trade_date": "2026-08-14",
+          "open": 66.76,
+          "high": 67.39,
+          "low": 65.67,
+          "close": 66.3,
+          "volume": 210367,
+          "amount": 1399571.65,
+          "pre_close": 67.29
+        },
+        {
+          "trade_date": "2026-08-17",
+          "open": 66.97,
+          "high": 67.08,
+          "low": 66.6,
+          "close": 66.74,
+          "volume": 273538,
+          "amount": 1828533.15,
+          "pre_close": 66.3
+        },
+        {
+          "trade_date": "2026-08-18",
+          "open": 66.05,
+          "high": 66.3,
+          "low": 65.32,
+          "close": 65.76,
+          "volume": 185288,
+          "amount": 1220260.45,
+          "pre_close": 66.74
+        },
+        {
+          "trade_date": "2026-08-19",
+          "open": 65.92,
+          "high": 66.3,
+          "low": 63.99,
+          "close": 64.63,
+          "volume": 233876,
+          "amount": 1525105.4,
+          "pre_close": 65.76
+        },
+        {
+          "trade_date": "2026-08-20",
+          "open": 63.95,
+          "high": 66.37,
+          "low": 63.8,
+          "close": 65.83,
+          "volume": 238300,
+          "amount": 1548652.12,
+          "pre_close": 64.63
+        },
+        {
+          "trade_date": "2026-08-21",
+          "open": 65.36,
+          "high": 66.64,
+          "low": 64.92,
+          "close": 66.56,
+          "volume": 209333,
+          "amount": 1378876.47,
+          "pre_close": 65.83
+        },
+        {
+          "trade_date": "2026-08-24",
+          "open": 66.32,
+          "high": 66.84,
+          "low": 66.05,
+          "close": 66.72,
+          "volume": 371185,
+          "amount": 2467730.68,
+          "pre_close": 66.56
+        },
+        {
+          "trade_date": "2026-08-25",
+          "open": 66.33,
+          "high": 66.47,
+          "low": 65.6,
+          "close": 66.19,
+          "volume": 244206,
+          "amount": 1615361.64,
+          "pre_close": 66.72
+        },
+        {
+          "trade_date": "2026-08-26",
+          "open": 66.3,
+          "high": 66.76,
+          "low": 65.66,
+          "close": 66.5,
+          "volume": 442629,
+          "amount": 2934851.58,
+          "pre_close": 66.19
+        },
+        {
+          "trade_date": "2026-08-27",
+          "open": 66.94,
+          "high": 67.58,
+          "low": 65.09,
+          "close": 65.28,
+          "volume": 289147,
+          "amount": 1914803.72,
+          "pre_close": 66.5
+        },
+        {
+          "trade_date": "2026-08-28",
+          "open": 64.82,
+          "high": 65.46,
+          "low": 64.2,
+          "close": 65.38,
+          "volume": 191101,
+          "amount": 1241487.65,
+          "pre_close": 65.28
+        },
+        {
+          "trade_date": "2026-08-31",
+          "open": 65.52,
+          "high": 67.38,
+          "low": 65.25,
+          "close": 66.88,
+          "volume": 212043,
+          "amount": 1404943.91,
+          "pre_close": 65.38
+        },
+        {
+          "trade_date": "2026-09-01",
+          "open": 67.17,
+          "high": 67.57,
+          "low": 65.4,
+          "close": 65.62,
+          "volume": 280676,
+          "amount": 1864811.34,
+          "pre_close": 66.88
+        },
+        {
+          "trade_date": "2026-09-02",
+          "open": 66.02,
+          "high": 66.49,
+          "low": 64.61,
+          "close": 65.06,
+          "volume": 190283,
+          "amount": 1247209.92,
+          "pre_close": 65.62
+        },
+        {
+          "trade_date": "2026-09-03",
+          "open": 64.37,
+          "high": 66.27,
+          "low": 64.26,
+          "close": 66.12,
+          "volume": 185007,
+          "amount": 1207263.18,
+          "pre_close": 65.06
+        },
+        {
+          "trade_date": "2026-09-04",
+          "open": 66.53,
+          "high": 66.87,
+          "low": 64.67,
+          "close": 64.81,
+          "volume": 213105,
+          "amount": 1400526.06,
+          "pre_close": 66.12
+        },
+        {
+          "trade_date": "2026-09-07",
+          "open": 64.57,
+          "high": 66.3,
+          "low": 63.96,
+          "close": 65.75,
+          "volume": 428882,
+          "amount": 2793951.79,
+          "pre_close": 64.81
+        },
+        {
+          "trade_date": "2026-09-08",
+          "open": 66.35,
+          "high": 67.6,
+          "low": 65.78,
+          "close": 67.01,
+          "volume": 315027,
+          "amount": 2100757.55,
+          "pre_close": 65.75
+        },
+        {
+          "trade_date": "2026-09-09",
+          "open": 66.93,
+          "high": 67.93,
+          "low": 66.72,
+          "close": 67.29,
+          "volume": 345282,
+          "amount": 2320899.28,
+          "pre_close": 67.01
+        },
+        {
+          "trade_date": "2026-09-10",
+          "open": 66.51,
+          "high": 67.24,
+          "low": 65.9,
+          "close": 66.58,
+          "volume": 439793,
+          "amount": 2927152.26,
+          "pre_close": 67.29
+        },
+        {
+          "trade_date": "2026-09-11",
+          "open": 66.15,
+          "high": 67.68,
+          "low": 65.76,
+          "close": 67.5,
+          "volume": 273799,
+          "amount": 1828224.37,
+          "pre_close": 66.58
+        },
+        {
+          "trade_date": "2026-09-14",
+          "open": 67.31,
+          "high": 68.79,
+          "low": 66.94,
+          "close": 68.59,
+          "volume": 185668,
+          "amount": 1260824.97,
+          "pre_close": 67.5
+        },
+        {
+          "trade_date": "2026-09-15",
+          "open": 68.29,
+          "high": 68.43,
+          "low": 67.22,
+          "close": 67.78,
+          "volume": 381131,
+          "amount": 2589022.88,
+          "pre_close": 68.59
+        },
+        {
+          "trade_date": "2026-09-16",
+          "open": 68.48,
+          "high": 69.24,
+          "low": 68.1,
+          "close": 69.08,
+          "volume": 312275,
+          "amount": 2146109.94,
+          "pre_close": 67.78
+        },
+        {
+          "trade_date": "2026-09-17",
+          "open": 69.74,
+          "high": 70.52,
+          "low": 69.48,
+          "close": 69.99,
+          "volume": 317952,
+          "amount": 2223517.82,
+          "pre_close": 69.08
+        },
+        {
+          "trade_date": "2026-09-18",
+          "open": 69.97,
+          "high": 70.2,
+          "low": 69.61,
+          "close": 70.03,
+          "volume": 453108,
+          "amount": 3169603.74,
+          "pre_close": 69.99
+        }
+      ]
+    }
+  ]
+}

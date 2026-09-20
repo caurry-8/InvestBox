@@ -10,7 +10,7 @@
 export const APP_NAME = "InvestBox";
 
 /** 当前开发阶段标识，便于前端与接口返回中直观看到进度。 */
-export const PHASE = "phase-2a";
+export const PHASE = "phase-2b-1";
 
 /**
  * 市场标识。
@@ -148,6 +148,8 @@ export const STOCK_SEARCH_LIMIT_MAX = 50;
 
 /** 股票详情。 */
 export interface StockDetail extends StockSummary {
+  /** 上市日期（YYYY-MM-DD）；数据源未提供时为 null */
+  listed_date: string | null;
   pinyin: string | null;
   pinyin_initials: string | null;
   aliases: string[];
@@ -158,6 +160,59 @@ export interface StockDetailResult {
   item: StockDetail;
   data_source: StockDataSourceInfo;
 }
+
+/* ---------------------------------------------------------------------------
+ * 日线行情契约（Phase 2B-1）
+ * ---------------------------------------------------------------------------
+ * 只包含数据源给出的原始行情，**不含任何技术指标**（MA / MACD / RSI 等），
+ * 也不做复权。指标计算属于后续阶段的独立层。
+ *
+ * 单位与 Tushare `daily` 接口保持一致，不在代理层做换算：
+ * 价格 → 元；volume → 手；amount → 千元。
+ */
+
+/** 单条日线行情。 */
+export interface StockDailyQuote {
+  /** 不含后缀的 6 位代码，例如 600519 */
+  symbol: string;
+  /** 交易日（YYYY-MM-DD） */
+  trade_date: string;
+  open: number;
+  high: number;
+  low: number;
+  close: number;
+  /** 成交量（手） */
+  volume: number;
+  /** 成交额（千元）；数据源未提供时为 null，不编造 */
+  amount: number | null;
+  /** 前收盘价（元）；数据源未提供时为 null，不编造 */
+  pre_close: number | null;
+}
+
+/**
+ * 日线行情接口的返回体。
+ *
+ * 数据来源与「是否为真实行情」只在 `data_source` 里说明一次
+ * （`is_live`），**不会**重复写进每一条行情记录里。
+ */
+export interface StockDailyQuoteResult {
+  symbol: string;
+  ts_code: string;
+  name: string;
+  /** 本次实际返回的行情条数 */
+  count: number;
+  /** 按交易日升序 */
+  items: StockDailyQuote[];
+  data_source: StockDataSourceInfo;
+}
+
+/**
+ * 日线行情的时间窗上限与默认值。
+ * 与 Python 分析服务的 `quote_default_days` / `quote_max_days` 保持一致，
+ * 修改时两边必须同步（跨语言常量无法自动共享）。
+ */
+export const STOCK_QUOTE_DAYS_DEFAULT = 120;
+export const STOCK_QUOTE_DAYS_MAX = 1000;
 
 /** 统一错误响应体，所有服务的错误返回都遵循该结构。 */
 export interface ApiErrorBody {

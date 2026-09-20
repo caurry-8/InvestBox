@@ -10,6 +10,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from app.datasource.local import LocalSeedProvider
+from app.datasource.local_quotes import LocalSeedQuoteProvider
 from app.domain.stock import Stock
 from app.main import create_app
 from app.repository import StockRepository
@@ -19,7 +20,7 @@ from app.screening.parser.mock import MockScreeningParser
 from app.screening.universe import load_mock_universe
 from app.screening.validator import ScreeningValidator
 from app.search.engine import StockSearchEngine
-from tests.fakes import FailingProvider
+from tests.fakes import FailingProvider, FailingQuoteProvider
 from tests.helpers import load_stocks
 
 
@@ -66,6 +67,28 @@ def fallback_client() -> Iterator[TestClient]:
 def broken_client() -> Iterator[TestClient]:
     """所有数据源都不可用的 API 客户端。"""
     app = create_app(StockRepository(FailingProvider()))
+    with TestClient(app) as test_client:
+        yield test_client
+
+
+# ------------------------------------------------------------------ 日线行情
+
+
+@pytest.fixture
+def quotes_client() -> Iterator[TestClient]:
+    """股票数据与行情**都**走本地样本的 API 客户端。"""
+    app = create_app(StockRepository(LocalSeedProvider()), LocalSeedQuoteProvider())
+    with TestClient(app) as test_client:
+        yield test_client
+
+
+@pytest.fixture
+def broken_quotes_client() -> Iterator[TestClient]:
+    """股票数据正常、但行情源不可用的 API 客户端。
+
+    用于验证：行情源故障时返回 503，而**不会**回落到样本行情。
+    """
+    app = create_app(StockRepository(LocalSeedProvider()), FailingQuoteProvider())
     with TestClient(app) as test_client:
         yield test_client
 
