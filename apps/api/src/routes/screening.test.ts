@@ -247,6 +247,52 @@ describe("POST /screening/parse", () => {
 
     assert.equal(lastAnalysisRequest, null);
   });
+
+  it("LLM 模式下的解析结果原样透传（含 parser 标识）", async () => {
+    stubAnalysisFetch(() =>
+      jsonResponse(200, {
+        text: "ROE大于15%",
+        parser: "llm",
+        recognized: true,
+        needs_confirmation: false,
+        rule: SAMPLE_RULE,
+        interpretations: [],
+        warnings: [],
+      }),
+    );
+
+    const { status, body } = await request("/screening/parse", {
+      method: "POST",
+      body: JSON.stringify({ text: "ROE大于15%" }),
+    });
+
+    assert.equal(status, 200);
+    assert.equal((body as { parser: string }).parser, "llm");
+  });
+
+  it("解析器的 422 错误码与状态码原样透传", async () => {
+    // 用户说了模糊表述、模型明确报「无法确定阈值」—— 这是协议内的正常出口，
+    // 必须让前端拿到 PARSER_AMBIGUOUS，而不是被压成笼统的 502。
+    for (const [status, code] of [
+      [422, "PARSER_AMBIGUOUS"],
+      [422, "UNSUPPORTED_FIELD"],
+      [422, "LLM_INVALID_JSON"],
+      [503, "LLM_NOT_CONFIGURED"],
+      [503, "LLM_TIMEOUT"],
+    ] as const) {
+      stubAnalysisFetch(() =>
+        jsonResponse(status, { error: code, message: `模拟 ${code}` }),
+      );
+
+      const result = await request("/screening/parse", {
+        method: "POST",
+        body: JSON.stringify({ text: "ROE比较高" }),
+      });
+
+      assert.equal(result.status, status, code);
+      assert.equal((result.body as { error: string }).error, code);
+    }
+  });
 });
 
 describe("回归", () => {

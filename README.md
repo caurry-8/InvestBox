@@ -2,7 +2,7 @@
 
 AI 股票研究与智能选股平台。
 
-- **当前阶段：Phase 2B-5 — Screening 全链路验收与稳定化。**
+- **当前阶段：Phase 3.1 — LLM Screening Parser（自然语言 → DSL → Validator）。**
 - **当前市场：仅 A 股（CN）**，港股 / 美股为后续扩展预留（数据模型已支持）。
 - **核心方向**：智能选股、财务分析、技术分析、估值、风险识别、AI 研究。
 
@@ -22,6 +22,10 @@ AI 股票研究与智能选股平台。
 >
 > 技术指标与财务数据都**未对外提供接口**，技术指标也**未做复权**（`price_basis = raw`）。
 > 两个股票池都没有的数据（支撑位 / 压力位）在校验阶段就被 `UNSUPPORTED_CONDITION` 拦下。
+>
+> 自然语言解析默认走确定性词表（`SCREENING_PARSER=mock`，不调用任何大模型）；
+> 配置 `SCREENING_PARSER=llm` 后会调用 OpenAI 兼容的模型服务。
+> 无论哪种模式，**模型只产出筛选规则**，不参与筛选计算、不产生推荐或买卖建议。
 
 ## 第一原则
 
@@ -31,8 +35,12 @@ AI 负责理解  →  把自然语言变成结构化筛选规则
 ```
 
 大模型**永远不参与**「某只股票是否进入结果」的判断。
-自然语言解析目前走的是确定性的 mock parser，还没有接入真实 LLM，
-以免把「模型输出不稳定」的问题混进筛选核心。
+
+Phase 3.1 起自然语言解析可以走真实 LLM（`SCREENING_PARSER=llm`），
+但**边界没有任何松动**：模型只输出 Screening DSL，
+输出结果与用户手写规则走**同一个** `ScreeningValidator`，
+执行仍然完全由确定性引擎完成。模型接触不到股票池、行情、财务或估值数据。
+
 技术指标同样如此：全部由确定性算法算出，不含任何模型成分。
 
 ## 各阶段范围
@@ -67,9 +75,8 @@ Tushare 日线 Provider、本地样本行情 Provider、日线行情 API
 `technical + financial + valuation`，并按规则实际需要的维度取数。
 仍然**不新增任何 API、不改前端、不改指标算法**。
 
-**Phase 2B-5（当前）**：Screening 全链路验收与稳定化 —— 不新增功能、不改
-ScreeningEngine 的 AND / OR / NOT 语义、不新增数据源、不接入 LLM、不做 UI
-改造；只做：
+**Phase 2B-5**：Screening 全链路验收与稳定化 —— 不新增功能、不改
+ScreeningEngine 的 AND / OR / NOT 语义、不新增数据源、不做 UI 改造；只做：
 
 - **字段完整性验收**：财务 7 + 估值 4 + 技术 11 = 22 个可执行字段，5 个不可执行字段
   （3 个财务趋势 + 支撑位 / 压力位），与 `/screening/fields` 响应严格一致；
@@ -86,12 +93,42 @@ ScreeningEngine 的 AND / OR / NOT 语义、不新增数据源、不接入 LLM�
   `/screening/run` / `/screening/parse` 的请求 / 响应 schema 冻结；
 - **业务级回归**：固定 5 个用例在 `mock` 与 `a_share` 上稳定通过。
 
-新增测试 97 个，全部通过；pytest 总数 1071 → 1168。本阶段**未发现需要修改
-的功能性 bug**，仅补充验收测试与文档；下一阶段是 **Phase 3：自然语言 → Screening DSL**。
+新增测试 97 个，全部通过；pytest 总数 1071 → 1168。该阶段**未发现需要修改
+的功能性 bug**，仅补充验收测试与文档。
 
-**尚未包含**：财务趋势形态（`revenue_trend` / `net_profit_trend` / `roe_trend`）、
-支撑位 / 压力位、综合评分、买卖建议、AI 解析与信号解释、新闻公告、
-回测、投资组合、真实 LLM 接入、港股 / 美股数据、财务与行情落库。
+**Phase 3.1（当前）**：LLM Screening Parser —— 第一条真正跑起来的 AI 链路，
+但 AI **永远停在 Screening DSL 这一层**：
+
+```text
+用户自然语言 → LLMScreeningParser → Screening DSL → Validator → 结构化规则
+```
+
+- 新增 `LLMScreeningParser`（`app/screening/parser/llm.py`），与
+  `MockScreeningParser` 实现同一个 `ScreeningParser` 接口，由
+  `SCREENING_PARSER` 配置二选一；**默认仍是 `mock`**，未配置 LLM 的环境不受影响；
+- 新增 `LLMTransport` 抽象（`llm_transport.py`）+ OpenAI 兼容实现，
+  HTTP / 鉴权 / 超时 / 错误码映射与解析逻辑分离，测试注入
+  `MockLLMTransport`，**永不依赖真实 API**；
+- system prompt 由**字段注册表生成**（`prompt.py`），只暴露可执行的 22 个字段，
+  字段一变提示词立刻跟着变，不存在第二份手写清单；
+- 模型输出沿用项目既有的 DSL JSON（不另造一套），外层套 `assumptions` /
+  `warnings` 元信息，失败时返回 `{"error": {...}}`；
+- **输出必须过 `ScreeningValidator`**，与用户手写规则走完全相同的校验 ——
+  不会因为「来自 AI」而放行；
+- 模糊表述（「ROE 比较高」）一律返回 `PARSER_AMBIGUOUS`，
+  **绝不自行编造用户没说的阈值**；
+- `/screening/parse` 的响应 schema 未变，前端零改动。
+
+本阶段**只做 Parser**：不执行筛选、不自动 run、不产生评分 / 推荐 / 买卖建议，
+仍然没有接触任何股票数据。
+
+新增测试 112 个（LLM 解析 107 + 装配 5），全部通过；pytest 总数 1168 → 1280。
+Node API 新增 2 条透传测试，总数 36 → 38。
+
+**尚未包含**：解析结果 → 用户确认 → 自动执行（Phase 3.2）、
+财务趋势形态（`revenue_trend` / `net_profit_trend` / `roe_trend`）、
+支撑位 / 压力位、综合评分、买卖建议、AI 信号解释、新闻公告、
+回测、投资组合、港股 / 美股数据、财务与行情落库。
 
 ---
 
@@ -169,7 +206,12 @@ InvestBox/
 │     │  │  └─ engine.py            # 确定性搜索引擎
 │     │  ├─ screening/              # 确定性筛选引擎（Phase 2A）
 │     │  │  ├─ domain/             # fields / operators / rules
-│     │  │  ├─ parser/             # ScreeningParser 接口 + mock 实现
+│     │  │  ├─ parser/             # ScreeningParser 接口 + mock / LLM 实现
+│     │  │  │  ├─ base.py          # 接口 + 错误分层（环境类 503 / 输出类 422）
+│     │  │  │  ├─ mock.py          # 确定性词表解析器（默认）
+│     │  │  │  ├─ llm.py           # LLMScreeningParser（Phase 3.1）
+│     │  │  │  ├─ llm_transport.py # LLMTransport 抽象 + OpenAI 兼容实现
+│     │  │  │  └─ prompt.py        # 由字段注册表生成 system prompt
 │     │  │  ├─ universes/          # 筛选股票池（Phase 2B-3）
 │     │  │  │  ├─ base.py          # 能力模型 / 数据状态 / Provider 抽象
 │     │  │  │  ├─ mock.py          # universe=mock（财务 / 估值模拟指标）
@@ -1319,7 +1361,7 @@ AND RSI < 70
 ```text
 用户投资想法
     ↓
-自然语言理解（Parser，Phase 2A 为 mock，不调用真实 LLM）
+自然语言理解（Parser：mock 词表 或 LLM，由 SCREENING_PARSER 切换）
     ↓
 结构化筛选规则（Screening DSL）
     ↓
@@ -1487,18 +1529,160 @@ value 类型是否正确、数值范围是否合法、AND/OR/NOT 结构是否合
 
 ### 自然语言解析
 
-`ScreeningParser` 是一个接口，Phase 2A 只实现确定性的 `MockScreeningParser`。
+`ScreeningParser` 是一个接口，当前有两个实现，由配置 `SCREENING_PARSER` 二选一：
+
+| 实现 | 配置 | 依赖 | 说明 |
+| --- | --- | --- | --- |
+| `MockScreeningParser` | `SCREENING_PARSER=mock`（**默认**） | 无 | 确定性词表，不调用任何大模型 |
+| `LLMScreeningParser` | `SCREENING_PARSER=llm` | OpenAI 兼容的模型服务 | 自然语言 → Screening DSL |
+
+**默认是 `mock`**：没有配置 LLM 的环境完全不受影响。
+两者的接口、返回结构、错误出口完全一致，上层链路（校验 → 确认 → 执行）不用改动。
 
 | 类型 | 例子 | `kind` | 需要确认 |
 | --- | --- | --- | --- |
 | 明确表述 | `ROE 大于 15` | `literal` | 否 |
-| 模糊表述 | `ROE 较高` | `assumption` | **是** |
+| 模糊表述（mock 词表已收录） | `ROE 较高` | `assumption` | **是** |
 
-模糊表述**不会被静默转换**：解析结果里会写明「暂按 ROE ≥ 15% 理解」，
-并把 `requires_confirmation` 置为 true，由用户确认或修改。
+mock 模式下，已收录的模糊表述**不会被静默转换**：解析结果里会写明
+「暂按 ROE ≥ 15% 理解」，并把 `requires_confirmation` 置为 true，由用户确认或修改。
 
-真实 LLM 接入属于后续阶段：届时新增一个 `ScreeningParser` 实现即可，
-上层链路（校验 → 确认 → 执行）不用改动。
+---
+
+## LLM Screening Parser（Phase 3.1）
+
+### 唯一职责
+
+```text
+用户自然语言
+      ↓
+LLMScreeningParser          ← 模型只做这一件事
+      ↓
+Screening DSL（Condition / ConditionGroup）
+      ↓
+ScreeningValidator          ← 守门人：与人工输入完全相同的校验
+      ↓
+结构化解析结果
+```
+
+**模型不做什么**（这是本阶段最重要的约束）：
+
+- 不接触 `ScreeningEngine`、不接触股票池、不接触行情 / 财务 / 估值数据；
+- 不执行筛选、不自动 run；
+- 不产生股票列表、评分、推荐或买卖建议；
+- 不自行编造用户没有给出的数值阈值。
+
+`POST /screening/parse` 在 llm 模式下同样**只返回规则** ——
+响应里不含 `matched_count` / `universe` / `data_source`
+（测试里有一条专门断言这一点）。
+
+### 模块拆分
+
+| 文件 | 职责 |
+| --- | --- |
+| `parser/base.py` | `ScreeningParser` 接口 + 错误分层 |
+| `parser/llm.py` | 提示词 → 模型文本 → DSL 的转换与校验 |
+| `parser/llm_transport.py` | `LLMTransport` 抽象 + OpenAI 兼容实现（HTTP / 鉴权 / 超时） |
+| `parser/prompt.py` | 由**字段注册表生成** system prompt |
+| `parser/mock.py` | 确定性词表解析器（默认） |
+
+HTTP 细节与语义解析分开，因此：
+
+- 测试注入 `MockLLMTransport`（`tests/fakes.py`）即可，**绝不依赖真实 API**；
+- 换服务商（DeepSeek / OpenAI / 自建 vLLM）不需要动业务代码。
+
+### 输出协议
+
+沿用项目既有的 DSL JSON（**不另造一套**），外层套可选的元信息：
+
+```json
+{
+  "conditions": [ { "field": "roe", "operator": ">=", "value": 15 } ],
+  "logic": "AND",
+  "assumptions": [
+    { "phrase": "A股", "applied_as": "market = CN", "note": "当前仅支持 A 股" }
+  ],
+  "warnings": [ "..." ]
+}
+```
+
+嵌套逻辑直接用 DSL 的组结构，例如
+`ROE >= 15 AND (PE < 30 OR PB < 3)`：
+
+```json
+{
+  "conditions": [
+    { "field": "roe", "operator": ">=", "value": 15 },
+    { "logic": "OR", "conditions": [
+      { "field": "pe", "operator": "<", "value": 30 },
+      { "field": "pb", "operator": "<", "value": 3 }
+    ] }
+  ],
+  "logic": "AND"
+}
+```
+
+无法完成解析时，模型返回：
+
+```json
+{ "error": { "code": "ambiguous", "message": "...", "phrase": "ROE比较高" } }
+```
+
+模型偶尔把 JSON 包在 ```json 代码块里或前后加一句寒暄 —— 这些会被容忍
+（剥围栏、取首个 `{` 到末个 `}`），但 JSON 本身的合法性不放宽。
+
+### 提示词由注册表生成
+
+字段清单**不是**手写的第二份清单，而是每次从 `app/screening/domain/fields.py`
+生成一次。因此：
+
+- `fields.py` 一改，提示词立刻跟着变，不存在两份清单漂移；
+- 只暴露 **22 个可执行字段**；`support` / `resistance` / `revenue_trend` 等
+  不可执行字段**不出现**在提示词里 —— 否则模型会以为能筛，
+  解析出来却在校验阶段被拒，用户看到的是「模型说能筛，系统说不行」；
+- 测试里有一条直接比对「提示词列出的字段 == 注册表里 executable 的字段」。
+
+### 模糊表述：宁可 ambiguous，不编阈值
+
+用户说「ROE 比较高」时，模型**必须**返回 `code="ambiguous"`，
+而不是自行决定按 15 理解。
+
+> 编一个用户没说的数字，比明确告诉用户「请补充阈值」危险得多 ——
+> 前者会安安静静地筛出一批用户从未要求的股票。
+
+已知的「模糊表述 → 默认阈值」映射只存在于 `MockScreeningParser` 的
+`PHRASE_MAPPINGS`（每条都带 `requires_confirmation=True`），
+**刻意不交给 LLM**：两套阈值体系并存，用户将无法判断自己看到的是哪一套。
+
+`assumptions` 字段只用于记录**非数值**的合理推断（例如把「A 股」理解为
+`market = CN`），不能用来记录编造的数值。
+
+### 错误分层
+
+解析失败分两类，必须能被调用方区分 —— 否则「模型挂了」会被误读成
+「你的话没法解析」，用户会一直改措辞而不知道问题在服务端：
+
+| 层 | 含义 | 状态码 | 错误码 |
+| --- | --- | --- | --- |
+| 环境 / 依赖 | 解析器本身不工作 | 503 | `LLM_NOT_CONFIGURED` / `LLM_REQUEST_FAILED` / `LLM_TIMEOUT` |
+| 输出不可用 | 上游有响应但内容用不了 | 422 | `LLM_EMPTY_RESPONSE` / `LLM_INVALID_JSON` / `LLM_INVALID_SCHEMA` / `LLM_UNPARSABLE` / `UNSUPPORTED_FIELD` / `UNSUPPORTED_OPERATOR` / `PARSER_AMBIGUOUS` / `VALIDATOR_ERROR` |
+
+**绝不吞异常然后返回一个「看起来成功」的结果。** 特别是：
+选了 `llm` 却没配 `LLM_API_KEY` 时返回 503 `LLM_NOT_CONFIGURED`，
+**不会**悄悄退回 mock parser —— 那会让调用方误以为拿到的是模型结果。
+
+### 配置
+
+```bash
+SCREENING_PARSER=mock          # mock（默认）| llm
+LLM_API_KEY=                   # 仅 llm 模式需要；切勿提交真实 Key
+LLM_BASE_URL=https://api.deepseek.com/v1
+LLM_MODEL=deepseek-chat
+LLM_TIMEOUT=30
+```
+
+`LLM_BASE_URL` 是 OpenAI 兼容协议的地址（不含 `/chat/completions`），
+可以指向 DeepSeek、OpenAI 或任何自建网关。
 
 ### 模拟数据
 
@@ -1519,7 +1703,10 @@ value 类型是否正确、数值范围是否合法、AND/OR/NOT 结构是否合
 | `GET /screening/fields` | 字段 / operator 注册表 + 可用股票池与能力 |
 | `POST /screening/validate` | 校验规则。**规则不合法也返回 200**，用 `valid` 表达结论。不做能力判断 |
 | `POST /screening/run` | 执行筛选。规则不合法返回 400，`details.errors` 带完整问题列表 |
-| `POST /screening/parse` | 自然语言 → 结构化规则（仍为 mock parser） |
+| `POST /screening/parse` | 自然语言 → 结构化规则（mock / llm，由 `SCREENING_PARSER` 切换） |
+
+`POST /screening/parse` **不执行筛选**。要执行，调用方拿 `rule` 再调
+`/screening/run` —— 两步显式分开，模型永远不碰执行环节。
 
 `run` 的请求体就是 DSL 本身，另可带 `universe`（`mock` / `a_share`，默认 `mock`）、
 `limit`（1-200）、`include_failed`（默认 true）。
@@ -1533,6 +1720,26 @@ value 类型是否正确、数值范围是否合法、AND/OR/NOT 结构是否合
 | 503 `SCREENING_DATA_UNAVAILABLE` | 股票池、行情源或财务源整体不可用（**不降级**） |
 | 503 `QUOTE_PROVIDER_NOT_CONFIGURED` | 行情源未配置（例如缺 `TUSHARE_TOKEN`） |
 | 503 `FINANCIAL_PROVIDER_NOT_CONFIGURED` | 财务源未配置（例如缺 `TUSHARE_TOKEN`） |
+
+`POST /screening/parse` 的失败出口（仅 llm 模式会产生前两行）：
+
+| 状态码 | 场景 |
+| --- | --- |
+| 400 `VALIDATION_ERROR` | `text` 为空 |
+| 503 `LLM_NOT_CONFIGURED` | 选了 llm 但未配置 `LLM_API_KEY`（**不退回 mock**） |
+| 503 `LLM_REQUEST_FAILED` | 模型服务请求失败（网络 / 限流 / 返回结构异常） |
+| 503 `LLM_TIMEOUT` | 模型服务超时 |
+| 422 `LLM_EMPTY_RESPONSE` | 模型返回空内容 |
+| 422 `LLM_INVALID_JSON` | 模型返回的内容不是合法 JSON |
+| 422 `LLM_INVALID_SCHEMA` | 模型返回的 JSON 结构不符合约定 |
+| 422 `LLM_UNPARSABLE` | 模型判定这段话里没有可执行的筛选条件 |
+| 422 `UNSUPPORTED_FIELD` | 自然语言里的概念没有对应字段（含**不可执行**的字段） |
+| 422 `UNSUPPORTED_OPERATOR` | operator 不存在或不能用在对应字段上 |
+| 422 `PARSER_AMBIGUOUS` | 表述模糊且没给出具体数值 —— 不编造阈值，请用户补充 |
+| 422 `VALIDATOR_ERROR` | 结构合法但没通过既有的 `ScreeningValidator` |
+
+Node API 层原样透传这些状态码与错误码（`apps/api/src/services/analysis-client.ts`），
+前端不需要为 LLM 单开一套错误分支。
 
 ---
 
@@ -1651,6 +1858,21 @@ value 类型是否正确、数值范围是否合法、AND/OR/NOT 结构是否合
     - 新增财务字段必须三处同步：`app/domain/financial.py` 的 `FinancialMetrics`、
       `app/screening/financial_adapter.py` 的 `FINANCIAL_FIELD_SOURCES`、
       `screening/domain/fields.py` 的字段注册表；三处的双向一致性由测试保证。
+16. **LLM 解析器**（Phase 3.1）：
+    - 模型**只**产出 Screening DSL。不得让它接触 `ScreeningEngine`、股票池、
+      行情 / 财务 / 估值数据，也不得让它产生股票列表、评分、推荐或买卖建议。
+    - 模型输出必须过 `ScreeningValidator` —— 与用户手写规则**完全相同**的校验。
+      任何为「AI 输出」开的后门都是本阶段最严重的回归。
+    - **不得为模糊表述编造阈值**：用户没给数字就返回 `PARSER_AMBIGUOUS`。
+      已知的默认阈值映射只存在于 `mock.py` 的 `PHRASE_MAPPINGS`，不要复制给 LLM。
+    - HTTP / 鉴权 / 超时 / 协议错误映射属于 `LLMTransport`，
+      **不要**写进 `llm.py`；测试一律注入 `MockLLMTransport`，绝不依赖真实 API。
+    - system prompt 里的字段清单必须由 `fields.py` **生成**，
+      不得手写第二份；新增字段不需要改提示词。
+    - 模型输出的 JSON 结构沿用既有 DSL，不另造一套 schema。
+    - 解析失败**必须抛出**，不能返回一个 `recognized=False` 的
+      「看起来成功」的结果；缺 Key 也不许悄悄退回 mock。
+    - `SCREENING_PARSER` 默认值保持 `mock`，未配置 LLM 的环境行为不变。
 
 ### 后续阶段的扩展位置
 
@@ -1663,7 +1885,10 @@ value 类型是否正确、数值范围是否合法、AND/OR/NOT 结构是否合
 | KDJ / 支撑压力位等新指标 | 加在 `app/indicators/series.py` + `technical.py`，同步 `TechnicalMetrics`、适配层映射与门槛文档 |
 | 趋势形态判断（需要历史序列） | 建议在指标层就算成枚举再交给筛选引擎，不要让序列进入执行器 |
 | 综合评分 | 新增独立模块，**不要**混进 `engine.py` |
-| 真实 LLM 解析 | 新增 `ScreeningParser` 实现，替换 `deps.create_screening_parser` |
+| 解析结果 → 用户确认 → 自动执行（Phase 3.2） | 在 `apps/web` 的筛选器里加「确认并执行」步骤；服务端 `/screening/parse` **不要**改成会执行筛选 |
+| 更换模型服务商 | 实现新的 `LLMTransport`，在 `deps.create_screening_parser` 装配；**不要**把 HTTP 逻辑写进 `llm.py` |
+| 新增自然语言解析器 | 继承 `ScreeningParser`，在 `deps.create_screening_parser` 注册并给 `SCREENING_PARSER` 加取值 |
+| Prompt 调整 | 改 `app/screening/parser/prompt.py`；**不要**把字段清单手写进去（必须由注册表生成），否则会与 `fields.py` 漂移 |
 | 筛选结果持久化 / 股票详情页 | `database/init/` 迁移脚本 + `apps/web/app/` 新路由 |
 | PEG / PS / EV/EBITDA / DCF / FCF / 行业估值 / 同业比较 | 各自属于独立阶段：先确认数据源口径 + 计算需求，再决定放 Provider 还是 Adapter |
 

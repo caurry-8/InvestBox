@@ -4,7 +4,7 @@
 GET  /screening/fields     字段 / operator 注册表 + 可用股票池与能力
 POST /screening/validate   只校验规则，不执行；永不因「规则不合法」而报错
 POST /screening/run        校验通过后执行确定性筛选（可选股票池）
-POST /screening/parse      自然语言 → 结构化规则（仍为 mock parser）
+POST /screening/parse      自然语言 → 结构化规则（mock 词表 / LLM，由配置切换）
 ```
 
 设计要点：
@@ -47,7 +47,7 @@ from app.screening.models import (
     ScreeningResult,
     StockEvaluation,
 )
-from app.screening.parser.base import ParserUnavailableError, ScreeningParser
+from app.screening.parser.base import ParserError, ScreeningParser
 from app.screening.universe import MockUniverseError, load_mock_universe
 from app.screening.universes import (
     DEFAULT_UNIVERSE,
@@ -300,9 +300,27 @@ async def parse_screening_text(
 ) -> dict[str, object]:
     """把自然语言转成结构化规则。
 
-    Phase 2A 起一直使用确定性的 mock parser，**不调用任何真实大模型**，
-    本阶段未做任何改动：它仍然不认识「MA20 上升」「RSI 小于 70」这类技术表述。
-    模糊表述会以 `interpretations` 里的 `assumption` 形式返回，等待用户确认。
+    走哪个解析器由配置 `SCREENING_PARSER` 决定：
+
+    - `mock`（默认）：确定性的词表解析，**不调用任何大模型**，
+      行为与 Phase 2A 完全一致；
+    - `llm`（Phase 3.1）：调用 OpenAI 兼容的模型服务，把自然语言翻译成
+      Screening DSL，然后交给与人工输入**完全相同**的 `ScreeningValidator`。
+
+    无论哪种模式，这里都**只产出规则**：不执行筛选、不返回股票、不产生建议。
+    解析完成后的执行仍然由调用方显式调用 `/screening/run`，与 Phase 2A 一致。
+
+    解析失败按两类返回：
+
+    - **503 `ParserUnavailableError`**：解析器本身不工作 ——
+      未配置 Key（`LLM_NOT_CONFIGURED`）、请求失败（`LLM_REQUEST_FAILED`）、
+      超时（`LLM_TIMEOUT`）。过一会儿重试可能就好了。
+    - **422 `ParserOutputError`**：上游有响应但输出用不了 ——
+      空响应、非法 JSON、结构不对、字段或 operator 不支持、表述模糊。
+      重试同样的输入不会变好，需要用户改说法。
+
+    刻意不做「失败就返回一个空规则」的兜底：那会把「模型没解析出来」
+    伪装成「没有什么可筛的」。
     """
     body: dict[str, object] = payload if isinstance(payload, dict) else {}
     raw_text = body.get("text")
@@ -313,8 +331,9 @@ async def parse_screening_text(
 
     try:
         result = await parser.parse(text)
-    except ParserUnavailableError as error:
-        raise ApiError(503, "PARSER_UNAVAILABLE", str(error)) from error
+    except ParserError as error:
+        # 解析器自带 status_code + code，直接透出，不再套一层
+        raise ApiError(error.status_code, error.code, str(error)) from error
 
     return result.to_dict()
 

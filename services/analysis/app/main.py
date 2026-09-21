@@ -11,9 +11,11 @@ Phase 2B-4B：A 股估值数据层（ValuationProvider + ValuationMetrics），
 `universe=a_share` 同时具备技术 / 财务 / 估值三路能力。
 Phase 2B-5：Screening 全链路验收与稳定化（DSL 全面回归 / 三维按需取数 /
 缺失值与异常值 / 数据源失败与熔断 / API 契约 / 业务级回归）。
-不引入新数据源、不改变 ScreeningEngine 语义、不接入 LLM。
+Phase 3.1：LLM Screening Parser —— 自然语言 → Screening DSL → Validator。
+默认仍为 mock；`SCREENING_PARSER=llm` 时改走 OpenAI 兼容模型服务。
+LLM **只做翻译**：不参与筛选计算、不接触股票池、不产生推荐或买卖建议。
 
-不包含：复权处理、AI 解析、股票评分、买卖建议等后续阶段能力。
+不包含：复权处理、股票评分、买卖建议、解析结果自动执行等后续阶段能力。
 """
 
 from collections.abc import AsyncIterator
@@ -41,9 +43,10 @@ from app.deps import (
 from app.errors import register_error_handlers
 from app.repository import StockRepository
 from app.routers import health, screening, stocks
+from app.screening.parser.base import ScreeningParser
 
 SERVICE_VERSION = "0.1.0"
-SERVICE_PHASE = "phase-2b-5"
+SERVICE_PHASE = "phase-3.1"
 
 
 def create_app(
@@ -51,14 +54,16 @@ def create_app(
     quote_provider: QuoteProvider | None = None,
     financial_provider: FinancialProvider | None = None,
     valuation_provider: ValuationProvider | None = None,
+    screening_parser: ScreeningParser | None = None,
 ) -> FastAPI:
     """装配 FastAPI 应用。
 
-    `repository` / `quote_provider` / `financial_provider` / `valuation_provider`
-    用于测试时注入自定义数据源；传入时仍会走完整的装载流程，
+    `repository` / `quote_provider` / `financial_provider` / `valuation_provider` /
+    `screening_parser` 用于测试时注入自定义实现；传入时仍会走完整的装载流程，
     以便覆盖数据源降级等行为。
     生产路径由 `create_repository` / `create_quote_provider` /
-    `create_financial_provider` / `create_valuation_provider` 按配置构造。
+    `create_financial_provider` / `create_valuation_provider` /
+    `create_screening_parser` 按配置构造。
     """
     settings = get_settings()
 
@@ -67,7 +72,11 @@ def create_app(
         active_repository = repository or create_repository(settings)
         await active_repository.load()
         setattr(app.state, REPOSITORY_STATE_KEY, active_repository)
-        setattr(app.state, SCREENING_PARSER_STATE_KEY, create_screening_parser())
+        setattr(
+            app.state,
+            SCREENING_PARSER_STATE_KEY,
+            screening_parser or create_screening_parser(settings),
+        )
         # 行情 / 财务 / 估值都**不做启动期全量装载**：按代码按需拉取，
         # 全市场 5000+ 标的的日线行情与报表不可能（也不应该）在启动时载入内存。
         setattr(

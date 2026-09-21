@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import json
 from collections.abc import Iterable
 from datetime import date
 
@@ -31,6 +32,8 @@ from app.domain.financial import FinancialMetrics
 from app.domain.quote import DailyQuote
 from app.domain.stock import Stock
 from app.domain.valuation import ValuationMetrics
+from app.screening.parser.base import ParserError
+from app.screening.parser.llm_transport import LLMTransport
 
 
 class FailingProvider(StockProvider):
@@ -425,3 +428,67 @@ TUSHARE_STOCK_BASIC_BODY: dict[str, object] = {
         "items": [_to_row(record) for record in _TUSHARE_RECORDS],
     },
 }
+
+
+# ------------------------------------------------------------------ LLM 传输层
+
+
+class MockLLMTransport(LLMTransport):
+    """假的模型传输层，用于在不联网、不需要 API Key 的前提下测试 LLM 解析器。
+
+    三种工作方式：
+
+    | 用法 | 行为 |
+    | --- | --- |
+    | `MockLLMTransport('{"conditions": [...]}')` | 固定返回这段文本 |
+    | `MockLLMTransport(['a', 'b'])` | 按顺序依次返回（队列） |
+    | `MockLLMTransport(error=ParserTimeoutError('超时'))` | 每次调用都抛这个异常 |
+
+    `calls` 记录了每次请求的 `(system, user)`，便于断言「提示词里确实带了
+    字段注册表」以及「用户原文被原样传下去了」。
+    """
+
+    name = "mock-llm"
+
+    def __init__(
+        self,
+        responses: str | list[str] = "",
+        *,
+        error: ParserError | None = None,
+    ) -> None:
+        self._responses: list[str] = [responses] if isinstance(responses, str) else list(responses)
+        self._error = error
+        self._index = 0
+        #: 每次请求的记录：(system prompt, user text)
+        self.calls: list[tuple[str, str]] = []
+
+    @property
+    def call_count(self) -> int:
+        return len(self.calls)
+
+    @property
+    def last_user_text(self) -> str | None:
+        return self.calls[-1][1] if self.calls else None
+
+    @property
+    def last_system_prompt(self) -> str | None:
+        return self.calls[-1][0] if self.calls else None
+
+    async def complete(self, *, system: str, user: str) -> str:
+        self.calls.append((system, user))
+
+        if self._error is not None:
+            raise self._error
+
+        if not self._responses:
+            return ""
+
+        # 队列用完后重复最后一条，避免测试因为「调用次数比预期多一次」而莫名其妙地失败
+        index = min(self._index, len(self._responses) - 1)
+        self._index += 1
+        return self._responses[index]
+
+
+def llm_json(payload: object) -> str:
+    """把 Python 对象序列化成模型风格的单行 JSON 响应。"""
+    return json.dumps(payload, ensure_ascii=False)

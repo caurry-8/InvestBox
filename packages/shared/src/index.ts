@@ -10,7 +10,7 @@
 export const APP_NAME = "InvestBox";
 
 /** 当前开发阶段标识，便于前端与接口返回中直观看到进度。 */
-export const PHASE = "phase-2b-5";
+export const PHASE = "phase-3.1";
 
 /**
  * 市场标识。
@@ -475,7 +475,10 @@ export interface ScreeningInterpretation {
 /** `POST /screening/parse` 的返回体。 */
 export interface ScreeningParseResult {
   text: string;
-  /** 解析器标识，Phase 2A 固定为 mock */
+  /**
+   * 解析器标识：`mock`（确定性词表）或 `llm`（OpenAI 兼容模型服务）。
+   * 由服务端配置 `SCREENING_PARSER` 决定，前端不需要关心，只做展示。
+   */
   parser: string;
   recognized: boolean;
   needs_confirmation: boolean;
@@ -483,6 +486,29 @@ export interface ScreeningParseResult {
   interpretations: ScreeningInterpretation[];
   warnings: string[];
 }
+
+/**
+ * `POST /screening/parse` 解析失败时的错误码。
+ *
+ * - 503：解析器本身不可用（未配置 Key / 请求失败 / 超时）——过一会儿重试可能就好了
+ * - 422：输出不可用（空响应 / 非法 JSON / 结构不对 / 字段或 operator 不支持 /
+ *   表述模糊）——重试同样的输入不会变好，需要用户改说法
+ *
+ * 其中 `PARSER_AMBIGUOUS` 是刻意设计的出口：用户说了「ROE 比较高」却没给数字时，
+ * 系统宁可明确报告「需要你补一个阈值」，也不自行编造一个用户没说的数值。
+ */
+export type ScreeningParseErrorCode =
+  | "LLM_NOT_CONFIGURED"
+  | "LLM_REQUEST_FAILED"
+  | "LLM_TIMEOUT"
+  | "LLM_EMPTY_RESPONSE"
+  | "LLM_INVALID_JSON"
+  | "LLM_INVALID_SCHEMA"
+  | "LLM_UNPARSABLE"
+  | "UNSUPPORTED_FIELD"
+  | "UNSUPPORTED_OPERATOR"
+  | "PARSER_AMBIGUOUS"
+  | "VALIDATOR_ERROR";
 
 /**
  * 可用的筛选股票池。

@@ -23,6 +23,8 @@ from app.datasource.tushare_valuations import TushareValuationProvider
 from app.datasource.valuation_provider import ValuationProvider
 from app.repository import StockRepository
 from app.screening.parser.base import ScreeningParser
+from app.screening.parser.llm import LLMScreeningParser
+from app.screening.parser.llm_transport import OpenAICompatibleTransport
 from app.screening.parser.mock import MockScreeningParser
 
 REPOSITORY_STATE_KEY = "stock_repository"
@@ -32,13 +34,28 @@ FINANCIAL_PROVIDER_STATE_KEY = "financial_provider"
 VALUATION_PROVIDER_STATE_KEY = "valuation_provider"
 
 
-def create_screening_parser() -> ScreeningParser:
-    """创建自然语言 → 筛选规则 的解析器。
+def create_screening_parser(settings: Settings) -> ScreeningParser:
+    """按配置创建自然语言 → 筛选规则 的解析器。
 
-    Phase 2A 固定使用确定性的 mock parser：
-    真实 LLM 接入属于后续阶段，提前混进来会让「模型输出不稳定」与
-    「筛选核心」两个问题互相干扰。替换实现时只需改这一处。
+    | `SCREENING_PARSER` | 实现 | 说明 |
+    | --- | --- | --- |
+    | `mock`（默认） | `MockScreeningParser` | 确定性词表，无外部依赖 |
+    | `llm` | `LLMScreeningParser` | 调用 OpenAI 兼容模型服务 |
+
+    默认仍是 `mock`：没有配置 LLM 的环境完全不受影响。
+    选了 `llm` 但没配 `LLM_API_KEY` 时**不会退回 mock** ——
+    那会让调用方误以为拿到的是模型结果；改为在 `/screening/parse` 上返回
+    一个可诊断的 `LLM_NOT_CONFIGURED`。
     """
+    if settings.screening_parser == "llm":
+        return LLMScreeningParser(
+            OpenAICompatibleTransport(
+                api_key=settings.llm_api_key,
+                base_url=settings.llm_base_url,
+                model=settings.llm_model,
+                timeout=settings.llm_timeout,
+            )
+        )
     return MockScreeningParser()
 
 

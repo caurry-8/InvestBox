@@ -80,10 +80,51 @@ class TestRepositoryFactory:
 
 
 class TestScreeningParserFactory:
-    def test_returns_mock_parser_and_declares_itself(self) -> None:
-        parser = create_screening_parser()
+    def test_defaults_to_mock_parser(self) -> None:
+        """默认（未显式配置）必须是 mock：没配 LLM 的环境照常运行。"""
+        settings = make_settings()
+        assert settings.screening_parser == "mock"
+
+        parser = create_screening_parser(settings)
         assert isinstance(parser, MockScreeningParser)
         assert parser.name == "mock"
+
+    def test_explicit_mock(self) -> None:
+        parser = create_screening_parser(make_settings(screening_parser="mock"))
+        assert isinstance(parser, MockScreeningParser)
+
+    def test_llm_mode_builds_the_llm_parser(self) -> None:
+        """选了 llm 就真的走 LLM 解析器 —— 绝不静默退回 mock。"""
+        from app.screening.parser.llm import LLMScreeningParser
+
+        parser = create_screening_parser(
+            make_settings(
+                screening_parser="llm",
+                llm_api_key="test-key",
+                llm_model="test-model",
+            )
+        )
+
+        assert isinstance(parser, LLMScreeningParser)
+        assert parser.name == "llm"
+
+    def test_llm_mode_without_key_still_constructs(self) -> None:
+        """缺 Key 时不在启动期报错 —— 否则整个服务都起不来。"""
+        from app.screening.parser.llm import LLMScreeningParser
+
+        parser = create_screening_parser(make_settings(screening_parser="llm"))
+        assert isinstance(parser, LLMScreeningParser)
+
+    def test_unknown_parser_name_rejected_by_config(self) -> None:
+        with pytest.raises(ValidationError):
+            make_settings(screening_parser="gpt")
+
+    def test_llm_settings_defaults(self) -> None:
+        settings = make_settings()
+        assert settings.llm_api_key == ""
+        assert settings.llm_base_url.startswith("https://")
+        assert settings.llm_model
+        assert settings.llm_timeout > 0
 
 
 class TestQuoteProviderFactory:

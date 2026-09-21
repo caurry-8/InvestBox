@@ -9,8 +9,13 @@ from typing import Literal
 
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+from app.screening.parser.llm_transport import DEFAULT_LLM_BASE_URL, DEFAULT_LLM_MODEL
+
 #: 支持的股票数据源
 StockProviderName = Literal["local", "tushare"]
+
+#: 自然语言解析器实现
+ScreeningParserName = Literal["mock", "llm"]
 
 
 class Settings(BaseSettings):
@@ -93,6 +98,31 @@ class Settings(BaseSettings):
     #: 与行情 / 财务分开计数：「只筛技术条件」或「只筛财务条件」时
     #: 不会因为估值源挂掉而失败。
     screening_valuation_failure_threshold: int = 5
+
+    # ---------------------------------------------------------- 自然语言解析
+    # `POST /screening/parse` 用哪个解析器：
+    #   mock（默认）→ 确定性词表，无外部依赖，未配置 LLM 的环境照常运行
+    #   llm         → 调用 OpenAI 兼容的模型服务，把自然语言翻译成 Screening DSL
+    #
+    # ⚠️ 两条铁律：
+    #   1. 模型只产出 DSL，**不**参与筛选计算，**不**产生股票结果；
+    #   2. 模型输出与用户手写规则走**同一个** ScreeningValidator。
+    #: 解析器实现
+    screening_parser: ScreeningParserName = "mock"
+
+    #: 模型服务的 API Key。留空表示未配置 —— 选了 llm 模式时会返回
+    #: `LLM_NOT_CONFIGURED`，而不是悄悄退回 mock（那会让人以为拿到了模型结果）。
+    #: 切勿写入版本库：只从环境变量 / .env 读取。
+    llm_api_key: str = ""
+
+    #: OpenAI 兼容的模型服务地址（不含 /chat/completions）
+    llm_base_url: str = DEFAULT_LLM_BASE_URL
+
+    #: 模型名
+    llm_model: str = DEFAULT_LLM_MODEL
+
+    #: 单次模型请求超时（秒）。解析是交互式操作，超时不宜过长。
+    llm_timeout: float = 30.0
 
     @property
     def fallback_provider(self) -> StockProviderName | None:
