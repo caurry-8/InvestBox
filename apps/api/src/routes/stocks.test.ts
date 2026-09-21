@@ -381,3 +381,106 @@ describe("日线行情代理", () => {
     assert.ok(endpoints.includes("/stocks/:symbol/daily"));
   });
 });
+
+describe("单股研究代理", () => {
+  const RESEARCH_PAYLOAD = {
+    stock: { symbol: "600519", ts_code: "600519.SH", name: "贵州茅台", market: "CN" },
+    quote: { count: 30, latest: { trade_date: "2026-09-18", close: 1578.09 }, items: [] },
+    technical: { ma20: 1530.2, ma60: null, macd: null, rsi: 57.1 },
+    financial: { report_period: "2026-06-30", roe: 18.6, debt_ratio: null },
+    valuation: { as_of_date: "2026-09-19", pe: 24.5, pb: 8.1 },
+    data_status: {
+      overall: "partial",
+      domains: [
+        { key: "quote", label: "日线行情", status: "available", message: "", provider: "x", is_live: false },
+        { key: "financial", label: "财务数据", status: "unavailable", message: "不可用", provider: null, is_live: null },
+      ],
+    },
+    data_source: { provider: "local-seed", is_live: false, message: "样本数据" },
+  };
+
+  it("转发到分析服务的 /stocks/:symbol/research 并原样返回", async () => {
+    stubAnalysisFetch(() => jsonResponse(200, RESEARCH_PAYLOAD));
+
+    const { status, body } = await get("/stocks/600519/research");
+
+    assert.equal(status, 200);
+    assert.deepEqual(body, RESEARCH_PAYLOAD);
+    assert.equal(lastAnalysisUrl?.pathname, "/stocks/600519/research");
+  });
+
+  it("透传 days，未提供时不向下游传该键", async () => {
+    stubAnalysisFetch(() => jsonResponse(200, {}));
+
+    await get("/stocks/600519/research?days=60");
+    assert.equal(lastAnalysisUrl?.searchParams.get("days"), "60");
+
+    await get("/stocks/600519/research");
+    assert.equal(lastAnalysisUrl?.searchParams.has("days"), false);
+  });
+
+  it("带后缀 / 前缀的代码原样进入路径", async () => {
+    stubAnalysisFetch(() => jsonResponse(200, {}));
+
+    await get("/stocks/600519.SH/research");
+    assert.equal(lastAnalysisUrl?.pathname, "/stocks/600519.SH/research");
+
+    await get("/stocks/sh600519/research");
+    assert.equal(lastAnalysisUrl?.pathname, "/stocks/sh600519/research");
+  });
+
+  it("days 非法时返回 400，且不请求分析服务", async () => {
+    stubAnalysisFetch(() => {
+      throw new Error("不应请求分析服务");
+    });
+
+    for (const days of ["0", "-1", String(STOCK_QUOTE_DAYS_MAX + 1), "abc", "1.5"]) {
+      const { status, body } = await get(`/stocks/600519/research?days=${days}`);
+      assert.equal(status, 400, days);
+      assert.equal((body as { error: string }).error, "VALIDATION_ERROR", days);
+    }
+
+    assert.equal(lastAnalysisUrl, null);
+  });
+
+  it("未知代码的 404 原样透传", async () => {
+    stubAnalysisFetch(() =>
+      jsonResponse(404, { error: "NOT_FOUND", message: "未找到股票：999999" }),
+    );
+
+    const { status, body } = await get("/stocks/999999/research");
+
+    assert.equal(status, 404);
+    assert.equal((body as { error: string }).error, "NOT_FOUND");
+  });
+
+  it("「局部数据不可用」是 200 而不是错误", async () => {
+    // 财务域不可用时分析服务依然返回 200 + data_status，
+    // 代理层必须原样透出，不能自己把它当成失败
+    stubAnalysisFetch(() => jsonResponse(200, RESEARCH_PAYLOAD));
+
+    const { status, body } = await get("/stocks/600519/research");
+
+    assert.equal(status, 200);
+    const record = body as { data_status: { overall: string; domains: { status: string }[] } };
+    assert.equal(record.data_status.overall, "partial");
+    assert.ok(record.data_status.domains.some((item) => item.status === "unavailable"));
+  });
+
+  it("研究接口异常不影响搜索与详情", async () => {
+    stubAnalysisFetch(() => {
+      throw new Error("boom");
+    });
+
+    assert.equal((await get("/stocks/600519/research")).status, 503);
+    assert.equal((await get("/health")).status, 200);
+    assert.equal((await get("/stocks/600519")).status, 503);
+    assert.equal((await get("/stocks/600519/daily")).status, 503);
+  });
+
+  it("根路由列出了研究接口", async () => {
+    const { body } = await get("/");
+    const endpoints = (body as { endpoints: string[] }).endpoints;
+    assert.ok(endpoints.includes("/stocks/:symbol/research"));
+  });
+});

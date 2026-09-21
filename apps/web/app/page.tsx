@@ -28,7 +28,8 @@ const SERVICES = [
 
 /**
  * 首页。
- * Phase 1：提供 A 股股票搜索。行情、财务指标、技术指标与智能选股属于后续阶段。
+ * 提供 A 股股票搜索；点击任意结果进入单股研究页查看已有的行情、技术指标、
+ * 财务与估值数据。确定性条件筛选见「智能选股」。
  */
 export default function Home() {
   return (
@@ -38,7 +39,7 @@ export default function Home() {
           <span className={styles.badge}>{PHASE}</span>
           <h1 className={styles.title}>{APP_NAME}</h1>
           <p className={styles.subtitle}>
-            AI 股票研究与智能选股平台 · 当前支持 A 股股票搜索与确定性条件筛选
+            AI 股票研究与智能选股平台 · 支持 A 股搜索、单股研究与确定性条件筛选
           </p>
         </header>
 
@@ -101,7 +102,7 @@ export default function Home() {
         </section>
 
         <footer className={styles.footer}>
-          财务分析、技术分析、估值、风险识别与智能选股等能力将在后续阶段逐步接入。
+          单股研究页只呈现已有数据，不含评分、排名、预测或买卖建议。
         </footer>
       </main>
     </div>

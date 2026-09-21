@@ -8,6 +8,7 @@
 import type {
   StockDailyQuoteResult,
   StockDetailResult,
+  StockResearchResult,
   StockSearchResult,
 } from "@investbox/shared";
 import { STOCK_QUOTE_DAYS_MAX, STOCK_SEARCH_LIMIT_MAX } from "@investbox/shared";
@@ -125,6 +126,42 @@ stocksRouter.get("/stocks/:symbol/daily", async (req, res) => {
   const result = await requestAnalysis<StockDailyQuoteResult>(
     `/stocks/${encodeURIComponent(symbol)}/daily`,
     { query: { days, start_date: startDate, end_date: endDate } },
+  );
+
+  res.json(result);
+});
+
+/**
+ * 单股研究。
+ *
+ * 同样只代理：技术指标由分析服务的 `app.indicators` 算出，
+ * 财务 / 估值由各自的 Provider 提供，这一层不做任何计算与兜底。
+ *
+ * 注意「局部不可用」是**正常响应**（200 + `data_status`），不是错误 ——
+ * 所以这里不需要为它写任何降级分支。
+ */
+stocksRouter.get("/stocks/:symbol/research", async (req, res) => {
+  const symbol = req.params.symbol.trim();
+  if (!symbol) {
+    res.status(400).json({
+      error: CODE_VALIDATION_ERROR,
+      message: "股票代码不能为空",
+    });
+    return;
+  }
+
+  const days = parseDays(req.query.days);
+  if (days === "invalid") {
+    res.status(400).json({
+      error: CODE_VALIDATION_ERROR,
+      message: `days 必须是 1-${STOCK_QUOTE_DAYS_MAX} 之间的整数`,
+    });
+    return;
+  }
+
+  const result = await requestAnalysis<StockResearchResult>(
+    `/stocks/${encodeURIComponent(symbol)}/research`,
+    { query: { days } },
   );
 
   res.json(result);

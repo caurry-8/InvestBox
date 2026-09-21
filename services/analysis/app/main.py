@@ -15,10 +15,12 @@ Phase 3.1：LLM Screening Parser —— 自然语言 → Screening DSL → Valid
 默认仍为 mock；`SCREENING_PARSER=llm` 时改走 OpenAI 兼容模型服务。
 LLM **只做翻译**：不参与筛选计算、不接触股票池、不产生推荐或买卖建议。
 Phase 3.2：把上面那条链路接成用户闭环 —— 前端「解析 → 展示条件 → 用户确认
-→ 执行 → 结果」。解析与执行是两个明确步骤，**不确认就不执行**；
-本阶段只改前端与 Node 代理的超时配置，Python 侧只升级阶段标识。
+→ 执行 → 结果」。解析与执行是两个明确步骤，**不确认就不执行**。
+Phase 4.1：单股研究页 —— `GET /stocks/{symbol}/research` 把已有的
+行情 / 技术指标 / 财务 / 估值装配成一页，并逐域标注数据可用性。
+只装配不新增计算：指标仍由 `app.indicators` 算出，财务 / 估值仍走各自 Provider。
 
-不包含：复权处理、股票评分、买卖建议、AI 结果解释等后续阶段能力。
+不包含：复权处理、股票评分、买卖建议、AI 研究结论等后续阶段能力。
 """
 
 from collections.abc import AsyncIterator
@@ -49,7 +51,7 @@ from app.routers import health, screening, stocks
 from app.screening.parser.base import ScreeningParser
 
 SERVICE_VERSION = "0.1.0"
-SERVICE_PHASE = "phase-3.2"
+SERVICE_PHASE = "phase-4.1"
 
 
 def create_app(
@@ -102,7 +104,7 @@ def create_app(
     app = FastAPI(
         title="InvestBox Analysis Service",
         description=(
-            "InvestBox 分析引擎：A 股股票基础信息、搜索、确定性筛选"
+            "InvestBox 分析引擎：A 股股票基础信息、搜索、单股研究、确定性筛选"
             "（技术 / 财务 / 估值三路股票池）与日线行情"
         ),
         version=SERVICE_VERSION,
@@ -135,6 +137,7 @@ def create_app(
                 "/stocks/search",
                 "/stocks/{symbol}",
                 "/stocks/{symbol}/daily",
+                "/stocks/{symbol}/research",
                 "/screening/fields",
                 "/screening/validate",
                 "/screening/run",

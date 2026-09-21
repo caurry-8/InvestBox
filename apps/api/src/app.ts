@@ -55,6 +55,7 @@ export function createApp(): express.Express {
         "/stocks/search",
         "/stocks/:symbol",
         "/stocks/:symbol/daily",
+        "/stocks/:symbol/research",
         "/screening/fields",
         "/screening/validate",
         "/screening/run",

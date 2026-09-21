@@ -10,7 +10,7 @@
 export const APP_NAME = "InvestBox";
 
 /** 当前开发阶段标识，便于前端与接口返回中直观看到进度。 */
-export const PHASE = "phase-3.2";
+export const PHASE = "phase-4.1";
 
 /**
  * 市场标识。
@@ -213,6 +213,152 @@ export interface StockDailyQuoteResult {
  */
 export const STOCK_QUOTE_DAYS_DEFAULT = 120;
 export const STOCK_QUOTE_DAYS_MAX = 1000;
+
+/* ---------------------------------------------------------------------------
+ * 单股研究契约（Phase 4.1）
+ * ---------------------------------------------------------------------------
+ * `GET /stocks/:symbol/research` 把某只股票**已有的**数据装配成一页：
+ * 基础信息 + 日线行情 + 技术指标 + 财务 + 估值，以及逐域的数据可用性。
+ *
+ * 两条贯穿全篇的约定：
+ *
+ * 1. **缺失一律是 `null`，绝不用 0 顶替。** `pe: null` 与 `pe: 0` 是两件完全
+ *    不同的事，前者是「没有这个值」，后者是「市盈率真的是 0」。
+ * 2. **局部不可用不影响整体。** 某个数据域拿不到数据时，该域在 `data_status`
+ *    里标成 `unavailable`，接口本身仍然返回 200。
+ */
+
+/** 研究页上的数据域。 */
+export type StockResearchDomainKey =
+  | "stock"
+  | "quote"
+  | "technical"
+  | "financial"
+  | "valuation";
+
+/**
+ * 单个数据域的可用程度。
+ *
+ * - `available`：该域所需的全部字段都有值
+ * - `partial`：拿到了数据，但有一部分字段没有值（K 线不足导致 MA60 为空、
+ *   财务报表未披露某个字段）
+ * - `unavailable`：整个域都没有数据
+ *
+ * `partial` 与 `unavailable` 对用户的含义完全不同 —— 「有数据但缺一项」
+ * 不该被说成「没有数据」。
+ */
+export type StockResearchDomainStatus = "available" | "partial" | "unavailable";
+
+/** 研究页的整体数据状态。由四个数据域汇总，不含「股票基础信息」。 */
+export type StockResearchOverallStatus = "ok" | "partial" | "unavailable";
+
+/** 单个数据域的可用性说明。 */
+export interface StockResearchDomainReport {
+  key: StockResearchDomainKey;
+  /** 展示名，例如「财务数据」 */
+  label: string;
+  status: StockResearchDomainStatus;
+  /** 为什么是这个状态，可直接展示给用户 */
+  message: string;
+  /** 这一域的数据源标识；无数据域时为 null */
+  provider: string | null;
+  /** 是否为真实在线数据；不适用时为 null */
+  is_live: boolean | null;
+}
+
+/** 逐域数据状态。 */
+export interface StockResearchDataStatus {
+  overall: StockResearchOverallStatus;
+  domains: StockResearchDomainReport[];
+}
+
+/** 一段日线行情 + 最新一根快照。`items` 按交易日升序，供画折线图。 */
+export interface StockQuoteSeries {
+  count: number;
+  /** 最新一根 K 线；没有行情时为 null */
+  latest: StockDailyQuote | null;
+  items: StockDailyQuote[];
+}
+
+/** 技术指标快照（与 Python 侧 `TechnicalMetrics` 一一对应）。 */
+export interface StockTechnicalMetrics {
+  symbol: string;
+  /** 指标对应的交易日 */
+  trade_date: string;
+  /** 参与计算的有效 K 线数量 */
+  bar_count: number;
+  /** 价格口径，当前固定 `raw`（未复权） */
+  price_basis: string;
+  ma20: number | null;
+  ma60: number | null;
+  ma20_trend: "rising" | "falling" | "stable" | null;
+  ma60_trend: "rising" | "falling" | "stable" | null;
+  /** MACD 柱 = 2 × (DIF − DEA) */
+  macd: number | null;
+  macd_dif: number | null;
+  macd_dea: number | null;
+  /** 当日是否发生交叉（事实，不是买卖信号） */
+  macd_signal: "golden_cross" | "death_cross" | "none" | null;
+  /** RSI14（Wilder 平滑） */
+  rsi: number | null;
+  volume: number | null;
+  volume_ma20: number | null;
+}
+
+/** 财务数据（某个报告期）。所有字段缺失时保持 null。 */
+export interface StockFinancialMetrics {
+  symbol: string;
+  /** 报告期末日（YYYY-MM-DD） */
+  report_period: string;
+  /** 公告日；数据源未提供时为 null */
+  ann_date: string | null;
+  /** 营业收入（亿元） */
+  revenue: number | null;
+  /** 营业收入同比增长率（%） */
+  revenue_growth: number | null;
+  /** 归母净利润（亿元），可为负 */
+  net_profit: number | null;
+  /** 归母净利润同比增长率（%），可为负 */
+  net_profit_growth: number | null;
+  /** 加权平均净资产收益率（%） */
+  roe: number | null;
+  /** 经营活动现金流净额（亿元），可为负 */
+  operating_cash_flow: number | null;
+  /** 资产负债率（%） */
+  debt_ratio: number | null;
+}
+
+/** 估值数据（某个交易日）。亏损公司 PE 为空是正常情况。 */
+export interface StockValuationMetrics {
+  symbol: string;
+  /** 估值对应的行情交易日；数据源未提供时为 null */
+  as_of_date: string | null;
+  /** PE（TTM，倍），可为负 */
+  pe: number | null;
+  /** PB（MRQ，倍） */
+  pb: number | null;
+  /** 股息率（%） */
+  dividend_yield: number | null;
+  /** 总市值（元） */
+  market_cap: number | null;
+}
+
+/** `GET /stocks/:symbol/research` 的返回体。 */
+export interface StockResearchResult {
+  stock: StockDetail;
+  quote: StockQuoteSeries;
+  /** 没有行情时为 null（技术指标是行情算出来的） */
+  technical: StockTechnicalMetrics | null;
+  /** 该股票没有财务数据时为 null */
+  financial: StockFinancialMetrics | null;
+  /** 该股票没有估值数据时为 null */
+  valuation: StockValuationMetrics | null;
+  data_status: StockResearchDataStatus;
+  data_source: StockDataSourceInfo;
+}
+
+/** 单股研究走势图默认取多少个交易日（与 Python 侧 `quote_default_days` 一致）。 */
+export const STOCK_RESEARCH_DAYS_DEFAULT = 120;
 
 /** 统一错误响应体，所有服务的错误返回都遵循该结构。 */
 export interface ApiErrorBody {

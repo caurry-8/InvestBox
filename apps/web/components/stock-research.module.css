@@ -1,0 +1,388 @@
+/* 单股研究页样式（Phase 4.1）。
+ *
+ * 沿用 InvestBox 现有视觉：深/浅色都靠 currentColor 与 color-mix 自适应，
+ * 不引入任何 UI 框架。唯一刻意写死的颜色是涨跌红绿 ——
+ * **中国市场口径：涨红跌绿**，与欧美相反。
+ */
+
+.container {
+  display: flex;
+  flex-direction: column;
+  gap: 22px;
+}
+
+/* ---------------------------------------------------------------- 头部 */
+
+.header {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding: 18px 20px;
+  border-radius: 14px;
+  border: 1px solid color-mix(in srgb, currentColor 14%, transparent);
+}
+
+.headerMain {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.name {
+  font-size: 24px;
+  font-weight: 600;
+  margin: 0;
+}
+
+.code {
+  font-size: 14px;
+  opacity: 0.6;
+  font-variant-numeric: tabular-nums;
+}
+
+.badge {
+  padding: 1px 8px;
+  border-radius: 999px;
+  border: 1px solid color-mix(in srgb, currentColor 22%, transparent);
+  font-size: 11px;
+  opacity: 0.75;
+}
+
+.headerMeta {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+}
+
+.priceBlock {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+}
+
+.price {
+  font-size: 26px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.priceUnit,
+.priceDate {
+  font-size: 13px;
+  opacity: 0.6;
+}
+
+.headerFacts {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
+  gap: 8px 18px;
+  margin: 0;
+}
+
+.headerFacts > div {
+  display: flex;
+  gap: 8px;
+  font-size: 12.5px;
+  align-items: baseline;
+}
+
+.headerFacts dt {
+  opacity: 0.55;
+  white-space: nowrap;
+}
+
+.headerFacts dd {
+  margin: 0;
+}
+
+/* ---------------------------------------------------------------- 区块 */
+
+.section {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.sectionHeader {
+  display: flex;
+  align-items: baseline;
+  gap: 12px;
+  flex-wrap: wrap;
+  justify-content: space-between;
+}
+
+.sectionTitle {
+  font-size: 13px;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  opacity: 0.5;
+  margin: 0;
+}
+
+.sectionNote {
+  font-size: 12px;
+  opacity: 0.65;
+}
+
+.groups {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+  gap: 14px;
+}
+
+.group {
+  padding: 12px 14px;
+  border-radius: 12px;
+  border: 1px solid color-mix(in srgb, currentColor 12%, transparent);
+}
+
+.groupTitle {
+  margin: 0 0 8px;
+  font-size: 12px;
+  font-weight: 600;
+  opacity: 0.55;
+}
+
+.fieldList {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 0;
+}
+
+.fieldRow {
+  display: flex;
+  justify-content: space-between;
+  gap: 14px;
+  font-size: 13px;
+}
+
+.fieldRow dt {
+  opacity: 0.65;
+}
+
+.fieldRow dd {
+  margin: 0;
+  text-align: right;
+}
+
+.value {
+  font-variant-numeric: tabular-nums;
+}
+
+/* 缺失值：明确、但不刺眼。绝不写成 0 */
+.missing {
+  font-size: 12.5px;
+  opacity: 0.5;
+  font-style: italic;
+}
+
+.empty {
+  margin: 0;
+  padding: 10px 14px;
+  border-radius: 10px;
+  border: 1px dashed color-mix(in srgb, currentColor 22%, transparent);
+  font-size: 12.5px;
+  line-height: 1.65;
+  opacity: 0.8;
+}
+
+/* ---------------------------------------------------------------- 走势图 */
+
+.chartWrap {
+  width: 100%;
+  border-radius: 12px;
+  border: 1px solid color-mix(in srgb, currentColor 12%, transparent);
+  padding: 10px 12px;
+  box-sizing: border-box;
+}
+
+.chart {
+  display: block;
+  width: 100%;
+  height: 180px;
+}
+
+/* 涨红跌绿 —— 中国市场的口径，别按欧美习惯改成绿涨红跌 */
+.lineUp {
+  fill: none;
+  stroke: #e24b4a;
+  stroke-width: 2;
+  stroke-linejoin: round;
+  stroke-linecap: round;
+  vector-effect: non-scaling-stroke;
+}
+
+.lineDown {
+  fill: none;
+  stroke: #2f9e63;
+  stroke-width: 2;
+  stroke-linejoin: round;
+  stroke-linecap: round;
+  vector-effect: non-scaling-stroke;
+}
+
+.lineFlat {
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.6;
+  opacity: 0.5;
+  vector-effect: non-scaling-stroke;
+}
+
+.areaUp {
+  fill: color-mix(in srgb, #e24b4a 12%, transparent);
+  stroke: none;
+}
+
+.areaDown {
+  fill: color-mix(in srgb, #2f9e63 12%, transparent);
+  stroke: none;
+}
+
+.chartFoot {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  font-size: 12px;
+  opacity: 0.7;
+  font-variant-numeric: tabular-nums;
+}
+
+.chartChange {
+  opacity: 1;
+}
+
+.up {
+  color: #e24b4a;
+}
+
+.down {
+  color: #2f9e63;
+}
+
+/* ---------------------------------------------------------------- 数据状态 */
+
+.overall {
+  padding: 2px 10px;
+  border-radius: 999px;
+  border: 1px solid color-mix(in srgb, currentColor 25%, transparent);
+  font-size: 12px;
+}
+
+.source {
+  margin: 0;
+  padding: 10px 14px;
+  border-radius: 10px;
+  border: 1px dashed color-mix(in srgb, currentColor 22%, transparent);
+  font-size: 12px;
+  line-height: 1.7;
+  opacity: 0.8;
+}
+
+.statusList {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.statusRow {
+  display: grid;
+  grid-template-columns: 110px 76px 1fr;
+  gap: 10px;
+  align-items: baseline;
+  padding: 7px 12px;
+  border-radius: 9px;
+  border: 1px solid color-mix(in srgb, currentColor 10%, transparent);
+  font-size: 12.5px;
+}
+
+.statusLabel {
+  font-weight: 500;
+}
+
+.statusAvailable,
+.statusPartial,
+.statusUnavailable {
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+.statusAvailable {
+  color: #2f9e63;
+}
+
+.statusPartial {
+  color: #ef9f27;
+}
+
+.statusUnavailable {
+  color: #e24b4a;
+}
+
+.statusMessage {
+  opacity: 0.65;
+  line-height: 1.55;
+}
+
+/* ---------------------------------------------------------------- 通用 */
+
+.actions {
+  display: flex;
+  gap: 16px;
+  flex-wrap: wrap;
+  align-items: center;
+}
+
+.button {
+  padding: 8px 16px;
+  border-radius: 9px;
+  border: 1px solid color-mix(in srgb, currentColor 25%, transparent);
+  background: transparent;
+  color: inherit;
+  font-size: 14px;
+  font-family: inherit;
+  cursor: pointer;
+}
+
+.button:hover {
+  border-color: color-mix(in srgb, currentColor 50%, transparent);
+}
+
+.link {
+  font-size: 13px;
+  opacity: 0.75;
+  text-decoration: none;
+}
+
+.link:hover {
+  opacity: 1;
+  text-decoration: underline;
+}
+
+.hint {
+  font-size: 13px;
+  opacity: 0.65;
+}
+
+.error {
+  padding: 12px 16px;
+  border-radius: 10px;
+  border: 1px solid color-mix(in srgb, #e24b4a 55%, transparent);
+  color: #e24b4a;
+  font-size: 13.5px;
+  line-height: 1.7;
+}
+
+.footnote {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.65;
+  opacity: 0.55;
+}

@@ -1,12 +1,8 @@
 "use client";
 
-import type {
-  ApiErrorBody,
-  StockDetail,
-  StockSearchHit,
-  StockSearchResult,
-} from "@investbox/shared";
-import { EXCHANGE_LABELS, LIST_STATUS_LABELS } from "@investbox/shared";
+import type { ApiErrorBody, StockSearchResult } from "@investbox/shared";
+import { EXCHANGE_LABELS } from "@investbox/shared";
+import Link from "next/link";
 import { useCallback, useEffect, useRef, useState } from "react";
 
 import styles from "./stock-search.module.css";
@@ -33,11 +29,16 @@ async function readErrorMessage(response: Response): Promise<string> {
   return `请求失败（HTTP ${response.status}）`;
 }
 
+/**
+ * 股票搜索。
+ *
+ * 点击某条结果进入单股研究页（`/stocks/{symbol}`）—— 用 `<Link>` 而不是
+ * 自己 `router.push`：这样中键新开标签、右键复制链接、键盘导航都是浏览器
+ * 原生的行为，不必自己实现一遍。
+ */
 export function StockSearch() {
   const [query, setQuery] = useState("");
   const [state, setState] = useState<SearchState>({ kind: "idle" });
-  const [selected, setSelected] = useState<StockDetail | null>(null);
-  const [selectError, setSelectError] = useState<string | null>(null);
 
   // 只接受最后一次请求的结果，避免快速输入时旧响应覆盖新结果
   const requestId = useRef(0);
@@ -85,24 +86,6 @@ export function StockSearch() {
     return () => clearTimeout(timer);
   }, [query, search]);
 
-  const selectStock = useCallback(async (hit: StockSearchHit) => {
-    setSelectError(null);
-    setSelected(null);
-
-    try {
-      const response = await fetch(`${API_BASE_URL}/stocks/${hit.symbol}`);
-      if (!response.ok) {
-        setSelectError(await readErrorMessage(response));
-        return;
-      }
-
-      const body = (await response.json()) as { item: StockDetail };
-      setSelected(body.item);
-    } catch {
-      setSelectError("获取股票详情失败，请稍后重试。");
-    }
-  }, []);
-
   const dataSource = state.kind === "ready" ? state.result.data_source : null;
 
   return (
@@ -138,13 +121,13 @@ export function StockSearch() {
       ) : null}
 
       {state.kind === "ready" && state.result.count > 0 ? (
-        <ul className={styles.results}>
+        <ul className={styles.results} data-testid="search-results">
           {state.result.items.map((hit) => (
             <li key={`${hit.market}-${hit.symbol}`}>
-              <button
-                type="button"
+              <Link
                 className={styles.resultItem}
-                onClick={() => void selectStock(hit)}
+                href={`/stocks/${encodeURIComponent(hit.symbol)}`}
+                aria-label={`查看 ${hit.name} 的单股研究`}
               >
                 <span className={styles.resultMain}>
                   <span className={styles.resultName}>{hit.name}</span>
@@ -157,64 +140,16 @@ export function StockSearch() {
                 {hit.full_name ? (
                   <span className={styles.resultFullName}>{hit.full_name}</span>
                 ) : null}
-              </button>
+              </Link>
             </li>
           ))}
         </ul>
       ) : null}
 
-      {selectError ? (
-        <p className={styles.error} role="alert">
-          {selectError}
-        </p>
-      ) : null}
-
-      {selected ? (
-        <div className={styles.selected} data-testid="selected-stock">
-          <h3 className={styles.selectedTitle}>
-            {selected.name}
-            <span className={styles.selectedCode}>{selected.ts_code}</span>
-          </h3>
-          <dl className={styles.detailList}>
-            <div>
-              <dt>公司全称</dt>
-              <dd>{selected.full_name ?? "—"}</dd>
-            </div>
-            <div>
-              <dt>交易所</dt>
-              <dd>{EXCHANGE_LABELS[selected.exchange] ?? selected.exchange}</dd>
-            </div>
-            <div>
-              <dt>市场</dt>
-              <dd>{selected.market}</dd>
-            </div>
-            <div>
-              <dt>货币</dt>
-              <dd>{selected.currency}</dd>
-            </div>
-            <div>
-              <dt>上市状态</dt>
-              <dd>{LIST_STATUS_LABELS[selected.status] ?? selected.status}</dd>
-            </div>
-            <div>
-              <dt>拼音</dt>
-              <dd>{selected.pinyin ?? "—"}</dd>
-            </div>
-            <div>
-              <dt>拼音首字母</dt>
-              <dd>{selected.pinyin_initials ?? "—"}</dd>
-            </div>
-            <div>
-              <dt>常用简称</dt>
-              <dd>{selected.aliases.length > 0 ? selected.aliases.join("、") : "—"}</dd>
-            </div>
-          </dl>
-          <p className={styles.selectedHint}>已选择该股票。行情、财务与指标属于后续阶段。</p>
-        </div>
-      ) : null}
-
       {state.kind === "ready" && state.result.count > 0 ? (
-        <p className={styles.footnote}>共 {state.result.count} 条结果，已按匹配程度排序。</p>
+        <p className={styles.footnote}>
+          共 {state.result.count} 条结果，已按匹配程度排序。点击任意一条查看单股研究。
+        </p>
       ) : null}
     </section>
   );

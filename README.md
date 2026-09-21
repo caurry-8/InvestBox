@@ -2,7 +2,7 @@
 
 AI 股票研究与智能选股平台。
 
-- **当前阶段：Phase 3.2 — 自然语言的「解析 → 确认 → 执行」用户闭环。**
+- **当前阶段：Phase 4.1 — 单股研究页（`/stocks/{symbol}`）。**
 - **当前市场：仅 A 股（CN）**，港股 / 美股为后续扩展预留（数据模型已支持）。
 - **核心方向**：智能选股、财务分析、技术分析、估值、风险识别、AI 研究。
 
@@ -10,6 +10,7 @@ AI 股票研究与智能选股平台。
 > - 股票基础信息：真实数据源（Tushare）尚未连接，当前使用本地样本数据（56 只）。
 > - 日线行情：真实行情源尚未连接，当前使用**人工生成的样本行情**（5 只 × 30 个交易日）。
 > - 财务数据：真实财务源尚未连接，当前使用**人工编造的样本财务数据**（5 只，同一报告期）。
+> 估值数据：真实估值源尚未连接，当前使用**人工编造的样本估值数据**（5 只，同一交易日）。
 > - `universe=mock`：**人工编造的模拟数据**（16 只），既不是真实财务数据，也不是实时行情。
 >
 > 所有数据都会在接口响应里明确标记（`data_source.is_live` / `kind`），
@@ -20,8 +21,12 @@ AI 股票研究与智能选股平台。
 > - `universe=a_share`：有行情算出的技术指标、真实财务数据与真实估值数据（三路能力）
 >   → 财务 / 估值 / 技术三域条件都能正常执行；支撑位 / 压力位仍是 `UNSUPPORTED_CONDITION`
 >
-> 技术指标与财务数据都**未对外提供接口**，技术指标也**未做复权**（`price_basis = raw`）。
+> 技术指标**未做复权**（`price_basis = raw`）。
 > 两个股票池都没有的数据（支撑位 / 压力位）在校验阶段就被 `UNSUPPORTED_CONDITION` 拦下。
+>
+> 单股研究页（`/stocks/{symbol}`）会同时呈现四类数据，并在页面底部**逐域**说明
+> 「哪些可用、哪些不可用、为什么」；缺数据的字段显示为「暂无数据」，
+> 不会用 0 顶替，也不会让整页打不开。
 >
 > 自然语言解析默认走确定性词表（`SCREENING_PARSER=mock`，不调用任何大模型）；
 > 配置 `SCREENING_PARSER=llm` 后会调用 OpenAI 兼容的模型服务。
@@ -129,7 +134,7 @@ ScreeningEngine 的 AND / OR / NOT 语义、不新增数据源、不做 UI 改�
 新增测试 112 个（LLM 解析 107 + 装配 5），全部通过；pytest 总数 1168 → 1280。
 Node API 新增 2 条透传测试，总数 36 → 38。
 
-**Phase 3.2（当前）**：把上面那条链路接成**用户闭环** ——
+**Phase 3.2**：把上面那条链路接成**用户闭环** ——
 「解析」与「执行」明确分成两步，**用户确认是执行筛选的必要步骤**：
 
 ```text
@@ -169,9 +174,38 @@ Parser（mock / llm，由服务端 SCREENING_PARSER 决定）
 
 新增测试 82 个（Web 80 + API 2），全部通过；Web 测试 25 → 105，Node API 38 → 40。
 
-**尚未包含**：AI 结果解释、风险分析、股票详情页、研究报告、自动推荐、
-回测、买卖信号、财务趋势形态（`revenue_trend` / `net_profit_trend` / `roe_trend`）、
-支撑位 / 压力位、综合评分、新闻公告、港股 / 美股数据、财务与行情落库。
+**Phase 4.1（当前）**：单股研究页 —— 把**已经有**的数据变成一页可用的研究页。
+
+```text
+股票搜索 → 点击某只股票 → /stocks/{symbol}
+```
+
+- 新增 `GET /stocks/{symbol}/research`：一次返回股票基础信息、日线行情
+  （含最新一根与完整序列）、技术指标、财务、估值，以及**逐域的 data_status**；
+- **只装配，不新增计算**：技术指标复用 `app.indicators.compute_technical_metrics`，
+  财务 / 估值分别复用既有的 `FinancialProvider` / `ValuationProvider`；
+  没有复制任何计算逻辑（有一条测试逐字段比对接口结果与直接调用指标层的结果）；
+- **局部不可用不影响整体**：某一域拿不到数据时接口仍返回 200，
+  该域在 `data_status` 里标成 `unavailable`，数值为 `null` ——
+  「财务源没配置」不会表现成「这只股票打不开」；
+- **缺失一律 `null`，绝不用 `0` 顶替**；前端把它们统一显示为「暂无数据」，
+  而真正的 `0` 照常显示为 0（两条规则都有测试守住）；
+- 新增页面 `/stocks/[symbol]`：股票头部 → 财务概览（盈利能力 → 成长能力 →
+  现金流 → 风险）→ 估值 → 技术状态 → 股价走势折线图 → 数据状态；
+- 走势图只画「日期 + 收盘价」：不做 K 线、不做复权、不做缩放、不叠加指标；
+  **涨红跌绿**（中国市场口径）；
+- 搜索结果的点击目标改为单股研究页（复用现有搜索组件，没有另写一套）；
+- 当前数据源不提供行业字段，页面明说「暂未收录」，**不编造一个行业**。
+
+本阶段不新增数据库、不引入新数据源、不改技术指标算法、不改 ScreeningEngine /
+DSL / 自然语言确认逻辑，也不做评分、排名、预测或买卖建议。
+
+新增测试 102 个（Python 38 + Web 53 + API 8 + 其他 3），全部通过；
+pytest 1280 → 1318，Web 105 → 158，Node API 40 → 48。
+
+**尚未包含**：AI 研究结论、风险分析、评分 / 排名 / 预测、买卖信号、
+财务趋势形态（`revenue_trend` / `net_profit_trend` / `roe_trend`）、
+支撑位 / 压力位、K 线 / 复权、新闻公告、港股 / 美股数据、财务与行情落库。
 
 ---
 
@@ -195,12 +229,17 @@ InvestBox/
 ├─ apps/
 │  ├─ web/                          # Next.js 前端
 │  │  ├─ app/                       # App Router 页面
+│  │  │  ├─ page.tsx                # 首页：股票搜索
+│  │  │  ├─ screening/page.tsx      # 智能选股（自然语言 → 确认 → 结果）
+│  │  │  └─ stocks/[symbol]/page.tsx  # 单股研究页（Phase 4.1）
 │  │  ├─ components/                # 客户端组件（渲染 + 请求）
-│  │  │  ├─ stock-search.tsx        # 股票搜索界面
+│  │  │  ├─ stock-search.tsx        # 股票搜索界面（点击进入单股研究）
+│  │  │  ├─ stock-research.tsx      # 单股研究页（Phase 4.1）
 │  │  │  └─ screening-builder.tsx   # 智能选股：输入 → AI 理解 → 确认 → 结果
 │  │  └─ lib/                       # 可独立测试的纯逻辑（不依赖 React）
 │  │     ├─ screening-rule.ts       # 编辑器行 ↔ Screening DSL 的转换
-│  │     └─ screening-flow.ts       # 解析/确认/执行的 reducer 与守卫（Phase 3.2）
+│  │     ├─ screening-flow.ts       # 解析/确认/执行的 reducer 与守卫（Phase 3.2）
+│  │     └─ stock-research.ts       # 单股研究的展示逻辑与走势图（Phase 4.1）
 │  └─ api/                          # Node.js API 服务
 │     ├─ src/
 │     │  ├─ index.ts                # 进程入口（监听 / 优雅退出）
@@ -226,6 +265,9 @@ InvestBox/
 │     │  │  ├─ stock.py             # 股票领域模型
 │     │  │  ├─ quote.py             # 日线行情领域模型（Phase 2B-1）
 │     │  │  └─ financial.py         # 财务领域模型（Phase 2B-4A）
+│     │  ├─ research/              # 单股研究装配（Phase 4.1）
+│     │  │  ├─ models.py           # StockResearch + 逐域 data_status
+│     │  │  └─ service.py          # collect_research：取数 + 隔离 + 汇总
 │     │  ├─ datasource/
 │     │  │  ├─ base.py              # StockProvider 抽象 + 数据源状态
 │     │  │  ├─ local.py             # 本地样本股票数据源
@@ -332,6 +374,7 @@ cd services/analysis && source .venv/Scripts/activate \
 ```
 
 - 前端首页（股票搜索）：<http://localhost:3000>
+- 单股研究页：<http://localhost:3000/stocks/600519>（首页搜索后点击任意结果即可进入）
 - 智能选股：<http://localhost:3000/screening>
 - 分析服务交互式文档：<http://localhost:8000/docs>
 - 数据库（可选）：`docker compose up -d postgres`
@@ -367,6 +410,7 @@ cd services/analysis && source .venv/Scripts/activate \
 | --- | --- |
 | `lib/screening-rule.ts` | 编辑器行 ↔ Screening DSL 的转换（取值类型、between、嵌套能否无损展开） |
 | `lib/screening-flow.ts` | 工作流状态机：解析 → 待确认 → 执行；守卫 `canRun`；错误文案；规则递归展示 |
+| `lib/stock-research.ts` | 单股研究的展示逻辑：缺失值文案、字段分组、走势图点位、加载状态、样式完整性 |
 
 `lib/screening-flow.ts` 存在的理由值得单独说：**「没确认就不执行」这件事靠肉眼看页面
 是看不出问题的**。它把 `fetch` 作为参数注入，测试用一个只记录调用的假实现
@@ -468,6 +512,7 @@ QUOTE_MAX_DAYS=1000       # 单次请求的交易日上限
 | `GET /stocks/search?q=茅台&limit=20` | 搜索。`q` 必填（空值返回 400），`limit` 取 0-50 |
 | `GET /stocks/:symbol` | 按代码取详情，支持 `600519` / `600519.SH` / `SH600519` |
 | `GET /stocks/:symbol/daily` | 日线行情，见下文「日线行情」 |
+| `GET /stocks/:symbol/research` | 单股研究数据，见下文「单股研究页」 |
 
 统一错误结构（所有服务一致，对应 `ApiErrorBody`）：
 
@@ -1834,6 +1879,97 @@ ANALYSIS_TIMEOUT_MS=5000          # 其余接口的通用超时
 ANALYSIS_PARSE_TIMEOUT_MS=45000   # /screening/parse 专用，必须 > LLM_TIMEOUT
 ```
 
+---
+
+## 单股研究页（Phase 4.1）
+
+```text
+股票搜索（首页）→ 点击某一条结果 → /stocks/{symbol}
+```
+
+把**已经有**的数据装成一页：不新增数据源、不新增数据库、不复制任何计算逻辑。
+
+### 接口
+
+```http
+GET /stocks/{symbol}/research?days=120
+```
+
+```json
+{
+  "stock":     { "symbol": "600519", "ts_code": "600519.SH", "name": "贵州茅台", "...": "..." },
+  "quote":     { "count": 30, "latest": { "trade_date": "2026-09-18", "close": 1578.09 }, "items": [] },
+  "technical": { "ma20": 1530.2, "ma60": null, "rsi": 57.13, "macd": null, "...": "..." },
+  "financial": { "report_period": "2026-06-30", "roe": 18.6, "debt_ratio": 21.3 },
+  "valuation": { "as_of_date": "2026-09-19", "pe": 24.5, "pb": 8.1 },
+  "data_status": { "overall": "partial", "domains": [ "..." ] },
+  "data_source": { "provider": "local-seed+...", "is_live": false, "message": "..." }
+}
+```
+
+`days`（1-1000，默认 120）同时决定走势图的点数与技术指标能算到哪一步 ——
+**它不是指标参数**：MA20 / MA60 / MACD(12-26-9) / RSI14 的窗口写死在指标层里。
+
+### 复用，不复制
+
+| 数据块 | 来源 | 说明 |
+| --- | --- | --- |
+| 行情 | `QuoteProvider` | 与 `/stocks/{symbol}/daily` 同一路 |
+| 技术指标 | `app.indicators.compute_technical_metrics` | **不在研究模块里另算一套** |
+| 财务 | `FinancialProvider` | 与筛选股票池同一路 |
+| 估值 | `ValuationProvider` | 与筛选股票池同一路 |
+
+「没复制计算逻辑」有一条测试守着：把接口返回的技术字段与**直接调用指标层**
+算出的结果逐字段比对，哪天有人在研究模块里「顺手」重写一份 MA，这里立刻会失败。
+
+### 缺数据时到底显示什么
+
+这是本页最容易做错的地方，所以规则写得比较死：
+
+| 情况 | 接口 | 页面 |
+| --- | --- | --- |
+| 该字段没有值（PE 缺失、MA60 因 K 线不足无值） | `null` | 该行显示「暂无数据」，其他行照常 |
+| 整个域没有数据（没有财报 / 没有估值 / 没有行情） | 该块为 `null`，域状态 `unavailable` | 区块显示空状态说明 |
+| 拿到了数据但缺一部分字段 | 域状态 `partial` | 状态标签显示「数据不足」+ 具体缺哪一项 |
+| 数据源请求失败 / 未配置 | 域状态 `unavailable` + 失败原因 | 「数据不可用」+ 原因原文 |
+
+三条硬规矩：
+
+1. **缺失一律 `null`，绝不用 `0` 顶替。** `PE: null` 与 `PE: 0` 是两件完全不同的事，
+   后者是在替数据源编一个数字。前端同理：真正的 `0` 照常显示成 0，
+   不会因为 falsy 就被当成缺数据（两条都有测试）。
+2. **数据不足 ≠ 数据不可用。** 30 根 K 线导致 MA60 没有值，与「行情源整个挂掉」
+   对用户的含义完全不同，所以状态分成三级。
+3. **没有的字段不编。** 当前数据源不提供行业，页面就写「暂未收录（当前数据源不提供
+   行业字段）」，不猜一个行业填进去。
+
+### 局部不可用不影响整体
+
+任何一个数据域出问题，接口仍然返回 200：
+
+- 不抛异常把整页打成 503 ——「财务源没配置」不该表现成「这只股票打不开」；
+- 不用 `0` 或样本数据顶替 —— 那是编数据；
+- 在 `data_status` 里如实标注该域，数值保持 `null`。
+
+> 「不做降级」与「不整体失败」是两件事：不做降级指的是**不拿假的顶替真的**；
+> 局部不可用就明确说局部不可用，恰恰是诚实的做法。
+
+### 页面结构
+
+| 区块 | 内容 |
+| --- | --- |
+| 股票头部 | 名称 / 代码 / 市场 / 交易所 / 上市状态 / 最新价与交易日 / 公司全称 / 行业（暂未收录） |
+| 财务概览 | 按 **盈利能力 → 成长能力 → 现金流 → 风险** 分组，附报告期 |
+| 估值 | PE / PB / 股息率 / 总市值（展示为亿元）+ 估值时点 |
+| 技术状态 | MA20 / MA60、MACD DIF / DEA / 柱、RSI14、成交量与均量、趋势与交叉事件 + 计算依据 |
+| 股价走势 | 收盘价折线（日期 + 收盘价，未复权）。不做 K 线、不做缩放、不叠加指标 |
+| 数据状态 | 数据来源 + 是否真实在线数据 + 逐域可用性说明 |
+
+走势图用原生 SVG 画（没有引入图表库）；**涨红跌绿**是中国市场口径，
+与国际习惯相反，所以颜色是刻意写死的。
+
+本页不含评分、排名、预测，也不给任何买入 / 卖出建议。
+
 ### 模拟数据
 
 筛选指标来自 `services/analysis/app/screening/data/mock_metrics.json`，
@@ -2041,6 +2177,25 @@ Node API 层原样透传这些状态码与错误码（`apps/api/src/services/ana
     - **不要**为了这个流程引入状态管理库或 UI 框架：一个页面级 reducer 就够。
     - `/screening/parse` 的代理超时必须独立配置（`ANALYSIS_PARSE_TIMEOUT_MS`），
       且大于 `LLM_TIMEOUT`；否则 llm 模式会在代理层被静默掐断。
+18. **单股研究页**（Phase 4.1）：
+    - **只装配，不新增计算。** 技术指标的唯一来源是
+      `app.indicators.compute_technical_metrics`；财务 / 估值分别走各自的 Provider。
+      在研究模块里重写一份 MA 或直接读数据集都是回归。
+    - **局部不可用不影响整体。** 某个数据域拿不到数据时，接口仍返回 200，
+      该域在 `data_status` 里标成 `unavailable` 并带上失败原因；
+      不要为「某个源挂了」把整页打成 503。
+    - **缺失一律 `null`，绝不用 `0` 顶替。** 后端与前端各守一遍：
+      后端不写 `0`，前端把 `null` 显示成「暂无数据」。反过来，
+      真正的 `0` 必须照常显示 —— 别为了「缺数据要好看」把 0 也吞掉。
+    - **数据不足（`partial`）与数据不可用（`unavailable`）必须分开。**
+      K 线不足导致 MA60 没有值，与行情源挂掉，是两件完全不同的事。
+    - **没有的字段不编。** 数据源不提供行业就不要显示行业；
+      要在页面上明说「暂未收录」，而不是留空或猜一个。
+    - 展示逻辑（缺失值文案、字段分组、走势图点位、加载状态）放
+      `apps/web/lib/stock-research.ts`，组件只负责渲染与请求。
+    - 走势图**只画日期 + 收盘价**：不做 K 线、不做复权、不做缩放、不叠加指标。
+      颜色用**涨红跌绿**（中国市场口径，与欧美相反）。
+    - 本页**不含**评分、排名、预测或任何买入 / 卖出建议。
 
 ### 后续阶段的扩展位置
 
@@ -2048,17 +2203,19 @@ Node API 层原样透传这些状态码与错误码（`apps/api/src/services/ana
 | --- | --- |
 | 估值趋势（`pe_trend` / `pe_band` 等）| 新接口或本地缓存能拿到多个交易日序列后接入；**不要**在估值 Provider 之外拼接序列 |
 | 复权处理（前复权 / 后复权） | 行情层之上新增独立模块；**不要**改 `DailyQuote` 的语义，也不要改指标算法 |
-| 批量取数 / 行情缓存 / 落库 | 实现新的 `ScreeningUniverseProvider` 并在 `app/screening/universes/__init__.py` 登记；**不要**把取数逻辑写进路由或执行器 |
-| 指标对外接口 | 届时再新增路由；**不要**为了测试而扩 API（单元测试足够） |
-| KDJ / 支撑压力位等新指标 | 加在 `app/indicators/series.py` + `technical.py`，同步 `TechnicalMetrics`、适配层映射与门槛文档 |
+| 单股研究新增数据块（例如行业 / 新闻） | 先在领域模型与 Provider 里把数据取到，再在 `app/research/service.py` 加一块 + `data_status` 一条；**不要**在路由里直接取数 |
+| 研究页的 K 线 / 缩放 / 指标叠加 | 独立组件，**不要**把 `lib/stock-research.ts` 的 `buildPriceChart` 改成「顺便支持 K 线」 |
+| 批量取数 / 行情缓存 / 落库 | 实现新的 `ScreeningUniverseProvider` 并在 `app/screening/universes/__init__.py` 登记；研究页同样走 Provider，**不要**为了「少几次请求」把 `collect_research` 改成并发或直连数据库 |
+| 指标对外接口 | 单股研究已经复用指标层，**不要**再为它开一个只算指标的接口 |
+| KDJ / 支撑压力位等新指标 | 加在 `app/indicators/series.py` + `technical.py`，同步 `TechnicalMetrics`、适配层映射、`app/research/service.py` 的核心字段清单与门槛文档 |
 | 趋势形态判断（需要历史序列） | 建议在指标层就算成枚举再交给筛选引擎，不要让序列进入执行器 |
-| 综合评分 | 新增独立模块，**不要**混进 `engine.py` |
+| 综合评分 | 新增独立模块，**不要**混进 `engine.py`，也**不要**加进单股研究页 |
 | 解析结果展示成自然语言摘要 | 扩展 `lib/screening-flow.ts` 的 `describeRule`；**不要**把 DSL JSON 丢给用户 |
 | 更换模型服务商 | 实现新的 `LLMTransport`，在 `deps.create_screening_parser` 装配；**不要**把 HTTP 逻辑写进 `llm.py` |
 | 新增自然语言解析器 | 继承 `ScreeningParser`，在 `deps.create_screening_parser` 注册并给 `SCREENING_PARSER` 加取值 |
 | Prompt 调整 | 改 `app/screening/parser/prompt.py`；**不要**把字段清单手写进去（必须由注册表生成），否则会与 `fields.py` 漂移 |
 | 解析结果持久化 / 分享 | 存 `normalized_rule` 而不是原文；**不要**存模型输出，否则没法复现当时的规则 |
-| 筛选结果持久化 / 股票详情页 | `database/init/` 迁移脚本 + `apps/web/app/` 新路由 |
+| 筛选结果 / 研究结果持久化 | `database/init/` 迁移脚本 + 新增 Provider；**不要**把缓存写进路由 |
 | PEG / PS / EV/EBITDA / DCF / FCF / 行业估值 / 同业比较 | 各自属于独立阶段：先确认数据源口径 + 计算需求，再决定放 Provider 还是 Adapter |
 
 ---
