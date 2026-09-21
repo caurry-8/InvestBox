@@ -15,6 +15,7 @@ import type {
 import { SCREENING_UNIVERSES } from "@investbox/shared";
 import { Router } from "express";
 
+import { config } from "../config.js";
 import { requestAnalysis } from "../services/analysis-client.js";
 
 export const screeningRouter = Router();
@@ -102,6 +103,9 @@ screeningRouter.post("/screening/parse", async (req, res) => {
   const result = await requestAnalysis<ScreeningParseResult>("/screening/parse", {
     method: "POST",
     body: { ...body, text },
+    // llm 模式下这个接口要等一次真实模型调用（默认 LLM_TIMEOUT=30s），
+    // 用统一的 5 秒超时会让所有 LLM 解析都在代理层被掐断。
+    timeoutMs: config.analysis.parseTimeoutMs,
   });
   res.json(result);
 });

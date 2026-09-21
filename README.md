@@ -2,7 +2,7 @@
 
 AI 股票研究与智能选股平台。
 
-- **当前阶段：Phase 3.1 — LLM Screening Parser（自然语言 → DSL → Validator）。**
+- **当前阶段：Phase 3.2 — 自然语言的「解析 → 确认 → 执行」用户闭环。**
 - **当前市场：仅 A 股（CN）**，港股 / 美股为后续扩展预留（数据模型已支持）。
 - **核心方向**：智能选股、财务分析、技术分析、估值、风险识别、AI 研究。
 
@@ -40,6 +40,10 @@ Phase 3.1 起自然语言解析可以走真实 LLM（`SCREENING_PARSER=llm`）�
 但**边界没有任何松动**：模型只输出 Screening DSL，
 输出结果与用户手写规则走**同一个** `ScreeningValidator`，
 执行仍然完全由确定性引擎完成。模型接触不到股票池、行情、财务或估值数据。
+
+Phase 3.2 补上另一条同样重要的边界：**解析 ≠ 执行**。
+解析成功只是把「我理解成了什么」摆给用户看，
+真正调用 `/screening/run` 必须由用户点「确认并执行」触发。
 
 技术指标同样如此：全部由确定性算法算出，不含任何模型成分。
 
@@ -96,7 +100,7 @@ ScreeningEngine 的 AND / OR / NOT 语义、不新增数据源、不做 UI 改�
 新增测试 97 个，全部通过；pytest 总数 1071 → 1168。该阶段**未发现需要修改
 的功能性 bug**，仅补充验收测试与文档。
 
-**Phase 3.1（当前）**：LLM Screening Parser —— 第一条真正跑起来的 AI 链路，
+**Phase 3.1**：LLM Screening Parser —— 第一条真正跑起来的 AI 链路，
 但 AI **永远停在 Screening DSL 这一层**：
 
 ```text
@@ -119,16 +123,55 @@ ScreeningEngine 的 AND / OR / NOT 语义、不新增数据源、不做 UI 改�
   **绝不自行编造用户没说的阈值**；
 - `/screening/parse` 的响应 schema 未变，前端零改动。
 
-本阶段**只做 Parser**：不执行筛选、不自动 run、不产生评分 / 推荐 / 买卖建议，
+该阶段**只做 Parser**：不执行筛选、不自动 run、不产生评分 / 推荐 / 买卖建议，
 仍然没有接触任何股票数据。
 
 新增测试 112 个（LLM 解析 107 + 装配 5），全部通过；pytest 总数 1168 → 1280。
 Node API 新增 2 条透传测试，总数 36 → 38。
 
-**尚未包含**：解析结果 → 用户确认 → 自动执行（Phase 3.2）、
-财务趋势形态（`revenue_trend` / `net_profit_trend` / `roe_trend`）、
-支撑位 / 压力位、综合评分、买卖建议、AI 信号解释、新闻公告、
-回测、投资组合、港股 / 美股数据、财务与行情落库。
+**Phase 3.2（当前）**：把上面那条链路接成**用户闭环** ——
+「解析」与「执行」明确分成两步，**用户确认是执行筛选的必要步骤**：
+
+```text
+自然语言
+   ↓
+Parser（mock / llm，由服务端 SCREENING_PARSER 决定）
+   ↓
+展示 AI 理解的结构化条件（递归展开，不给用户看 JSON）
+   ↓
+用户确认  ←── 关键：到这里为止一条 /screening/run 请求都没有发出去
+   ↓
+确定性筛选（复用解析出来的那份 rule，不重新问模型）
+   ↓
+结果（统计口径 + 匹配股票 + 逐条判断）
+```
+
+- 新增 `apps/web/lib/screening-flow.ts`：工作流的**纯逻辑**（reducer + 守卫 +
+  错误文案 + 规则递归展示 + 请求封装）。抽出来的理由和 `screening-rule.ts`
+  一样 —— 「没确认就不执行」这件事靠肉眼看页面是看不出问题的，
+  必须能用单元测试直接断言「某个时刻发出了几个请求」；
+- `apps/web/components/screening-builder.tsx` 重组为四个区域：
+  **输入区 → AI 理解区 → 手动调整（可选）→ 结果区**；
+- **不确认就不执行**：解析成功只是进入 `needs_confirmation`，
+  此时没有任何 `/screening/run` 请求；只有点击「确认并执行」才执行；
+- **改输入即作废**：输入一变，之前解析出来的规则立刻失效，
+  不能拿着 A 的规则去跑 B 的输入；
+- **执行复用解析结果**：执行时直接用 `parseResult.rule`，不会重新过一遍模型 ——
+  同一句话重复解析可能得到不同规则，「我确认的到底是哪条」必须唯一；
+- 错误分两层展示（解析类 503 / 执行类），全部转成中文可读提示，
+  不做 stack trace 透出；
+- 顺带修掉一个**集成层的隐形 bug**：Node 代理的通用超时是 5 秒，
+  而 `LLM_TIMEOUT` 默认 30 秒 —— llm 模式下所有解析都会在代理层被掐断。
+  现在 `/screening/parse` 走独立的 `ANALYSIS_PARSE_TIMEOUT_MS`（默认 45 秒）。
+
+本阶段前端零外部依赖（没有引入状态管理库或 UI 框架），
+后端只改了代理超时配置与阶段标识。
+
+新增测试 82 个（Web 80 + API 2），全部通过；Web 测试 25 → 105，Node API 38 → 40。
+
+**尚未包含**：AI 结果解释、风险分析、股票详情页、研究报告、自动推荐、
+回测、买卖信号、财务趋势形态（`revenue_trend` / `net_profit_trend` / `roe_trend`）、
+支撑位 / 压力位、综合评分、新闻公告、港股 / 美股数据、财务与行情落库。
 
 ---
 
@@ -154,9 +197,10 @@ InvestBox/
 │  │  ├─ app/                       # App Router 页面
 │  │  ├─ components/                # 客户端组件（渲染 + 请求）
 │  │  │  ├─ stock-search.tsx        # 股票搜索界面
-│  │  │  └─ screening-builder.tsx   # 筛选器原型（条件编辑 + 结果解释）
-│  │  └─ lib/                       # 可独立测试的纯逻辑
-│  │     └─ screening-rule.ts       # 编辑器行 ↔ Screening DSL 的转换
+│  │  │  └─ screening-builder.tsx   # 智能选股：输入 → AI 理解 → 确认 → 结果
+│  │  └─ lib/                       # 可独立测试的纯逻辑（不依赖 React）
+│  │     ├─ screening-rule.ts       # 编辑器行 ↔ Screening DSL 的转换
+│  │     └─ screening-flow.ts       # 解析/确认/执行的 reducer 与守卫（Phase 3.2）
 │  └─ api/                          # Node.js API 服务
 │     ├─ src/
 │     │  ├─ index.ts                # 进程入口（监听 / 优雅退出）
@@ -288,7 +332,7 @@ cd services/analysis && source .venv/Scripts/activate \
 ```
 
 - 前端首页（股票搜索）：<http://localhost:3000>
-- 筛选器原型：<http://localhost:3000/screening>
+- 智能选股：<http://localhost:3000/screening>
 - 分析服务交互式文档：<http://localhost:8000/docs>
 - 数据库（可选）：`docker compose up -d postgres`
 
@@ -317,8 +361,17 @@ cd services/analysis && source .venv/Scripts/activate \
 ### 前端逻辑要可测
 
 把纯逻辑放在 `apps/web/lib/`，组件只负责渲染与请求。
-`lib/screening-rule.ts` 就是「编辑器行 ↔ Screening DSL」的转换逻辑，
 用 Node 内置 `node:test` 测试，不引入 vitest / jest。
+
+| 模块 | 职责 |
+| --- | --- |
+| `lib/screening-rule.ts` | 编辑器行 ↔ Screening DSL 的转换（取值类型、between、嵌套能否无损展开） |
+| `lib/screening-flow.ts` | 工作流状态机：解析 → 待确认 → 执行；守卫 `canRun`；错误文案；规则递归展示 |
+
+`lib/screening-flow.ts` 存在的理由值得单独说：**「没确认就不执行」这件事靠肉眼看页面
+是看不出问题的**。它把 `fetch` 作为参数注入，测试用一个只记录调用的假实现
+驱动整条流程，直接断言「某个时刻到底发了几个请求、发的是哪个」——
+这类断言才真正锁住了行为，而「按钮是灰的」只是一次肉眼观察。
 
 ---
 
@@ -1684,6 +1737,103 @@ LLM_TIMEOUT=30
 `LLM_BASE_URL` 是 OpenAI 兼容协议的地址（不含 `/chat/completions`），
 可以指向 DeepSeek、OpenAI 或任何自建网关。
 
+---
+
+## 确认式筛选流程（Phase 3.2）
+
+前端把上面那条解析链路接成了用户闭环。核心约束只有一句：
+
+> **解析和运行是两个明确的步骤；用户确认是执行筛选的必要步骤。**
+
+```text
+┌──────────────────────────────────────────────┐
+│ ① 输入区                                      │
+│   用自然语言描述你的筛选条件                    │
+│   「ROE 大于 15，PE 低于 30，MA20 高于 MA60」   │
+│   [股票池 ▾]  [解析筛选条件]                    │
+└──────────────────────────────────────────────┘
+                    ↓ POST /screening/parse
+┌──────────────────────────────────────────────┐
+│ ② AI 理解区                      徽标：待确认  │
+│   指标  条件  数值                             │
+│   ROE   ≥    15%                              │
+│   PE    <    30倍                              │
+│   MA20  >    MA60                             │
+│   逻辑关系：且                                 │
+│   —— 以上是 AI 的理解结果，还没有执行任何筛选    │
+│   [确认并执行]  [填入下方条件（可微调）]         │
+└──────────────────────────────────────────────┘
+                    ↓ 只有点了「确认并执行」才发生
+        POST /screening/run（复用解析出来的 rule，不重新问模型）
+                    ↓
+┌──────────────────────────────────────────────┐
+│ ③ 结果区                                      │
+│   股票池 / 股票总数 / 参与计算 /               │
+│   数据不足 / 数据不可用 / 匹配数量              │
+│   + 匹配股票明细（名称 + 代码 + 逐条实际值）    │
+└──────────────────────────────────────────────┘
+```
+
+### 四条不会松动的规则
+
+| 规则 | 为什么 |
+| --- | --- |
+| **解析成功不发 `/screening/run`** | 解析只代表「我理解成了什么」，不代表用户想执行。没有这一步，用户会在不知情的情况下拿到一批自己没要过的股票 |
+| **改输入即作废** | 用户把输入从 A 改成 B 之后，A 的规则必须失效。否则「我确认的」和「我输入框里的」是两回事 |
+| **执行复用解析结果** | 执行时直接用 `parseResult.rule`，不会重新过一遍模型 —— 同一句话重复解析可能得到不同规则 |
+| **不问模型要结论** | 结果由确定性引擎算出；模型不参与任何「这只股票是否入选」的判断 |
+
+### 状态机
+
+```text
+idle ──解析──→ parsing ──成功──→ needs_confirmation ──确认──→ running ──→ success
+                  │                      │                                │
+                  └──失败────────────────┴────────────失败────────────────→ error
+                                                                          │
+                                              重新输入 / 点「知道了」────────┘
+```
+
+`apps/web/lib/screening-flow.ts` 里的 `canRun(state)` 是「不确认就不执行」的
+技术保证：
+
+```ts
+state.parseResult?.rule != null          // 有可执行的规则
+  && state.parsedText === state.text     // 而且这份规则对应当前输入
+```
+
+`confirmAndRun()` 在 `canRun` 为假时**直接返回 `blocked` 并且一个请求都不发**。
+测试用假 fetch 驱动整条流程，断言的就是「此刻请求数仍然是 0」。
+
+### 股票池的选择
+
+页面的**股票池下拉默认选中 `a_share`**（技术 + 财务 + 估值三路能力）。
+
+这与后端 API 的默认值（`mock`）刻意不同：直接调 `/screening/run` 不带 `universe`
+时仍然是 `mock`；但本页面的主场景是自然语言描述，而自然语言里经常同时出现
+财务条件与技术条件（「ROE 大于 15 且 MA20 高于 MA60」），`mock` 没有行情，
+技术条件会被能力闸门拒绝。下拉里随时可以切回 `mock`。
+
+### 错误怎么展示
+
+- **解析类**：`PARSER_AMBIGUOUS` / `UNSUPPORTED_FIELD` / `LLM_NOT_CONFIGURED` /
+  `LLM_TIMEOUT` … 都有对应的中文提示（见 `PARSE_ERROR_TITLES`），
+  后端的 `message` 作为明细附在下面；不透出 stack trace。
+- **执行类**：`UNSUPPORTED_DATA_CAPABILITY`（提示换股票池）、503 系列
+  （提示稍后重试）、400 / 422（提示条件不合法）。规则校验的逐条问题会列出来。
+- **解析完成但什么都没识别出来**：徽标显示「未识别出条件」，
+  区域里给出「换一种更明确的说法」的提示与解析器的 warnings —— 而不是留一片空白。
+
+### 关于超时
+
+Node 代理的通用超时是 5 秒，而 llm 模式下解析要等一次真实模型调用
+（`LLM_TIMEOUT` 默认 30 秒）。因此 `/screening/parse` 单独使用
+`ANALYSIS_PARSE_TIMEOUT_MS`（默认 45000）：
+
+```bash
+ANALYSIS_TIMEOUT_MS=5000          # 其余接口的通用超时
+ANALYSIS_PARSE_TIMEOUT_MS=45000   # /screening/parse 专用，必须 > LLM_TIMEOUT
+```
+
 ### 模拟数据
 
 筛选指标来自 `services/analysis/app/screening/data/mock_metrics.json`，
@@ -1707,6 +1857,7 @@ LLM_TIMEOUT=30
 
 `POST /screening/parse` **不执行筛选**。要执行，调用方拿 `rule` 再调
 `/screening/run` —— 两步显式分开，模型永远不碰执行环节。
+前端也不做例外：见上文「确认式筛选流程（Phase 3.2）」。
 
 `run` 的请求体就是 DSL 本身，另可带 `universe`（`mock` / `a_share`，默认 `mock`）、
 `limit`（1-200）、`include_failed`（默认 true）。
@@ -1873,6 +2024,23 @@ Node API 层原样透传这些状态码与错误码（`apps/api/src/services/ana
     - 解析失败**必须抛出**，不能返回一个 `recognized=False` 的
       「看起来成功」的结果；缺 Key 也不许悄悄退回 mock。
     - `SCREENING_PARSER` 默认值保持 `mock`，未配置 LLM 的环境行为不变。
+17. **确认式筛选流程**（Phase 3.2）：
+    - **解析与执行是两个步骤。** 解析成功**不得**自动调用 `/screening/run`；
+      只有用户显式确认才执行。这是本阶段最重要的一条，也是最容易被
+      「顺手接一下」破坏的一条。
+    - `/screening/parse` **不得**改成会顺带执行筛选；两步的分离是接口契约，
+      不是 UI 细节。
+    - 执行时**复用**解析出来的 `rule`，不得重新调用解析器 ——
+      同一句话重复过模型可能得到不同规则。
+    - 输入一变，之前解析出来的规则立刻作废（`text_changed` 会清掉
+      `parseResult`），不得让用户拿着 A 的规则去跑 B 的输入。
+    - 工作流的纯逻辑（状态机、`canRun` 守卫、错误文案、规则递归展示）
+      放在 `apps/web/lib/screening-flow.ts`，组件只负责渲染与请求。
+      「没确认就不执行」必须由单元测试断言「请求数仍为 0」来锁住，
+      而不是靠肉眼看按钮是不是灰的。
+    - **不要**为了这个流程引入状态管理库或 UI 框架：一个页面级 reducer 就够。
+    - `/screening/parse` 的代理超时必须独立配置（`ANALYSIS_PARSE_TIMEOUT_MS`），
+      且大于 `LLM_TIMEOUT`；否则 llm 模式会在代理层被静默掐断。
 
 ### 后续阶段的扩展位置
 
@@ -1885,10 +2053,11 @@ Node API 层原样透传这些状态码与错误码（`apps/api/src/services/ana
 | KDJ / 支撑压力位等新指标 | 加在 `app/indicators/series.py` + `technical.py`，同步 `TechnicalMetrics`、适配层映射与门槛文档 |
 | 趋势形态判断（需要历史序列） | 建议在指标层就算成枚举再交给筛选引擎，不要让序列进入执行器 |
 | 综合评分 | 新增独立模块，**不要**混进 `engine.py` |
-| 解析结果 → 用户确认 → 自动执行（Phase 3.2） | 在 `apps/web` 的筛选器里加「确认并执行」步骤；服务端 `/screening/parse` **不要**改成会执行筛选 |
+| 解析结果展示成自然语言摘要 | 扩展 `lib/screening-flow.ts` 的 `describeRule`；**不要**把 DSL JSON 丢给用户 |
 | 更换模型服务商 | 实现新的 `LLMTransport`，在 `deps.create_screening_parser` 装配；**不要**把 HTTP 逻辑写进 `llm.py` |
 | 新增自然语言解析器 | 继承 `ScreeningParser`，在 `deps.create_screening_parser` 注册并给 `SCREENING_PARSER` 加取值 |
 | Prompt 调整 | 改 `app/screening/parser/prompt.py`；**不要**把字段清单手写进去（必须由注册表生成），否则会与 `fields.py` 漂移 |
+| 解析结果持久化 / 分享 | 存 `normalized_rule` 而不是原文；**不要**存模型输出，否则没法复现当时的规则 |
 | 筛选结果持久化 / 股票详情页 | `database/init/` 迁移脚本 + `apps/web/app/` 新路由 |
 | PEG / PS / EV/EBITDA / DCF / FCF / 行业估值 / 同业比较 | 各自属于独立阶段：先确认数据源口径 + 计算需求，再决定放 Provider 还是 Adapter |
 

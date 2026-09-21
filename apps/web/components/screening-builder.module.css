@@ -287,3 +287,169 @@
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
 }
+
+/* ---------------------------------------------------------------- Phase 3.2 */
+
+.blockHeader {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.statusBadge,
+.parserBadge {
+  padding: 2px 9px;
+  border-radius: 999px;
+  border: 1px solid color-mix(in srgb, currentColor 25%, transparent);
+  font-size: 11px;
+  letter-spacing: 0.04em;
+  opacity: 0.7;
+  white-space: nowrap;
+}
+
+.parserBadge {
+  font-variant-numeric: tabular-nums;
+}
+
+.textarea {
+  width: 100%;
+  resize: vertical;
+  min-height: 62px;
+  line-height: 1.6;
+}
+
+.inlineField {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.inlineLabel {
+  font-size: 13px;
+  opacity: 0.6;
+}
+
+.universeSelect {
+  min-width: 220px;
+}
+
+.errorTitle {
+  margin: 0;
+  font-weight: 600;
+}
+
+.errorDetail {
+  margin: 6px 0 0;
+  opacity: 0.85;
+}
+
+.linkButton {
+  margin-top: 8px;
+  padding: 0;
+  border: none;
+  background: none;
+  color: inherit;
+  font-size: 12px;
+  font-family: inherit;
+  text-decoration: underline;
+  cursor: pointer;
+  opacity: 0.7;
+}
+
+.conditionTable {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 13.5px;
+  border: 1px solid color-mix(in srgb, currentColor 14%, transparent);
+  border-radius: 12px;
+  overflow: hidden;
+}
+
+.conditionTable th {
+  padding: 8px 12px;
+  text-align: left;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  opacity: 0.5;
+  border-bottom: 1px solid color-mix(in srgb, currentColor 14%, transparent);
+}
+
+.conditionTable td {
+  padding: 8px 12px;
+  border-top: 1px solid color-mix(in srgb, currentColor 8%, transparent);
+  vertical-align: baseline;
+}
+
+.conditionTable tbody tr:first-child td {
+  border-top: none;
+}
+
+.groupRow td {
+  opacity: 0.7;
+  font-style: italic;
+}
+
+.connector {
+  display: inline-block;
+  margin-right: 6px;
+  padding: 0 6px;
+  border-radius: 5px;
+  border: 1px solid color-mix(in srgb, currentColor 22%, transparent);
+  font-size: 11px;
+  font-style: normal;
+  opacity: 0.8;
+}
+
+.logicLine {
+  margin: 0;
+  font-size: 13.5px;
+}
+
+.confirmHint {
+  margin: 0;
+  padding: 10px 14px;
+  border-radius: 10px;
+  border: 1px solid #ef9f27;
+  font-size: 12.5px;
+  line-height: 1.65;
+  color: #ef9f27;
+}
+
+.summaryGrid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(110px, 1fr));
+  gap: 8px;
+  margin: 0;
+}
+
+.summaryItem {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 9px 12px;
+  border-radius: 10px;
+  border: 1px solid color-mix(in srgb, currentColor 12%, transparent);
+}
+
+.summaryItem dt {
+  font-size: 11px;
+  letter-spacing: 0.04em;
+  opacity: 0.55;
+}
+
+.summaryItem dd {
+  margin: 0;
+  font-size: 15px;
+  font-variant-numeric: tabular-nums;
+}
+
+.stockStatus {
+  padding: 1px 7px;
+  border-radius: 6px;
+  border: 1px solid #ef9f27;
+  color: #ef9f27;
+  font-size: 11px;
+}

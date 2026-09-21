@@ -10,7 +10,7 @@
 export const APP_NAME = "InvestBox";
 
 /** 当前开发阶段标识，便于前端与接口返回中直观看到进度。 */
-export const PHASE = "phase-3.1";
+export const PHASE = "phase-3.2";
 
 /**
  * 市场标识。
@@ -512,7 +512,11 @@ export type ScreeningParseErrorCode =
 
 /**
  * 可用的筛选股票池。
- * 顺序即展示顺序；前端默认使用第一个（`mock`）。
+ * 顺序即展示顺序。
+ *
+ * 注意：**顺序不代表默认值**。后端 API 在不带 `universe` 时用 `mock`；
+ * 而 `apps/web` 的智能选股页为了支持「ROE 大于 15 且 MA20 高于 MA60」
+ * 这类混合条件，默认选中 `a_share`（见 `apps/web/lib/screening-flow.ts`）。
  * 修改时必须与 Python 侧 `app/screening/universes` 的注册表同步
  * （跨语言常量无法自动共享）。
  */

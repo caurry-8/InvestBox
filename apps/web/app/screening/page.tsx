@@ -9,13 +9,22 @@ import styles from "../page.module.css";
 
 export const metadata: Metadata = {
   title: "智能选股 · InvestBox",
-  description: "基于确定性筛选引擎的选股原型（Phase 2A）",
+  description: "用自然语言描述条件：AI 只负责理解，确认后由确定性引擎执行筛选",
 };
 
 /**
- * 筛选器原型页。
+ * 智能选股页。
  *
- * 只做「条件 → 候选股票」这一件事：不含综合评分、买卖建议、K 线或财务详情页。
+ * 工作流（Phase 3.2）：
+ *
+ * ```text
+ * 自然语言 → 解析 → 展示 AI 理解的条件 → 用户确认 → 确定性筛选 → 结果
+ * ```
+ *
+ * 「解析」与「执行」是两个明确分开的步骤：解析成功不会自动跑筛选，
+ * 必须由用户点击「确认并执行」。
+ *
+ * 页面只做「条件 → 候选股票」这一件事：不含综合评分、买卖建议、K 线或财务详情页。
  */
 export default function ScreeningPage() {
   return (
@@ -25,7 +34,8 @@ export default function ScreeningPage() {
           <span className={styles.badge}>{PHASE}</span>
           <h1 className={styles.title}>智能选股</h1>
           <p className={styles.subtitle}>
-            用结构化条件筛选 A 股：AI 负责理解你的想法，程序负责计算。
+            用一句话描述你的选股条件。AI 只负责把话翻译成结构化规则，
+            你确认之后，才由确定性引擎去算。
           </p>
         </header>
 

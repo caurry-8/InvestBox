@@ -14,8 +14,11 @@ Phase 2B-5：Screening 全链路验收与稳定化（DSL 全面回归 / 三维�
 Phase 3.1：LLM Screening Parser —— 自然语言 → Screening DSL → Validator。
 默认仍为 mock；`SCREENING_PARSER=llm` 时改走 OpenAI 兼容模型服务。
 LLM **只做翻译**：不参与筛选计算、不接触股票池、不产生推荐或买卖建议。
+Phase 3.2：把上面那条链路接成用户闭环 —— 前端「解析 → 展示条件 → 用户确认
+→ 执行 → 结果」。解析与执行是两个明确步骤，**不确认就不执行**；
+本阶段只改前端与 Node 代理的超时配置，Python 侧只升级阶段标识。
 
-不包含：复权处理、股票评分、买卖建议、解析结果自动执行等后续阶段能力。
+不包含：复权处理、股票评分、买卖建议、AI 结果解释等后续阶段能力。
 """
 
 from collections.abc import AsyncIterator
@@ -46,7 +49,7 @@ from app.routers import health, screening, stocks
 from app.screening.parser.base import ScreeningParser
 
 SERVICE_VERSION = "0.1.0"
-SERVICE_PHASE = "phase-3.1"
+SERVICE_PHASE = "phase-3.2"
 
 
 def create_app(

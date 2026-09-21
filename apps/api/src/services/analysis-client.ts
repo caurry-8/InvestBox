@@ -35,6 +35,13 @@ export interface AnalysisRequestOptions {
   method?: "GET" | "POST";
   /** POST 时的 JSON 请求体 */
   body?: unknown;
+  /**
+   * 本次请求的超时（毫秒）。缺省用 `config.analysis.timeoutMs`。
+   *
+   * `/screening/parse` 会显式传一个更长的值：llm 模式下它要等一次真实模型调用，
+   * 用默认的 5 秒会让所有 LLM 解析都在代理层被掐断。
+   */
+  timeoutMs?: number;
 }
 
 const CODE_SERVICE_UNAVAILABLE = "ANALYSIS_SERVICE_UNAVAILABLE";
@@ -104,8 +111,9 @@ export async function requestAnalysis<T>(
 ): Promise<T> {
   const url = buildUrl(path, options.query);
   const method = options.method ?? "GET";
+  const timeoutMs = options.timeoutMs ?? config.analysis.timeoutMs;
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), config.analysis.timeoutMs);
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
 
   const headers: Record<string, string> = { accept: "application/json" };
   if (options.body !== undefined) {

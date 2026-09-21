@@ -84,5 +84,16 @@ export const config = {
     baseUrl: readString("ANALYSIS_BASE_URL", "http://localhost:8000"),
     //: 转发请求超时（毫秒）
     timeoutMs: readPositiveInt("ANALYSIS_TIMEOUT_MS", 5000),
+    /**
+     * `/screening/parse` 单独使用的超时（毫秒）。
+     *
+     * 为什么必须比 `timeoutMs` 长：llm 模式下这个接口要等一次真实模型调用，
+     * 而 `LLM_TIMEOUT` 默认就是 30 秒。用统一的 5 秒会让所有 LLM 解析
+     * 都在代理层被掐断，前端只能看到一个笼统的「服务不可用」——
+     * 明明后端还没超时，却像是挂了。
+     *
+     * 默认 45 秒 = LLM_TIMEOUT(30s) + 余量，可通过环境变量调整。
+     */
+    parseTimeoutMs: readPositiveInt("ANALYSIS_PARSE_TIMEOUT_MS", 45000),
   },
 } as const;

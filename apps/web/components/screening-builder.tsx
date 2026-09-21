@@ -4,13 +4,9 @@ import type {
   ScreeningDataSourceInfo,
   ScreeningFieldDefinition,
   ScreeningFieldsResponse,
-  ScreeningGroupNode,
-  ScreeningIssue,
-  ScreeningParseResult,
   ScreeningRunResult,
 } from "@investbox/shared";
-import { SCREENING_UNIVERSES } from "@investbox/shared";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useReducer, useState } from "react";
 
 import {
   buildRule,
@@ -19,6 +15,24 @@ import {
   NO_VALUE_OPERATORS,
   type DraftCondition,
 } from "@/lib/screening-rule";
+import {
+  canRun,
+  confirmAndRun,
+  DEFAULT_UNIVERSE,
+  describeRule,
+  flowStatusLabel,
+  formatActual,
+  initialFlowState,
+  isBusy,
+  needsConfirmation,
+  PARSE_MISS_MESSAGE,
+  requestParse,
+  resultSummaryLines,
+  runRule,
+  screeningFlowReducer,
+  UNIVERSE_LABELS,
+  type RunOutcome,
+} from "@/lib/screening-flow";
 
 import styles from "./screening-builder.module.css";
 
@@ -26,41 +40,23 @@ const API_BASE_URL = process.env.NEXT_PUBLIC_API_BASE_URL ?? "http://localhost:4
 
 const nextId = createIdFactory();
 
-async function readError(response: Response): Promise<{ message: string; details: unknown }> {
-  try {
-    const body = (await response.json()) as {
-      message?: unknown;
-      detail?: unknown;
-      details?: unknown;
-    };
-    const message =
-      typeof body.message === "string"
-        ? body.message
-        : typeof body.detail === "string"
-          ? body.detail
-          : `请求失败（HTTP ${response.status}）`;
-    return { message, details: body.details };
-  } catch {
-    return { message: `请求失败（HTTP ${response.status}）`, details: null };
-  }
-}
+/** 注入点：把全局 fetch 收成一个符合 `FetchLike` 的引用。 */
+const fetchImpl = (input: string, init?: RequestInit): Promise<Response> => fetch(input, init);
 
 export function ScreeningBuilder() {
   const [meta, setMeta] = useState<ScreeningFieldsResponse | null>(null);
   const [metaError, setMetaError] = useState<string | null>(null);
 
+  /** AI 流程：解析 → 确认 → 执行 */
+  const [flow, dispatch] = useReducer(screeningFlowReducer, initialFlowState);
+  /** 执行时使用的股票池；「确认并执行」与手动筛选共用 */
+  const [universe, setUniverse] = useState(DEFAULT_UNIVERSE);
+
+  /** 手动条件编辑器的状态（与 AI 流程互相独立，但共用下面的结果区） */
   const [drafts, setDrafts] = useState<DraftCondition[]>([]);
-  const [result, setResult] = useState<ScreeningRunResult | null>(null);
-  const [runError, setRunError] = useState<string | null>(null);
-  const [issueList, setIssueList] = useState<ScreeningIssue[]>([]);
-  const [running, setRunning] = useState(false);
+  const [editorNotice, setEditorNotice] = useState<string | null>(null);
 
-  const [parseText, setParseText] = useState("找一些ROE较高、利润增长稳定、估值合理的A股公司");
-  const [parsed, setParsed] = useState<ScreeningParseResult | null>(null);
-  const [parseError, setParseError] = useState<string | null>(null);
-  const [parsing, setParsing] = useState(false);
-
-  // meta 变化时才重建字段列表，避免每次渲染都产生新数组（会让下游 hooks 依赖失效）
+  const busy = isBusy(flow);
   const fields = useMemo(() => meta?.fields ?? [], [meta]);
 
   const fieldByName = useMemo(() => {
@@ -76,15 +72,13 @@ export function ScreeningBuilder() {
       try {
         const response = await fetch(`${API_BASE_URL}/screening/fields`);
         if (!response.ok) {
-          const { message } = await readError(response);
-          if (!cancelled) setMetaError(message);
+          if (!cancelled) setMetaError(`请求失败（HTTP ${response.status}）`);
           return;
         }
         const payload = (await response.json()) as ScreeningFieldsResponse;
         if (cancelled) return;
         setMeta(payload);
 
-        // 默认给一行条件，方便直接上手
         const first = payload.fields.find((field) => field.executable) ?? payload.fields[0];
         if (first) {
           setDrafts([
@@ -107,6 +101,95 @@ export function ScreeningBuilder() {
       cancelled = true;
     };
   }, []);
+
+  /* ------------------------------------------------------------ 执行 */
+
+  /** 把一次执行的结果落到状态里。两条执行路径（确认执行 / 手动筛选）共用。 */
+  const applyRunOutcome = useCallback((outcome: RunOutcome) => {
+    if (outcome.kind === "ok") {
+      dispatch({ type: "run_succeeded", result: outcome.result });
+      return;
+    }
+    if (outcome.kind === "blocked") {
+      dispatch({
+        type: "run_failed",
+        title: outcome.title,
+        detail: "",
+        code: null,
+        issues: [],
+      });
+      return;
+    }
+    dispatch({
+      type: "run_failed",
+      title: outcome.title,
+      detail: outcome.detail,
+      code: outcome.code,
+      issues: outcome.issues,
+    });
+  }, []);
+
+  /* ------------------------------------------------------------ 解析 */
+
+  const handleParse = useCallback(async () => {
+    const text = flow.text.trim();
+
+    if (!text) {
+      dispatch({
+        type: "parse_failed",
+        text: flow.text,
+        title: "请先描述你的筛选条件。",
+        detail: "例如：ROE 大于 15，PE 低于 30，同时 MA20 高于 MA60。",
+        code: null,
+      });
+      return;
+    }
+
+    dispatch({ type: "parse_started" });
+
+    // 用 mock 词表还是真实 LLM 完全由服务端的 SCREENING_PARSER 决定，
+    // 前端只认这一个接口，不需要知道当前用的是哪个模型。
+    const outcome = await requestParse(fetchImpl, text, { baseUrl: API_BASE_URL });
+
+    if (outcome.kind === "ok") {
+      dispatch({ type: "parse_succeeded", text: outcome.text, result: outcome.result });
+      return;
+    }
+
+    dispatch({
+      type: "parse_failed",
+      text: outcome.text,
+      title: outcome.title,
+      detail: outcome.detail,
+      code: outcome.code,
+    });
+  }, [flow.text]);
+
+  /**
+   * 「确认并执行」—— 唯一一条从 AI 解析结果走到执行的通路。
+   *
+   * 直接复用解析出来的那份 `rule`，**不会**再调一次解析：
+   * 同一句话重复过模型可能得到不同规则，「我确认的到底是哪条」必须唯一。
+   */
+  const handleConfirmRun = useCallback(async () => {
+    dispatch({ type: "run_started" });
+    applyRunOutcome(await confirmAndRun(fetchImpl, flow, { baseUrl: API_BASE_URL, universe }));
+  }, [applyRunOutcome, flow, universe]);
+
+  /** 把解析结果填进下面的条件编辑器，方便用户在此基础上微调。 */
+  const handleFillEditor = useCallback(() => {
+    const next = draftsFromRule(flow.parseResult?.rule ?? null, nextId);
+    if (!next) {
+      setEditorNotice(
+        "解析结果里有嵌套逻辑（或 / 非），编辑器只能表达扁平且关系，无法无损填入。可以直接点「确认并执行」执行原规则。",
+      );
+      return;
+    }
+    setEditorNotice(null);
+    setDrafts(next);
+  }, [flow.parseResult]);
+
+  /* ------------------------------------------------------------ 手动编辑 */
 
   const addDraft = useCallback(() => {
     const first = fields.find((field) => field.executable) ?? fields[0];
@@ -136,175 +219,235 @@ export function ScreeningBuilder() {
   const changeField = useCallback(
     (id: string, fieldName: string) => {
       const definition = fieldByName.get(fieldName);
-      const operator = definition?.operators[0] ?? ">=";
-      updateDraft(id, { field: fieldName, operator, value: "", value2: "" });
+      updateDraft(id, {
+        field: fieldName,
+        operator: definition?.operators[0] ?? ">=",
+        value: "",
+        value2: "",
+      });
     },
     [fieldByName, updateDraft],
   );
 
-  const submit = useCallback(
-    async (rule: ScreeningGroupNode) => {
-      setRunning(true);
-      setRunError(null);
-      setIssueList([]);
-      setResult(null);
+  const handleRunDrafts = useCallback(async () => {
+    if (drafts.length === 0) {
+      dispatch({
+        type: "run_failed",
+        title: "请至少添加一个筛选条件。",
+        detail: "",
+        code: null,
+        issues: [],
+      });
+      return;
+    }
 
-      try {
-        const response = await fetch(`${API_BASE_URL}/screening/run`, {
-          method: "POST",
-          headers: { "content-type": "application/json" },
-          body: JSON.stringify({ universe: SCREENING_UNIVERSES[0], ...rule }),
-        });
+    setEditorNotice(null);
+    dispatch({ type: "run_started" });
+    applyRunOutcome(
+      await runRule(fetchImpl, buildRule(drafts), { baseUrl: API_BASE_URL, universe }),
+    );
+  }, [applyRunOutcome, drafts, universe]);
 
-        if (!response.ok) {
-          const { message, details } = await readError(response);
-          setRunError(message);
-          const errors = (details as { errors?: ScreeningIssue[] } | null)?.errors;
-          if (Array.isArray(errors)) setIssueList(errors);
-          return;
-        }
+  /* ------------------------------------------------------------ 派生展示 */
 
-        setResult((await response.json()) as ScreeningRunResult);
-      } catch {
-        setRunError(`无法连接后端 API（${API_BASE_URL}），请确认服务已启动。`);
-      } finally {
-        setRunning(false);
-      }
-    },
-    [],
+  const parsed = flow.parseResult;
+  const description = useMemo(
+    () => describeRule(parsed?.rule ?? null, fields),
+    [parsed, fields],
   );
 
-  const runDrafts = useCallback(() => {
-    if (drafts.length === 0) {
-      setRunError("请至少添加一个筛选条件。");
-      return;
-    }
-    void submit(buildRule(drafts));
-  }, [drafts, submit]);
-
-  const doParse = useCallback(async () => {
-    setParsing(true);
-    setParseError(null);
-    setParsed(null);
-
-    try {
-      const response = await fetch(`${API_BASE_URL}/screening/parse`, {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({ text: parseText }),
-      });
-
-      if (!response.ok) {
-        const { message } = await readError(response);
-        setParseError(message);
-        return;
-      }
-
-      setParsed((await response.json()) as ScreeningParseResult);
-    } catch {
-      setParseError(`无法连接后端 API（${API_BASE_URL}），请确认服务已启动。`);
-    } finally {
-      setParsing(false);
-    }
-  }, [parseText]);
-
-  const applyParsed = useCallback(() => {
-    const nextDrafts = draftsFromRule(parsed?.rule ?? null, nextId);
-    if (!nextDrafts) {
-      setParseError(
-        "解析结果里含有嵌套逻辑（OR / NOT），当前原型的条件编辑器只支持扁平 AND，无法无损填入。可以直接点击「直接执行该规则」。",
-      );
-      return;
-    }
-
-    setParseError(null);
-    setDrafts(nextDrafts);
-  }, [parsed]);
-
-  const runParsed = useCallback(() => {
-    if (!parsed?.rule) return;
-    void submit(parsed.rule);
-  }, [parsed, submit]);
-
-  /**
-   * 数据来源说明。
-   *
-   * 优先用本次筛选结果里的（最新状态），没有结果时退回字段注册表里的
-   * —— 目的是让用户在**动手筛选之前**就能看到「这是模拟数据」。
-   */
   const dataSource: ScreeningDataSourceInfo | null =
-    result?.data_source ?? meta?.data_source ?? null;
+    flow.result?.data_source ?? meta?.data_source ?? null;
+
+  const result: ScreeningRunResult | null = flow.result;
 
   return (
     <div className={styles.container}>
-      {/* ------------------------------------------------ 自然语言输入 */}
+      {/* ============================================ 1. 输入区 */}
       <section className={styles.block}>
-        <h2 className={styles.blockTitle}>自然语言输入（Phase 2A 使用 mock parser，不调用真实大模型）</h2>
-        <div className={styles.nlRow}>
-          <input
-            className={`${styles.input} ${styles.nlInput}`}
-            value={parseText}
-            onChange={(event) => setParseText(event.target.value)}
-            aria-label="自然语言筛选描述"
-            placeholder="例如：找一些ROE较高、利润增长稳定、估值合理的A股公司"
-          />
-          <button type="button" className={styles.button} onClick={() => void doParse()} disabled={parsing}>
-            {parsing ? "解析中…" : "解析"}
-          </button>
+        <div className={styles.blockHeader}>
+          <h2 className={styles.blockTitle}>用自然语言描述你的筛选条件</h2>
+          <span className={styles.statusBadge} data-testid="screening-flow-status">
+            {flowStatusLabel(flow)}
+          </span>
         </div>
 
-        {parseError ? (
-          <p className={styles.error} role="alert">
-            {parseError}
-          </p>
-        ) : null}
+        <textarea
+          className={`${styles.input} ${styles.textarea}`}
+          value={flow.text}
+          onChange={(event) => dispatch({ type: "text_changed", text: event.target.value })}
+          aria-label="自然语言筛选描述"
+          rows={2}
+          placeholder="例如：ROE 大于 15，PE 低于 30，同时 MA20 高于 MA60"
+        />
 
-        {parsed ? (
-          <>
-            {parsed.interpretations.length > 0 ? (
-              <ul className={styles.interpretations}>
-                {parsed.interpretations.map((item) => (
-                  <li key={`${item.phrase}-${item.applied_as}`} className={styles.interpretation}>
-                    <div className={styles.interpretationHead}>
-                      <span>「{item.phrase}」</span>
-                      <span>→ {item.applied_as}</span>
-                      <span
-                        className={
-                          item.requires_confirmation ? styles.badgeConfirm : styles.badgeLiteral
-                        }
-                      >
-                        {item.requires_confirmation ? "默认假设 · 需确认" : "字面理解"}
-                      </span>
-                    </div>
-                    <div className={styles.interpretationNote}>{item.note}</div>
+        <div className={styles.actions}>
+          <button
+            type="button"
+            className={`${styles.button} ${styles.primary}`}
+            onClick={() => void handleParse()}
+            disabled={flow.status === "parsing"}
+            data-testid="screening-parse-submit"
+          >
+            <span>{flow.status === "parsing" ? "解析中…" : "解析筛选条件"}</span>
+          </button>
+
+          <label className={styles.inlineField}>
+            <span className={styles.inlineLabel}>股票池</span>
+            <select
+              className={`${styles.select} ${styles.universeSelect}`}
+              value={universe}
+              onChange={(event) => setUniverse(event.target.value)}
+              aria-label="股票池"
+            >
+              {Object.entries(UNIVERSE_LABELS).map(([name, label]) => (
+                <option key={name} value={name}>
+                  {label}
+                </option>
+              ))}
+            </select>
+          </label>
+        </div>
+
+        {flow.error ? (
+          <div className={styles.error} role="alert" data-testid="screening-flow-error">
+            <p className={styles.errorTitle}>{flow.error}</p>
+            {flow.errorDetail ? <p className={styles.errorDetail}>{flow.errorDetail}</p> : null}
+            {flow.issues.length > 0 ? (
+              <ul className={styles.errorList}>
+                {flow.issues.map((issue) => (
+                  <li key={`${issue.path}-${issue.code}`}>
+                    {issue.path ? `[${issue.path}] ` : ""}
+                    {issue.message}
                   </li>
                 ))}
               </ul>
             ) : null}
-
-            {parsed.warnings.map((warning) => (
-              <p key={warning} className={styles.note}>
-                {warning}
-              </p>
-            ))}
-
-            {parsed.recognized ? (
-              <div className={styles.actions}>
-                <button type="button" className={styles.button} onClick={applyParsed}>
-                  填入下方条件
-                </button>
-                <button type="button" className={styles.button} onClick={runParsed} disabled={running}>
-                  直接执行该规则
-                </button>
-              </div>
-            ) : null}
-          </>
+            <button
+              type="button"
+              className={styles.linkButton}
+              onClick={() => dispatch({ type: "dismiss_error" })}
+            >
+              知道了
+            </button>
+          </div>
         ) : null}
       </section>
 
-      {/* ------------------------------------------------ 条件编辑 */}
+      {/* ============================================ 2. AI 理解区 */}
+      {parsed ? (
+        <section className={styles.block} data-testid="screening-ai-conditions">
+          <div className={styles.blockHeader}>
+            <h2 className={styles.blockTitle}>AI 理解的筛选条件</h2>
+            <span className={styles.parserBadge}>解析器：{parsed.parser}</span>
+          </div>
+
+          {description ? (
+            <>
+              <table className={styles.conditionTable}>
+                <thead>
+                  <tr>
+                    <th>指标</th>
+                    <th>条件</th>
+                    <th>数值</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {description.rows.map((row, index) => (
+                    <tr
+                      key={`${row.label}-${row.operator}-${row.value}-${index}`}
+                      className={row.isGroup ? styles.groupRow : undefined}
+                    >
+                      <td style={{ paddingLeft: `${12 + row.depth * 18}px` }}>
+                        {row.connector ? (
+                          <span className={styles.connector}>{row.connector}</span>
+                        ) : null}
+                        {row.label}
+                      </td>
+                      <td>{row.operator}</td>
+                      <td>{row.value}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+
+              <p className={styles.logicLine}>
+                逻辑关系：<strong>{description.logic}</strong>
+              </p>
+            </>
+          ) : (
+            <div className={styles.notice} data-testid="screening-parse-miss">
+              {PARSE_MISS_MESSAGE}
+              {parsed.warnings.length > 0 ? (
+                <ul className={styles.errorList}>
+                  {parsed.warnings.map((warning) => (
+                    <li key={warning}>{warning}</li>
+                  ))}
+                </ul>
+              ) : null}
+            </div>
+          )}
+
+          {parsed.interpretations.length > 0 ? (
+            <ul className={styles.interpretations}>
+              {parsed.interpretations.map((item) => (
+                <li key={`${item.phrase}-${item.applied_as}`} className={styles.interpretation}>
+                  <div className={styles.interpretationHead}>
+                    <span>「{item.phrase}」</span>
+                    <span>→ {item.applied_as}</span>
+                    <span
+                      className={
+                        item.requires_confirmation ? styles.badgeConfirm : styles.badgeLiteral
+                      }
+                    >
+                      {item.requires_confirmation ? "默认假设 · 需确认" : "字面理解"}
+                    </span>
+                  </div>
+                  {item.note ? <div className={styles.interpretationNote}>{item.note}</div> : null}
+                </li>
+              ))}
+            </ul>
+          ) : null}
+
+          {description
+            ? parsed.warnings.map((warning) => (
+                <p key={warning} className={styles.note}>
+                  {warning}
+                </p>
+              ))
+            : null}
+
+          {description ? (
+            <>
+              {needsConfirmation(flow) ? (
+                <p className={styles.confirmHint}>
+                  以上是 AI 的理解结果，<strong>还没有执行任何筛选</strong>。
+                  确认无误后再点击「确认并执行」。
+                </p>
+              ) : null}
+
+              <div className={styles.actions}>
+                <button
+                  type="button"
+                  className={`${styles.button} ${styles.primary}`}
+                  onClick={() => void handleConfirmRun()}
+                  disabled={!canRun(flow) || busy}
+                  data-testid="screening-confirm-run"
+                >
+                  <span>{flow.status === "running" ? "筛选中…" : "确认并执行"}</span>
+                </button>
+                <button type="button" className={styles.button} onClick={handleFillEditor}>
+                  填入下方条件（可微调）
+                </button>
+              </div>
+            </>
+          ) : null}
+        </section>
+      ) : null}
+
+      {/* ============================================ 3. 手动编辑 */}
       <section className={styles.block}>
-        <h2 className={styles.blockTitle}>筛选条件</h2>
+        <h2 className={styles.blockTitle}>手动调整条件（可选）</h2>
 
         {dataSource ? (
           <p className={styles.notice} data-testid="screening-data-source">
@@ -318,6 +461,8 @@ export function ScreeningBuilder() {
             {metaError}
           </p>
         ) : null}
+
+        {editorNotice ? <p className={styles.note}>{editorNotice}</p> : null}
 
         <div className={styles.rows}>
           {drafts.map((draft, index) => {
@@ -403,53 +548,46 @@ export function ScreeningBuilder() {
           </button>
           <button
             type="button"
-            className={`${styles.button} ${styles.primary}`}
-            onClick={runDrafts}
-            disabled={running}
+            className={styles.button}
+            onClick={() => void handleRunDrafts()}
+            disabled={busy}
           >
-            <span>{running ? "筛选中…" : "开始筛选"}</span>
+            {flow.status === "running" ? "筛选中…" : "开始筛选"}
           </button>
         </div>
       </section>
 
-      {/* ------------------------------------------------ 结果 */}
-      {runError ? (
-        <section className={styles.block}>
-          <p className={styles.error} role="alert">
-            {runError}
-            {issueList.length > 0 ? (
-              <ul className={styles.errorList}>
-                {issueList.map((issue) => (
-                  <li key={`${issue.path}-${issue.code}`}>
-                    {issue.path ? `[${issue.path}] ` : ""}
-                    {issue.message}
-                    <span> （{issue.code}）</span>
-                  </li>
-                ))}
-              </ul>
-            ) : null}
-          </p>
-        </section>
-      ) : null}
-
+      {/* ============================================ 4. 结果区 */}
       {result ? (
-        <section className={styles.block}>
+        <section className={styles.block} data-testid="screening-result">
           <h2 className={styles.blockTitle}>筛选结果</h2>
 
+          <dl className={styles.summaryGrid}>
+            {resultSummaryLines(result).map((line) => (
+              <div key={line.label} className={styles.summaryItem}>
+                <dt>{line.label}</dt>
+                <dd>{line.value}</dd>
+              </div>
+            ))}
+          </dl>
+
           <p className={styles.summary}>
-            在 {result.universe_size} 只股票中，找到 {result.matched_count} 只符合条件的股票
+            {result.matched_count === 0
+              ? "没有股票满足全部条件。可以放宽阈值或减少条件。"
+              : `在 ${result.universe_size} 只股票中，找到 ${result.matched_count} 只符合条件的股票`}
             {result.truncated ? `（本次只展示前 ${result.returned_count} 只）` : ""}
           </p>
 
-          {result.matched_stocks.length === 0 ? (
-            <p className={styles.hint}>没有股票满足全部条件。可以放宽阈值或减少条件。</p>
-          ) : (
+          {result.matched_stocks.length > 0 ? (
             <ul className={styles.stockList}>
               {result.matched_stocks.map((stock) => (
                 <li key={stock.ts_code} className={styles.stockItem}>
                   <div className={styles.stockHeader}>
                     <span className={styles.stockName}>{stock.name}</span>
                     <span className={styles.stockCode}>{stock.ts_code}</span>
+                    {stock.data_status !== "evaluated" ? (
+                      <span className={styles.stockStatus}>数据不足</span>
+                    ) : null}
                   </div>
                   <ul className={styles.ruleList}>
                     {stock.conditions.map((outcome) => (
@@ -460,8 +598,7 @@ export function ScreeningBuilder() {
                         <span className={styles.mark}>{outcome.passed ? "✓" : "✗"}</span>
                         {outcome.label}
                         <span className={styles.statCounts}>
-                          {" "}
-                          （实际 {outcome.actual ?? "无数据"}）
+                          {` （实际 ${formatActual(outcome.actual)}）`}
                         </span>
                       </li>
                     ))}
@@ -469,7 +606,7 @@ export function ScreeningBuilder() {
                 </li>
               ))}
             </ul>
-          )}
+          ) : null}
 
           {result.rule_statistics.length > 0 ? (
             <>
