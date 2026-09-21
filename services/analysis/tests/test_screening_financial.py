@@ -34,11 +34,11 @@ from app.screening.engine import ScreeningEngine
 from app.screening.financial_adapter import (
     FINANCIAL_FIELD_SOURCES,
     financial_values,
-    valuation_field_names,
 )
 from app.screening.models import ConditionOutcome, ScreeningOutcome, ScreeningTarget
 from app.screening.target_adapter import TargetInput, build_target, build_targets
 from app.screening.validator import ScreeningValidator
+from app.screening.valuation_adapter import valuation_field_names
 from tests.fakes import make_financials
 from tests.helpers import cond, field_ref, group, make_quotes, rule, zigzag_closes
 

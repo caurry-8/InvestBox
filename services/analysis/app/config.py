@@ -86,6 +86,14 @@ class Settings(BaseSettings):
     #: 「只筛技术条件」时也不会因为财务源挂掉而失败。
     screening_financial_failure_threshold: int = 5
 
+    #: 估值数据源跟随 `stock_provider`（与财务 / 行情一致），不单独配置。
+    # 估值也**没有降级**：拿不到就明确失败，绝不用样本估值数据顶替真实 A 股。
+    #
+    #: 连续多少次估值请求抛错后判定估值源整体不可用（熔断）。
+    #: 与行情 / 财务分开计数：「只筛技术条件」或「只筛财务条件」时
+    #: 不会因为估值源挂掉而失败。
+    screening_valuation_failure_threshold: int = 5
+
     @property
     def fallback_provider(self) -> StockProviderName | None:
         """降级数据源；首选已是 local 时无需再降级。"""

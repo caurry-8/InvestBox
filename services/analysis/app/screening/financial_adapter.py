@@ -27,6 +27,9 @@ ScreeningEngine   ← 只做「取值 → operator 判断」
 刻意**不写入 `None`**：命名空间里「有键」就代表有值，取值是否齐备由
 `ScreeningTarget.value_of()` 统一回答（缺失返回 `None`）。这样不必区分
 「键存在但值是 None」与「没有这个键」两种等价状态。
+
+**估值字段归 `app.screening.valuation_adapter` 管理** —— Phase 2B-4B 起
+PE / PB / 股息率 / 市值由 `ValuationProvider` 单独提供，不再混入本模块。
 """
 
 from __future__ import annotations
@@ -35,12 +38,10 @@ from collections.abc import Mapping
 from types import MappingProxyType
 
 from app.domain.financial import FinancialMetrics
-from app.screening.domain.fields import FieldCategory, list_fields
 
 __all__ = [
     "FINANCIAL_FIELD_SOURCES",
     "financial_values",
-    "valuation_field_names",
 ]
 
 #: 筛选字段名 -> `FinancialMetrics` 上的属性名。
@@ -57,20 +58,6 @@ FINANCIAL_FIELD_SOURCES: Mapping[str, str] = MappingProxyType(
         "debt_ratio": "debt_ratio",
     }
 )
-
-
-def valuation_field_names() -> tuple[str, ...]:
-    """注册表里属于估值分类的字段名。
-
-    由字段注册表推导而不是硬编码：`ScreeningTarget.valuation` 当前恒为空，
-    这个函数让「哪些字段本应来自估值数据源」保持可查，
-    也是测试断言「估值字段没有被误接进财务命名空间」的依据。
-    """
-    return tuple(
-        definition.name
-        for definition in list_fields()
-        if definition.category is FieldCategory.VALUATION
-    )
 
 
 def financial_values(metrics: FinancialMetrics | None) -> dict[str, float]:

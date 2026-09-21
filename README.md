@@ -60,7 +60,7 @@ Tushare 日线 Provider、本地样本行情 Provider、日线行情 API
 **逐标的数据状态**（`evaluated` / `insufficient` / `unavailable`），
 并把统计口径拆成 `evaluated_count` / `skipped_count` / `data_unavailable_count`。
 
-**Phase 2B-4A（当前）**：A 股财务数据层 —— 独立的 `FinancialMetrics` 领域模型
+**Phase 2B-4B（当前）**：A 股估值数据层 —— 独立的 `ValuationMetrics` 领域模型
 与 `FinancialProvider` 抽象、Tushare 财务 Provider（`income` / `fina_indicator` /
 `cashflow`）、本地样本财务 Provider，7 个财务字段接入筛选。
 `universe=a_share` 的能力从 `technical` 扩展为 `technical + financial`，
@@ -721,7 +721,7 @@ AND / OR / NOT 沿用既有布尔语义，**不引入三值逻辑**。
 | 股票池 | 数据来源 | 能力 | 说明 |
 | --- | --- | --- | --- |
 | `mock` | `data/mock_metrics.json` | `financial`、`valuation` | 16 只标的的**人工编造**指标；**没有行情**，算不出技术指标 |
-| `a_share` | 股票列表 + 日线行情 + 财务 | `technical`、`financial` | 技术指标由**真实行情**算出，财务指标由**真实财务源**给出；**没有估值数据** |
+| `a_share` | 股票列表 + 日线行情 + 财务 + 估值 | `technical`、`financial`、`valuation` | 技术指标由**真实行情**算出，财务 / 估值指标由**真实数据源**给出；估值只接了 PE / PB / 股息率 / 市值四个字段 |
 
 `GET /screening/fields` 会返回 `universes`，前端可在用户动手之前就知道该用哪个池子。
 
@@ -1070,6 +1070,223 @@ ScreeningTarget(
 
 ---
 
+## 估值数据层（Phase 2B-4B）
+
+本节承接「筛选股票池（Phase 2B-3 起）」中的「估值」那一支数据流，
+解释「估值数据从哪儿来、怎么映射到筛选字段、缺失怎么处理」。
+
+这一版**只接入四个估值字段**，刻意不再多；估值语义相对估值数据源的口径
+高度敏感，自行拼接（在 PE / PB 缺失时用净利润 / 净资产重算）会与数据源
+公开口径不一致。**口径必须以数据源为准 —— 本项目**不**重新计算**。
+
+### 这一版覆盖哪些字段
+
+| 字段 | 字段注册表分类 | 字段单位（内部） | Tushare `daily_basic` 字段 |
+| --- | --- | --- | --- |
+| `pe` | `valuation` | 倍数（PE-TTM） | `pe_ttm` |
+| `pb` | `valuation` | 倍数（PB-MRQ） | `pb` |
+| `dividend_yield` | `valuation` | 百分数 | `dv_ratio` |
+| `market_cap` | `valuation` | **人民币元**（内部统一） | `total_mv`（原始单位是**万元**） |
+
+**未覆盖**：PEG、PS、EV/EBITDA、DCF、FCF 估值、行业估值、同业比较、综合评分。
+这些都需要不同的数据源口径或算法层，留待后续阶段。
+
+### 数据流
+
+```text
+ValuationProvider.fetch_valuations(symbol)
+        ↓
+ValuationMetrics                ← 一份 = 一个交易日 + 一只标的
+        ↓  app.screening.valuation_adapter        ← 只做字段映射
+ScreeningTarget.valuation
+        ↓
+ScreeningEngine                 ← 只做「取值 → operator 判断」
+```
+
+估值 provider 与行情 / 财务 provider **完全并列**：各自的接口、错误类型、
+熔断计数都互不干涉。`ScreeningTarget` 用三个**互不重叠**的命名空间
+（`financial` / `valuation` / `technical`）而不是混在一个字典里 —— 这样
+「这个值为什么是空的」能直接由命名空间是否为空来回答。
+
+### 领域模型：ValuationMetrics
+
+```python
+@dataclass(frozen=True, slots=True)
+class ValuationMetrics:
+    symbol: str
+    as_of_date: date | None       # 估值数据对应的行情交易日
+
+    pe: float | None = None       # PE-TTM：亏损公司为负或空
+    pb: float | None = None       # PB-MRQ
+    dividend_yield: float | None = None   # 百分数
+    market_cap: float | None = None       # **人民币元**
+```
+
+`market_cap` 内部统一为人民币元，Tushare 的 `total_mv` 是万元，
+单位换算只在 `TushareValuationProvider` 内做一次（`× 1e4`）。
+**Engine 与 Adapter 都不接触 `万元 / 亿元` 这类数据源单位**。
+
+### 缺失与异常值 —— 严格 `None`
+
+PE / 股息率在**亏损公司 / 新股未盈利**上**本身就不可用**，
+必须保持 `None` 而不是 `0`。把 `pe = 缺失` 写成 `pe = 0` 会让
+`pe < 30` 把所有亏损公司错误地塞进候选名单：
+
+| 数据源返回 | 内部 `ValuationMetrics` | `pe < 30` 判定 |
+| --- | --- | --- |
+| `pe_ttm = 24.5` | `pe = 24.5` | 判断正常执行 |
+| 亏损公司，`pe_ttm` 为空 / NaN / `"N/A"` / `True` | `pe = None` | **不满足**，`actual = null` |
+| 显式 `pe_ttm = 0.0` | `pe = 0.0` | 不满足（值有效，0 不是缺失） |
+| 显式 `pe_ttm = -12.3`（亏损但接口返回负值） | `pe = -12.3` | 不满足（值有效） |
+
+`total_mv` 同理：`0.0` 是退市 / 极端情况的有效值，**不**当作「没有市值」。
+`market_cap` 缺失时同样 `None`，由执行器判不满足。
+
+### 最新时点的选择规则（与「先定报告期」并列的实现细节）
+
+`daily_basic` 接口几乎每个交易日都有一条记录，估值也是**按交易日、高频**的数据。
+本模块的实现**不显式按 `trade_date` 过滤**：
+
+1. 调 `daily_basic`（不指定 `trade_date`，Tushare 默认按日期倒序）；
+2. 解析所有行的 `trade_date`，取**最大值**作为 `as_of_date`；
+3. 只从该日的记录取值，其它日期的数据一律不用；
+4. **`items` 里没有任何 row** 与**有 row 但 `trade_date` 全部无法解析**
+   是两件不同的事：前者返回 `None`（正常情况），后者必须明确报错，
+   不能当成「没有数据」。
+
+这样可以避开「Tushare 接口字段语义猜测」，并保证取到的就是「最新」一条。
+
+### Provider 抽象
+
+```python
+class ValuationProvider(ABC):
+    name: str
+    is_live: bool                # 本地样本必须为 False
+
+    async def fetch_valuations(self, symbol: str) -> ValuationMetrics | None: ...
+    def describe(self) -> DataSourceInfo: ...
+```
+
+错误类型与行情 / 财务 provider 共用 `StockDataError` 继承树：
+
+| 错误码 | 含义 |
+| --- | --- |
+| `VALUATION_DATA_UNAVAILABLE` | 估值数据源异常基类 |
+| `VALUATION_PROVIDER_NOT_CONFIGURED` | 未配置 Token |
+| `VALUATION_PROVIDER_REQUEST_FAILED` | HTTP / 超时 / 限流 / 返回结构异常 / 估值日期无法解析 |
+
+**三种「没有数据」必须分清**（沿用行情 / 财务口径）：
+
+| 情况 | 表现 |
+| --- | --- |
+| 数据源没有这只标的的估值数据 | 返回 `None`（正常结果，不是故障） |
+| 单个字段缺失 / 不可用 | `ValuationMetrics` 里该字段为 `None` |
+| 请求本身失败 | 抛出 `ValuationDataError` 子类 |
+
+任何情况下都**不得返回编造的估值数据**，也不得用 `0` 顶替缺失值。
+
+### Tushare 估值 Provider
+
+`TushareValuationProvider` 调一个接口：
+
+| Tushare 接口 | 取字段 |
+| --- | --- |
+| `daily_basic`（每日指标） | `pe_ttm`、`pb`、`dv_ratio`、`total_mv` |
+
+Token **只从 `.env` / 环境变量**读取，代码中不写死：
+
+| 情况 | 行为 |
+| --- | --- |
+| 未配置 Token | `ValuationProviderNotConfiguredError`，**不发起任何请求** |
+| HTTP 状态异常 / 超时 / 限流 | `ValuationRequestError` |
+| 响应不是合法 JSON | `ValuationRequestError` |
+| 业务错误码非 0（Token 失效、积分不足、限流） | `ValuationRequestError` |
+| 缺少 data / fields / items | `ValuationRequestError` |
+| 有数据但所有交易日期都无法解析 | `ValuationRequestError` |
+
+返回 `None` 只代表「该代码确实没有估值数据」，不代表请求失败。
+
+### 本地样本估值 Provider
+
+`LocalSeedValuationProvider` 从随代码提交的 `seed_valuations.json` 取数，
+供测试与未配置 Token 的本地联调使用。
+
+- 始终声明 `is_live = False`；
+- 与行情 / 财务的本地样本 Provider 是**互相独立** —— 数据源、更新频率、失败模式都不同；
+- `STOCK_PROVIDER=local` 时三者都用本地样本，`STOCK_PROVIDER=tushare` 时都走 Tushare，
+  不会出现「股票列表来自 Tushare、估值来自本地样本」这种半真半假的组合。
+
+### 估值字段接入筛选
+
+`app/screening/valuation_adapter.py` 是估值接入筛选的**唯一适配层**，职责刻意收得很窄：
+
+```python
+VALUATION_FIELD_SOURCES: Mapping[str, str] = MappingProxyType({
+    "pe": "pe",
+    "pb": "pb",
+    "dividend_yield": "dividend_yield",
+    "market_cap": "market_cap",
+})
+```
+
+两边同名，但仍然显式写出来：这张表就是「字段注册表」与「领域模型」之间的**契约**，
+让「登记了字段却忘了接线」变成一眼可见的事。
+
+**不做的事**（防止作用域蔓延）：
+
+- **不重新计算 PE / PB / 股息率** —— 一律用数据源给的字段值，不从 EPS / BVPS / 股息自己拼；
+- 不做条件判断，不读配置，不访问网络，不落库；
+- 不做单位换算（`total_mv` 万元 → 元在 Provider 内部完成一次）；
+- 不做时点选择 —— 那是 Provider 的职责。
+
+`ScreeningTarget` 由 `target_adapter.build_target` 把 `TechnicalMetrics`、
+`FinancialMetrics`、`ValuationMetrics` 合并为同一个目标：
+
+```python
+ScreeningTarget(
+    symbol=...,
+    financial=MappingProxyType(financial_values(financials)),    # 缺失字段不出现在字典里
+    valuation=MappingProxyType(valuation_values(valuations)),    # 缺失字段不出现在字典里
+    technical=MappingProxyType(technical_values(technical)),    # 技术字段由 technical_adapter 提供
+)
+```
+
+适配层有意**不写入 `None`**：命名空间里「有键」就代表有值，
+`ScreeningTarget.value_of()` 对缺失字段统一返回 `None`，执行器判定为不满足，
+`actual` 字段如实记为 `null`。
+
+### 字段扩展路径
+
+后续要加新估值字段时，三处必须同步：
+
+1. `app/domain/valuation.py` 的 `ValuationMetrics` 与 `VALUATION_FIELDS`；
+2. `app/screening/valuation_adapter.py` 的 `VALUATION_FIELD_SOURCES`；
+3. `services/analysis/app/screening/domain/fields.py` 的字段注册表（`category=FieldCategory.VALUATION`）。
+
+缺失任何一个，**测试**会立刻发现：`test_valuation_domain.py` 与
+`test_screening_valuation.py` 校验字段集与适配层的契约一致。
+
+### 跨域确定性筛选（截至本阶段的能力）
+
+至此 `a_share` 股票池**同时具备技术 / 财务 / 估值三路能力**，可以执行
+跨域确定性筛选，例如：
+
+```text
+ROE >= 15
+AND net_profit_growth >= 20
+AND PE < 30
+AND MA20 > MA60
+AND RSI < 70
+```
+
+`universe=mock` 仍只覆盖财务 / 估值（人工指标，**无行情**），不参与跨域组合。
+两个股票池的能力现在**部分重叠**（都有 valuation），但**数据来源完全不同**
+（mock 是人工编造、a_share 是真实 Tushare），保证「永远不会被混淆」。
+
+后续阶段在「后续阶段扩展位置」一节列出。
+
+---
+
 ## 智能选股（Phase 2A：确定性筛选引擎）
 
 ### 流程
@@ -1414,7 +1631,7 @@ value 类型是否正确、数值范围是否合法、AND/OR/NOT 结构是否合
 
 | 后续能力 | 落点 |
 | --- | --- |
-| 估值数据源（PE / PB / 股息率 / 市值） | `services/analysis/app/datasource/` 新增 `ValuationProvider`（与 `FinancialProvider` 并列），把字段映射到 `ScreeningTarget.valuation`，并给 `a_share` 加上 `valuation` 能力；**不要**把估值字段塞进 `financial` |
+| 估值趋势（`pe_trend` / `pe_band` 等）| 新接口或本地缓存能拿到多个交易日序列后接入；**不要**在估值 Provider 之外拼接序列 |
 | 复权处理（前复权 / 后复权） | 行情层之上新增独立模块；**不要**改 `DailyQuote` 的语义，也不要改指标算法 |
 | 批量取数 / 行情缓存 / 落库 | 实现新的 `ScreeningUniverseProvider` 并在 `app/screening/universes/__init__.py` 登记；**不要**把取数逻辑写进路由或执行器 |
 | 指标对外接口 | 届时再新增路由；**不要**为了测试而扩 API（单元测试足够） |
@@ -1423,6 +1640,7 @@ value 类型是否正确、数值范围是否合法、AND/OR/NOT 结构是否合
 | 综合评分 | 新增独立模块，**不要**混进 `engine.py` |
 | 真实 LLM 解析 | 新增 `ScreeningParser` 实现，替换 `deps.create_screening_parser` |
 | 筛选结果持久化 / 股票详情页 | `database/init/` 迁移脚本 + `apps/web/app/` 新路由 |
+| PEG / PS / EV/EBITDA / DCF / FCF / 行业估值 / 同业比较 | 各自属于独立阶段：先确认数据源口径 + 计算需求，再决定放 Provider 还是 Adapter |
 
 ---
 

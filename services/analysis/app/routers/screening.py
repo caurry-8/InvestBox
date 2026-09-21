@@ -29,7 +29,13 @@ from fastapi import APIRouter, Body, Depends, Request
 from app.config import get_settings
 from app.datasource.financial_provider import FinancialProvider
 from app.datasource.quote_provider import QuoteProvider
-from app.deps import get_financial_provider, get_quote_provider, get_repository
+from app.datasource.valuation_provider import ValuationProvider
+from app.deps import (
+    get_financial_provider,
+    get_quote_provider,
+    get_repository,
+    get_valuation_provider,
+)
 from app.errors import ApiError
 from app.repository import StockRepository
 from app.screening import codes
@@ -68,10 +74,11 @@ SUPPORTED_UNIVERSES = universe_names()
 
 MAX_RUN_LIMIT = 200
 
-#: 依赖：已装载的股票仓库 / 行情数据源 / 财务数据源（都由 lifespan 装配）
+#: 依赖：已装载的股票仓库 / 行情数据源 / 财务数据源 / 估值数据源（都由 lifespan 装配）
 RepositoryDep = Annotated[StockRepository, Depends(get_repository)]
 QuoteProviderDep = Annotated[QuoteProvider, Depends(get_quote_provider)]
 FinancialProviderDep = Annotated[FinancialProvider, Depends(get_financial_provider)]
+ValuationProviderDep = Annotated[ValuationProvider, Depends(get_valuation_provider)]
 
 
 def get_screening_parser(request: Request) -> ScreeningParser:
@@ -163,6 +170,7 @@ async def run_screening(
     repository: RepositoryDep,
     quote_provider: QuoteProviderDep,
     financial_provider: FinancialProviderDep,
+    valuation_provider: ValuationProviderDep,
     payload: Annotated[dict[str, object] | None, Body()] = None,
 ) -> dict[str, object]:
     """在服务端股票池上执行筛选。
@@ -225,9 +233,9 @@ async def run_screening(
         # resolve_market 的失败已经计入 report.errors，正常走不到这里
         raise ApiError(400, codes.CODE_UNSUPPORTED_MARKET, "市场参数不合法。")
 
-    # 本轮到底需要哪几路数据：只筛技术条件时不去拉财务，反之亦然。
-    # 这既是省事，也是正确性上的必要 —— 否则财务源挂掉会把一条
-    # 跟财务无关的技术筛选一起拖成败。
+    # 本轮到底需要哪几路数据：只筛技术条件时不去拉财务与估值，反之亦然。
+    # 这既是省事，也是正确性上的必要 —— 否则财务 / 估值源挂掉会把一条
+    # 跟它们无关的筛选一起拖成败。
     required = required_capabilities(report.referenced_fields)
 
     provider = create_universe_provider(
@@ -236,6 +244,7 @@ async def run_screening(
         repository=repository,
         quote_provider=quote_provider,
         financial_provider=financial_provider,
+        valuation_provider=valuation_provider,
     )
 
     try:

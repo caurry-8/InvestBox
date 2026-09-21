@@ -1,0 +1,72 @@
+{
+  "_meta": {
+    "kind": "mock",
+    "is_live": false,
+    "name": "InvestBox 本地样本估值数据",
+    "description": "随代码提交的确定性样本估值数据，覆盖 5 只 A 股标的的最近一个交易日。字段名与 /screening/fields 注册表一致，用于让「估值 provider → 股票池 → 筛选引擎」这条链路在真实估值源尚未连接时依然完整可测。",
+    "warning": "⚠️ 这些估值数据是人工编造的样本数据，不是真实估值数据，也不是真实行情指标。严禁用于任何投资判断，也不得对外表述为真实估值指标。",
+    "created_at": "2026-09-21",
+    "as_of_date": "2026-09-19",
+    "stock_count": 5,
+    "fields": "pe, pb, dividend_yield, market_cap",
+    "units": "pe / pb 单位为倍；dividend_yield 为百分数；market_cap 在样本文件中以亿元表示，由 Provider 统一换算为人民币元（内部单位）。",
+    "note": "000333 故意把 dividend_yield 留空，用于验证「字段缺失 → null → 该条件不满足」的行为，同时避免误传 0 把股票塞进「高股息名单」。本文件只覆盖 5 只标的，与 seed_financials.json 一致；其余标的在 a_share 股票池中属于「没有估值数据」。"
+  },
+  "stocks": [
+    {
+      "symbol": "600519",
+      "exchange": "SSE",
+      "as_of_date": "2026-09-19",
+      "metrics": {
+        "pe": 24.5,
+        "pb": 8.1,
+        "dividend_yield": 1.6,
+        "market_cap": 2200.0
+      }
+    },
+    {
+      "symbol": "000858",
+      "exchange": "SZSE",
+      "as_of_date": "2026-09-19",
+      "metrics": {
+        "pe": 18.2,
+        "pb": 4.3,
+        "dividend_yield": 2.1,
+        "market_cap": 600.0
+      }
+    },
+    {
+      "symbol": "600036",
+      "exchange": "SSE",
+      "as_of_date": "2026-09-19",
+      "metrics": {
+        "pe": 6.5,
+        "pb": 0.95,
+        "dividend_yield": 4.8,
+        "market_cap": 12000.0
+      }
+    },
+    {
+      "symbol": "000001",
+      "exchange": "SZSE",
+      "as_of_date": "2026-09-19",
+      "metrics": {
+        "pe": 5.2,
+        "pb": 0.55,
+        "dividend_yield": 5.4,
+        "market_cap": 2400.0
+      }
+    },
+    {
+      "symbol": "000333",
+      "exchange": "SZSE",
+      "as_of_date": "2026-09-19",
+      "metrics": {
+        "pe": 15.0,
+        "pb": 3.0,
+        "dividend_yield": null,
+        "market_cap": 4400.0
+      }
+    }
+  ]
+}

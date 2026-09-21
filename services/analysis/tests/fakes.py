@@ -23,9 +23,14 @@ from app.datasource.quote_provider import (
     QuoteRequestError,
     apply_days_window,
 )
+from app.datasource.valuation_provider import (
+    ValuationProvider,
+    ValuationRequestError,
+)
 from app.domain.financial import FinancialMetrics
 from app.domain.quote import DailyQuote
 from app.domain.stock import Stock
+from app.domain.valuation import ValuationMetrics
 
 
 class FailingProvider(StockProvider):
@@ -261,6 +266,82 @@ def make_financials(
         ann_date=ann_date,
         **fields,
     )
+
+
+# ------------------------------------------------------------------ 估值数据
+
+
+class FailingValuationProvider(ValuationProvider):
+    """始终抛错的估值数据源，用于验证 503 与「绝不伪造估值数据」行为。"""
+
+    name = "failing-valuations"
+    is_live = True
+
+    def __init__(self, error: StockDataError | None = None) -> None:
+        self._error = error or ValuationRequestError("模拟估值源故障")
+
+    async def fetch_valuations(self, symbol: str) -> ValuationMetrics | None:
+        raise self._error
+
+    def describe(self) -> DataSourceInfo:
+        return DataSourceInfo(
+            provider=self.name,
+            is_live=False,
+            message="模拟故障估值源",
+        )
+
+
+class MappingValuationProvider(ValuationProvider):
+    """按代码返回**不同**估值数据的估值源。
+
+    未收录的代码返回 `None`（数据源就是没有这只标的的估值，属于正常结果）；
+    `fail_for` 里的代码抛错，用于验证单只失败隔离与熔断。
+
+    同时记录每次请求的代码，便于断言「按需取数」确实生效
+    （纯财务 / 技术条件不应该去拉估值）。
+    """
+
+    def __init__(
+        self,
+        metrics_by_symbol: dict[str, ValuationMetrics] | None = None,
+        *,
+        name: str = "mapping-valuations",
+        is_live: bool = False,
+        fail_for: Iterable[str] = (),
+        error: StockDataError | None = None,
+    ) -> None:
+        self.name = name
+        self.is_live = is_live
+        self._metrics = dict(metrics_by_symbol or {})
+        self._fail_for = set(fail_for)
+        self._error = error or ValuationRequestError("模拟单只标的估值失败")
+        #: 每次请求的代码
+        self.calls: list[str] = []
+
+    async def fetch_valuations(self, symbol: str) -> ValuationMetrics | None:
+        self.calls.append(symbol)
+
+        if symbol in self._fail_for:
+            raise self._error
+
+        return self._metrics.get(symbol)
+
+    def describe(self) -> DataSourceInfo:
+        return DataSourceInfo(
+            provider=self.name,
+            is_live=self.is_live,
+            message="测试用逐标的估值源",
+        )
+
+
+def make_valuations(
+    symbol: str,
+    *,
+    as_of_date: date | None = date(2026, 9, 19),
+    **fields: float | None,
+) -> ValuationMetrics:
+    """构造一条估值记录，只填显式传入的字段。"""
+    return ValuationMetrics(symbol=symbol, as_of_date=as_of_date, **fields)
 
 
 #: Tushare `stock_basic` 的字段顺序。用于把下面的记录转成 `items` 里的行数组。

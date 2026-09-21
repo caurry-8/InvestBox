@@ -7,9 +7,10 @@ Phase 2B-2A：纯技术指标计算层（MA / MACD / RSI / 成交量）。
 Phase 2B-3：A 股行情进入筛选股票池（`universe=a_share` 可执行技术条件）。
 Phase 2B-4A：A 股财务数据层（FinancialProvider + FinancialMetrics），
 `universe=a_share` 同时具备技术能力与财务能力。
+Phase 2B-4B：A 股估值数据层（ValuationProvider + ValuationMetrics），
+`universe=a_share` 同时具备技术 / 财务 / 估值三路能力。
 
-不包含：估值数据层（PE / PB / 股息率 / 市值）、复权处理、AI 解析、
-股票评分、买卖建议等后续阶段能力。
+不包含：复权处理、AI 解析、股票评分、买卖建议等后续阶段能力。
 """
 
 from collections.abc import AsyncIterator
@@ -21,35 +22,40 @@ from fastapi.middleware.cors import CORSMiddleware
 from app.config import get_settings
 from app.datasource.financial_provider import FinancialProvider
 from app.datasource.quote_provider import QuoteProvider
+from app.datasource.valuation_provider import ValuationProvider
 from app.deps import (
     FINANCIAL_PROVIDER_STATE_KEY,
     QUOTE_PROVIDER_STATE_KEY,
     REPOSITORY_STATE_KEY,
     SCREENING_PARSER_STATE_KEY,
+    VALUATION_PROVIDER_STATE_KEY,
     create_financial_provider,
     create_quote_provider,
     create_repository,
     create_screening_parser,
+    create_valuation_provider,
 )
 from app.errors import register_error_handlers
 from app.repository import StockRepository
 from app.routers import health, screening, stocks
 
 SERVICE_VERSION = "0.1.0"
-SERVICE_PHASE = "phase-2b-4a"
+SERVICE_PHASE = "phase-2b-4b"
 
 
 def create_app(
     repository: StockRepository | None = None,
     quote_provider: QuoteProvider | None = None,
     financial_provider: FinancialProvider | None = None,
+    valuation_provider: ValuationProvider | None = None,
 ) -> FastAPI:
     """装配 FastAPI 应用。
 
-    `repository` / `quote_provider` / `financial_provider` 用于测试时注入自定义
-    数据源；传入时仍会走完整的装载流程，以便覆盖数据源降级等行为。
+    `repository` / `quote_provider` / `financial_provider` / `valuation_provider`
+    用于测试时注入自定义数据源；传入时仍会走完整的装载流程，
+    以便覆盖数据源降级等行为。
     生产路径由 `create_repository` / `create_quote_provider` /
-    `create_financial_provider` 按配置构造。
+    `create_financial_provider` / `create_valuation_provider` 按配置构造。
     """
     settings = get_settings()
 
@@ -59,8 +65,8 @@ def create_app(
         await active_repository.load()
         setattr(app.state, REPOSITORY_STATE_KEY, active_repository)
         setattr(app.state, SCREENING_PARSER_STATE_KEY, create_screening_parser())
-        # 行情与财务都**不做启动期全量装载**：按代码按需拉取，
-        # 全市场 5000+ 标的的历史行情与报表不可能（也不应该）在启动时载入内存。
+        # 行情 / 财务 / 估值都**不做启动期全量装载**：按代码按需拉取，
+        # 全市场 5000+ 标的的日线行情与报表不可能（也不应该）在启动时载入内存。
         setattr(
             app.state,
             QUOTE_PROVIDER_STATE_KEY,
@@ -71,12 +77,18 @@ def create_app(
             FINANCIAL_PROVIDER_STATE_KEY,
             financial_provider or create_financial_provider(settings),
         )
+        setattr(
+            app.state,
+            VALUATION_PROVIDER_STATE_KEY,
+            valuation_provider or create_valuation_provider(settings),
+        )
         yield
 
     app = FastAPI(
         title="InvestBox Analysis Service",
         description=(
-            "InvestBox 分析引擎：A 股股票基础信息、搜索、确定性筛选（技术 / 财务股票池）与日线行情"
+            "InvestBox 分析引擎：A 股股票基础信息、搜索、确定性筛选"
+            "（技术 / 财务 / 估值股票池）与日线行情"
         ),
         version=SERVICE_VERSION,
         lifespan=lifespan,

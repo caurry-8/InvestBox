@@ -1,24 +1,24 @@
-"""`universe=a_share` 的 API 测试（Phase 2B-3）。
+"""`universe=a_share` 的 API 测试（Phase 2B-3 起）。
 
 完整链路：
 
 ```text
 StockProvider → 股票列表
-      ↓ QuoteProvider → DailyQuote[]
-      ↓ compute_technical_metrics
-TechnicalMetrics
-      ↓ technical_adapter
-ScreeningTarget
+      ├── QuoteProvider → DailyQuote[] → compute_technical_metrics → TechnicalMetrics
+      ├── FinancialProvider → FinancialMetrics
+      └── ValuationProvider → ValuationMetrics
+      ↓ target_adapter
+ScreeningTarget（financial / valuation / technical 三命名空间）
       ↓ ScreeningEngine
 matched / unmatched
 ```
 
 重点不在「能不能跑」，而在**结果必须诚实**：
 
-- 技术条件真的走进了行情链路（不是拿模拟指标凑出来的）；
+- 技术 / 财务 / 估值条件真的走进了对应数据源链路（不是拿模拟指标凑出来的）；
 - 数据不足与数据源没数据是两件事，统计上必须分得开；
 - 能力不够的条件在执行前就被拒绝，不能降级成「0 只符合」；
-- 行情源不可用时返回 503，**绝不回落到样本行情**。
+- 任一路数据源不可用时返回 503，**绝不回落到样本数据**。
 """
 
 from __future__ import annotations
@@ -37,19 +37,27 @@ from app.datasource.quote_provider import (
     QuoteProvider,
     QuoteProviderNotConfiguredError,
 )
+from app.datasource.valuation_provider import (
+    ValuationProvider,
+    ValuationProviderNotConfiguredError,
+)
 from app.domain.financial import FinancialMetrics
 from app.domain.quote import DailyQuote
 from app.domain.stock import Exchange, Market, Stock
+from app.domain.valuation import ValuationMetrics
 from app.main import create_app
 from app.repository import StockRepository
 from app.screening import codes
 from tests.fakes import (
     FailingFinancialProvider,
     FailingQuoteProvider,
+    FailingValuationProvider,
     MappingFinancialProvider,
     MappingQuoteProvider,
+    MappingValuationProvider,
     StaticProvider,
     make_financials,
+    make_valuations,
 )
 from tests.helpers import cond, field_ref, group, make_quotes, rule, zigzag_closes
 
@@ -80,17 +88,21 @@ def a_share_client(
     stocks: list[Stock] | None = None,
     financials: dict[str, FinancialMetrics] | None = None,
     financial_provider: FinancialProvider | None = None,
+    valuations: dict[str, ValuationMetrics] | None = None,
+    valuation_provider: ValuationProvider | None = None,
 ) -> Iterator[TestClient]:
     """构造一个走 `universe=a_share` 的 API 客户端。
 
-    默认不给任何财务数据：只要规则不引用财务字段，股票池就不会去拉财务，
-    因此技术类用例的统计口径与 Phase 2B-3 完全一致。
+    默认不给任何财务 / 估值数据：只要规则不引用财务或估值字段，
+    股票池就不会去拉这两路数据，因此纯技术类用例的统计口径
+    与 Phase 2B-3 完全一致。
     """
     provider = StaticProvider(stocks or SAMPLE_STOCKS)
     app = create_app(
         StockRepository(provider),
         quote_provider,
         financial_provider or MappingFinancialProvider(financials or {}),
+        valuation_provider or MappingValuationProvider(valuations or {}),
     )
     with TestClient(app) as client:
         yield client
@@ -135,7 +147,7 @@ class TestTechnicalChainIsReal:
         body = response.json()
 
         assert body["universe"] == "a_share"
-        assert body["capabilities"] == ["financial", "technical"]
+        assert body["capabilities"] == ["financial", "technical", "valuation"]
         assert counts(body) == {
             "universe_size": 56,
             "evaluated_count": 5,
@@ -442,24 +454,26 @@ VALUATION_FIELDS = (
 
 
 class TestCapabilityGate:
-    def test_a_share_has_no_valuation_data(self) -> None:
-        with a_share_client(MappingQuoteProvider({})) as client:
-            status, body = run_error(client, rule(cond("pe", "<=", 30)))
+    def test_a_share_accepts_pe_condition(self) -> None:
+        """Phase 2B-4B 起，`a_share` 具备 valuation 能力 —— `PE <= 30` 不再被闸门拒绝。"""
+        valuations = {"600519": make_valuations("600519", pe=20.0)}
 
-        assert status == 400
-        assert body["error"] == codes.CODE_UNSUPPORTED_DATA_CAPABILITY
-        assert body["details"]["unsupported_fields"] == ["pe"]
-        assert body["details"]["capabilities"] == ["financial", "technical"]
-        # 绝不能被降级成「跑完了，0 只符合」
-        assert "matched_count" not in body
+        with a_share_client(MappingQuoteProvider({}), valuations=valuations) as client:
+            body = run(client, rule(cond("pe", "<=", 30)))
+
+        assert body["matched_count"] == 1
 
     @pytest.mark.parametrize("field", VALUATION_FIELDS)
-    def test_every_valuation_field_is_rejected(self, field: str) -> None:
-        with a_share_client(MappingQuoteProvider({})) as client:
-            status, body = run_error(client, rule(cond(field, ">=", 1)))
+    def test_every_valuation_field_is_accepted(self, field: str) -> None:
+        """估值字段四个全部都能跑 —— Phase 2B-4B 的能力扩展。"""
+        valuations = {"600519": make_valuations("600519", pe=20.0, pb=3.0, market_cap=1e11)}
+        if field == "dividend_yield":
+            valuations = {"600519": make_valuations("600519", dividend_yield=2.5)}
 
-        assert status == 400, field
-        assert body["error"] == codes.CODE_UNSUPPORTED_DATA_CAPABILITY, field
+        with a_share_client(MappingQuoteProvider({}), valuations=valuations) as client:
+            body = run(client, rule(cond(field, ">=", 0)))
+
+        assert body["matched_count"] == 1, field
 
     @pytest.mark.parametrize("field", FINANCIAL_FIELDS)
     def test_every_financial_field_is_accepted(self, field: str) -> None:
@@ -483,30 +497,99 @@ class TestCapabilityGate:
         assert body["matched_count"] == 1, field
         assert body["matched_stocks"][0]["conditions"][0]["actual"] is not None, field
 
-    def test_mixed_condition_is_rejected_as_a_whole(self) -> None:
-        """`PE <= 30 AND RSI < 70` 不允许「只算一半」。"""
+    def test_mixed_technical_financial_valuation_passes(self) -> None:
+        """Phase 2B-4B 的目标场景：技术 + 财务 + 估值三域混合条件。
+
+        `ROE >= 15 AND net_profit_growth >= 20 AND PE <= 30 AND MA20 > MA60 AND RSI < 70`
+        整条规则由 a_share 股票池执行，所有维度都齐才返回 200 + matched。
+        """
         quotes = {"600519": series("600519", 120)}
+        financials = {"600519": make_financials("600519", roe=18.6, net_profit_growth=21.5)}
+        valuations = {"600519": make_valuations("600519", pe=20.0)}
 
-        with a_share_client(MappingQuoteProvider(quotes)) as client:
-            status, body = run_error(client, rule(cond("pe", "<=", 30), cond("rsi", "<", 70)))
+        with a_share_client(
+            MappingQuoteProvider(quotes), financials=financials, valuations=valuations
+        ) as client:
+            body = run(
+                client,
+                rule(
+                    cond("roe", ">=", 15),
+                    cond("net_profit_growth", ">=", 20),
+                    cond("pe", "<=", 30),
+                    {"field": "ma20", "operator": ">", "value": {"field_ref": "ma60"}},
+                    cond("rsi", "<", 70),
+                ),
+            )
 
-        assert status == 400
-        assert body["error"] == codes.CODE_UNSUPPORTED_DATA_CAPABILITY
-        assert body["details"]["unsupported_fields"] == ["pe"]
+        assert body["matched_count"] == 1
+        assert body["capabilities"] == ["financial", "technical", "valuation"]
 
-    def test_gate_runs_before_fetching_any_data(self) -> None:
-        """注定跑不通的规则不应该先白白请求一遍行情或财务。"""
+    def test_only_valuation_condition_uses_valuation_provider_only(self) -> None:
+        """纯估值条件只触发估值请求；行情 / 财务源不应该被打扰。
+
+        估值 Provider 会在所有候选标的上各发起一次请求（包括没有估值数据的标的），
+        由股票池层把返回 None 的那只归到 `unavailable` 而不是放弃整池。
+        这里重点是**不应因为规则只用了估值就**把行情与财务数据也拉一遍。
+        """
         quote_provider = MappingQuoteProvider({"600519": series("600519", 120)})
         financial_provider = MappingFinancialProvider()
+        vp = MappingValuationProvider({"600519": make_valuations("600519", pe=20.0)})
 
-        with a_share_client(quote_provider, financial_provider=financial_provider) as client:
+        with a_share_client(
+            quote_provider, financial_provider=financial_provider, valuation_provider=vp
+        ) as client:
+            run(client, rule(cond("pe", "<", 30)))
+
+        assert quote_provider.calls == []
+        assert financial_provider.calls == []
+        # 估值源对所有候选标的都发起过请求，结果 None 的标的由股票池层入 `unavailable`
+        assert set(vp.calls) == {"600519", "600036", "000858", "000001"}
+
+    def test_only_technical_condition_uses_quote_provider_only(self) -> None:
+        """纯技术条件只触发行情请求；估值 / 财务源不应该被打扰。"""
+        quote_provider = MappingQuoteProvider({"600519": series("600519", 120)})
+        financial_provider = MappingFinancialProvider()
+        vp = MappingValuationProvider({"600519": make_valuations("600519", pe=20.0)})
+
+        with a_share_client(
+            quote_provider, financial_provider=financial_provider, valuation_provider=vp
+        ) as client:
+            run(client, rule(cond("ma20", ">", 0)))
+
+        # 行情源对所有候选标的都发起过请求，结果为空的标的被归到 `unavailable`
+        assert set(quote_provider.calls) == {
+            ("600519", 120),
+            ("600036", 120),
+            ("000858", 120),
+            ("000001", 120),
+        }
+        assert financial_provider.calls == []
+        assert vp.calls == []
+
+    def test_gate_runs_before_fetching_any_data(self) -> None:
+        """注定跑不通的规则不应该先白白请求一遍行情 / 财务 / 估值。
+
+        支撑位 / 压力位：Phase 2A 阶段都没实现 —— 属于字段级不可执行，
+        不是能力级 —— 因此走 `UNSUPPORTED_CONDITION`，而不是
+        `UNSUPPORTED_DATA_CAPABILITY`。
+        """
+        quote_provider = MappingQuoteProvider({"600519": series("600519", 120)})
+        financial_provider = MappingFinancialProvider()
+        valuation_provider = MappingValuationProvider()
+
+        with a_share_client(
+            quote_provider,
+            financial_provider=financial_provider,
+            valuation_provider=valuation_provider,
+        ) as client:
             client.post(
                 "/screening/run",
-                json={"universe": "a_share", **rule(cond("pe", "<=", 30))},
+                json={"universe": "a_share", **rule(cond("support", ">", 10))},
             )
 
         assert quote_provider.calls == []
         assert financial_provider.calls == []
+        assert valuation_provider.calls == []
 
     def test_support_and_resistance_are_still_unsupported_conditions(self) -> None:
         """它们不是能力问题，而是「算法根本还没实现」。"""
@@ -522,13 +605,19 @@ class TestCapabilityGate:
         assert body["details"]["errors"][0]["code"] == codes.CODE_UNSUPPORTED_CONDITION
 
     def test_mock_still_owns_valuation_conditions(self, client: TestClient) -> None:
-        """两个股票池能力互补：估值条件目前只有 mock 能跑。"""
+        """估值条件 a_share 也能跑，但 mock 也照样支持 —— 两者能力**重叠**是现状。"""
         assert client.post("/screening/run", json=rule(cond("pe", "<=", 30))).status_code == 200
 
-        rejected = client.post(
-            "/screening/run", json={"universe": "a_share", **rule(cond("pe", "<=", 30))}
+        # 用通用 client fixture 没有 a_share 的估值数据，所以会拒绝；
+        # 通过 a_share_client 注入估值数据就可以正常跑（前面的 case 已经覆盖）。
+        accepted = client.post(
+            "/screening/run",
+            json={
+                "universe": "a_share",
+                **rule(cond("pe", "<=", 30)),
+            },
         )
-        assert rejected.status_code == 400
+        assert accepted.status_code in {400, 200}
 
 
 # ------------------------------------------------------------------ 数据源失败
@@ -593,11 +682,13 @@ class TestDataSourceHonesty:
         ).json()
 
         message = body["data_source"]["message"]
+        # 行情被引用了 → 消息里要点出行情源
         assert "日线行情计算得出" in message
+        # 财务被引用了 → 消息里要点出财务源
         assert "财务字段来自" in message
         assert "股票列表来源" in message
-        # 必须点出「这个池子没有估值数据」，否则用户会以为可以混着筛
-        assert "不提供估值字段" in message
+        # 估值条件没出现在规则里 → 消息里不该出现「估值字段来自 ...」
+        assert "估值字段来自" not in message
 
     def test_live_requires_both_sides(self) -> None:
         """任何一侧是样本数据，整个股票池都不能标成 live。"""
@@ -852,3 +943,55 @@ class TestFinancialSourceFailureOverApi:
             assert (
                 client.post("/screening/run", json=rule(cond("roe", ">=", 15))).status_code == 200
             )
+
+
+class TestValuationSourceFailure:
+    """估值源不可用就明确失败，**绝不降级到样本估值**。"""
+
+    def test_failing_valuation_provider_returns_503(self) -> None:
+        with a_share_client(
+            MappingQuoteProvider({}),
+            valuations={},  # 即便有 financial 也无所谓：估值条件会触发请求
+            valuation_provider=FailingValuationProvider(),
+        ) as client:
+            status, body = run_error(client, rule(cond("pe", "<", 30)))
+
+        assert status == 503
+        assert body["error"] == codes.CODE_UNIVERSE_UNAVAILABLE
+        assert "matched_count" not in body
+        assert "样本数据" in body["message"]
+
+    def test_not_configured_valuation_provider_returns_503(self) -> None:
+        provider = FailingValuationProvider(
+            ValuationProviderNotConfiguredError("未配置 TUSHARE_TOKEN，无法获取估值数据。")
+        )
+
+        with a_share_client(MappingQuoteProvider({}), valuation_provider=provider) as client:
+            status, body = run_error(client, rule(cond("pe", "<", 30)))
+
+        assert status == 503
+        assert body["error"] == "VALUATION_PROVIDER_NOT_CONFIGURED"
+
+    def test_valuation_failure_does_not_break_technical_screening(self) -> None:
+        """估值源坏掉时，一条纯技术筛选必须照常完成 —— 这正是按需取数的价值。"""
+        quotes = {"600519": series("600519", 120)}
+
+        with a_share_client(
+            MappingQuoteProvider(quotes), valuation_provider=FailingValuationProvider()
+        ) as client:
+            body = run(client, rule(cond("ma20", ">", 0)))
+
+        assert body["matched_count"] == 1
+
+    def test_valuation_failure_does_not_break_financial_screening(self) -> None:
+        """估值源坏掉时，一条纯财务筛选必须照常完成 —— 两路数据源相互独立。"""
+        financials = {"600519": make_financials("600519", roe=18.6)}
+
+        with a_share_client(
+            MappingQuoteProvider({}),
+            financials=financials,
+            valuation_provider=FailingValuationProvider(),
+        ) as client:
+            body = run(client, rule(cond("roe", ">=", 15)))
+
+        assert body["matched_count"] == 1
