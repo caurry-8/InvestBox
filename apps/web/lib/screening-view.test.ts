@@ -1,0 +1,707 @@
+/**
+ * 选股页展示派生逻辑测试（Phase 4.2）。
+ *
+ * 这一层不碰「什么时候允许发请求」（那在 `screening-flow.test.ts` 里钉死），
+ * 只回答两个问题：
+ *
+ * 1. AI 理解的条件，用户**能不能看懂**（分类、层级、运算符、单位）；
+ * 2. 结果表**能不能解释**「为什么这只股票被筛出来」，以及
+ *    「一只都没筛出来」时用户看到的是不是一句有用的话。
+ *
+ * 所以断言的重点是「口径」而不是「有没有渲染」：
+ * 缺失值不能变成 0、`insufficient` 与 `unavailable` 不能混为一谈、
+ * 「数据全挂」和「条件太严」不能给同一句文案。
+ */
+
+import assert from "node:assert/strict";
+import { describe, it } from "node:test";
+
+import type {
+  ScreeningFieldCategory,
+  ScreeningFieldDefinition,
+  ScreeningGroupNode,
+  ScreeningStockEvaluation,
+  ScreeningRunResult,
+} from "@investbox/shared";
+
+import { describeRule, formatActual, isGroupNode } from "./screening-flow";
+import {
+  buildResultTable,
+  CATEGORY_LABELS,
+  CATEGORY_ORDER,
+  conditionGroups,
+  DATA_STATUS_LABELS,
+  describeResultState,
+  EXAMPLE_PROMPTS,
+  insufficientStocks,
+  matchedTable,
+  NO_DATA_TEXT,
+  simplifyRule,
+  UNCATEGORIZED_LABEL,
+} from "./screening-view";
+
+/* ------------------------------------------------------------------ 夹具 */
+
+function field(
+  name: string,
+  label: string,
+  category: ScreeningFieldCategory,
+  unit: string,
+): ScreeningFieldDefinition {
+  return {
+    name,
+    label,
+    category,
+    kind: "numeric",
+    unit,
+    description: "",
+    min_value: null,
+    max_value: null,
+    allowed_values: [],
+    executable: true,
+    unsupported_reason: "",
+    operators: [">=", ">", "<", "<=", "="],
+  };
+}
+
+const FIELDS: ScreeningFieldDefinition[] = [
+  field("roe", "净资产收益率", "financial", "%"),
+  field("pe", "市盈率", "valuation", "倍"),
+  field("pb", "市净率", "valuation", "倍"),
+  field("ma20", "MA20", "technical", "元"),
+  field("ma60", "MA60", "technical", "元"),
+  field("ma20_trend", "MA20 趋势", "trend", " "),
+];
+
+/** 三域混合的扁平 AND 规则 —— 本阶段最典型的一句自然语言。 */
+const MIXED_RULE: ScreeningGroupNode = {
+  logic: "and",
+  conditions: [
+    { field: "roe", operator: ">=", value: 15 },
+    { field: "pe", operator: "<", value: 30 },
+    { field: "ma20", operator: ">", value: { field_ref: "ma60" } },
+  ],
+};
+
+function stock(
+  name: string,
+  ts_code: string,
+  outcome: {
+    /** 该标的整体是否入选（后端结论） */
+    passed: boolean;
+    actuals: (number | string | null)[];
+    /** 逐条叶子条件是否通过；缺省跟随 `passed`。用于构造 OR / NOT 下的不一致情形。 */
+    cellPassed?: boolean;
+  },
+  dataStatus: ScreeningStockEvaluation["data_status"] = "evaluated",
+): ScreeningStockEvaluation {
+  const fields = ["roe", "pe", "ma20"];
+  const labels = ["ROE >= 15%", "PE < 30倍", "MA20 > MA60"];
+  const cellPassed = outcome.cellPassed ?? outcome.passed;
+
+  return {
+    symbol: ts_code.split(".")[0],
+    ts_code,
+    name,
+    market: "CN",
+    exchange: "SSE",
+    data_status: dataStatus,
+    passed: outcome.passed,
+    passed_rules: [],
+    failed_rules: [],
+    conditions: fields.map((fieldName, index) => ({
+      path: `$[${index}]`,
+      field: fieldName,
+      label: labels[index],
+      operator: index === 0 ? ">=" : "<",
+      expected: 0,
+      actual: outcome.actuals[index] ?? null,
+      passed: cellPassed,
+    })),
+  };
+}
+
+function runResult(overrides: Partial<ScreeningRunResult> = {}): ScreeningRunResult {
+  return {
+    universe: "a_share",
+    capabilities: ["financial", "technical", "valuation"],
+    universe_size: 56,
+    evaluated_count: 56,
+    skipped_count: 0,
+    data_unavailable_count: 0,
+    matched_count: 0,
+    returned_count: 0,
+    truncated: false,
+    matched_stocks: [],
+    failed_stocks: [],
+    unavailable_stocks: [],
+    rule_statistics: [],
+    normalized_rule: MIXED_RULE,
+    data_source: { kind: "derived", provider: "local-seed", is_live: false, message: "样本数据" },
+    ...overrides,
+  };
+}
+
+/* ============================================================ 输入示例 */
+
+describe("EXAMPLE_PROMPTS", () => {
+  it("给出 3 条示例，覆盖 嵌套假设 / 字面精确 / 跨分类 三种问法", () => {
+    assert.equal(EXAMPLE_PROMPTS.length, 3);
+    for (const prompt of EXAMPLE_PROMPTS) {
+      assert.ok(prompt.length > 0);
+    }
+  });
+
+  it("示例里包含一条带默认假设的口语化问法，暗示可以用人话描述", () => {
+    // 「高」「合理」这类口语在默认假设下会被翻译成明确阈值并请用户确认
+    assert.ok(EXAMPLE_PROMPTS.some((prompt) => /高|合理/.test(prompt)));
+  });
+
+  it("示例里包含一条字面精确的数值问法", () => {
+    assert.ok(EXAMPLE_PROMPTS.some((prompt) => /\d/.test(prompt)));
+  });
+});
+
+/* ============================================================ 规则简化（仅展示） */
+
+describe("simplifyRule", () => {
+  it("折叠「同逻辑的单层嵌套」—— 解析器经常多包一层", () => {
+    const simplified = simplifyRule({
+      logic: "and",
+      conditions: [{ logic: "and", conditions: [{ field: "roe", operator: ">=", value: 15 }] }],
+    });
+
+    assert.deepEqual(simplified, {
+      logic: "and",
+      conditions: [{ field: "roe", operator: ">=", value: 15 }],
+    });
+  });
+
+  it("AND(AND(x), OR(y,z)) → AND(x, OR(y,z))：只提同逻辑那层", () => {
+    const simplified = simplifyRule({
+      logic: "and",
+      conditions: [
+        { logic: "and", conditions: [{ field: "roe", operator: ">=", value: 15 }] },
+        {
+          logic: "or",
+          conditions: [
+            { field: "pe", operator: "<=", value: 30 },
+            { field: "pb", operator: "<=", value: 4 },
+          ],
+        },
+      ],
+    });
+
+    assert.deepEqual(simplified, {
+      logic: "and",
+      conditions: [
+        { field: "roe", operator: ">=", value: 15 },
+        {
+          logic: "or",
+          conditions: [
+            { field: "pe", operator: "<=", value: 30 },
+            { field: "pb", operator: "<=", value: 4 },
+          ],
+        },
+      ],
+    });
+  });
+
+  it("结合律：多层同逻辑嵌套被压平", () => {
+    const simplified = simplifyRule({
+      logic: "and",
+      conditions: [
+        { field: "a", operator: ">", value: 1 },
+        {
+          logic: "and",
+          conditions: [
+            { field: "b", operator: ">", value: 2 },
+            { logic: "and", conditions: [{ field: "c", operator: ">", value: 3 }] },
+          ],
+        },
+      ],
+    });
+
+    assert.deepEqual(
+      simplified?.conditions.map((node) => ("field" in node ? node.field : "group")),
+      ["a", "b", "c"],
+    );
+  });
+
+  it("OR 同样压平，但不会和 AND 混在一起", () => {
+    const simplified = simplifyRule({
+      logic: "or",
+      conditions: [
+        { field: "a", operator: ">", value: 1 },
+        { logic: "or", conditions: [{ field: "b", operator: ">", value: 2 }] },
+      ],
+    });
+
+    assert.equal(simplified?.logic, "or");
+    assert.deepEqual(
+      simplified?.conditions.map((node) => ("field" in node ? node.field : "group")),
+      ["a", "b"],
+    );
+  });
+
+  it("绝不合并 NOT —— NOT(NOT(x)) 等于 x，但不等于 NOT(x)", () => {
+    const inner = { logic: "not" as const, conditions: [{ field: "pe", operator: ">", value: 50 }] };
+    const simplified = simplifyRule({ logic: "not", conditions: [inner] });
+
+    assert.deepEqual(simplified, { logic: "not", conditions: [inner] });
+    // 关键：没有被拍成 NOT(pe > 50) 那种「少一层」的错误结构
+    assert.equal(simplified?.conditions.length, 1);
+    assert.ok(isGroupNode(simplified!.conditions[0]));
+    assert.equal((simplified!.conditions[0] as { logic: string }).logic, "not");
+  });
+
+  it("AND 里夹一个 NOT 子分组时，NOT 原样保留", () => {
+    const simplified = simplifyRule({
+      logic: "and",
+      conditions: [
+        { field: "roe", operator: ">=", value: 15 },
+        { logic: "not", conditions: [{ field: "pe", operator: ">", value: 50 }] },
+      ],
+    });
+
+    assert.equal(simplified?.conditions.length, 2);
+    assert.ok(isGroupNode(simplified!.conditions[1]));
+  });
+
+  it("不修改输入对象（纯函数）", () => {
+    const original: ScreeningGroupNode = {
+      logic: "and",
+      conditions: [{ logic: "and", conditions: [{ field: "roe", operator: ">=", value: 15 }] }],
+    };
+    const copy = JSON.parse(JSON.stringify(original));
+
+    simplifyRule(original);
+
+    assert.deepEqual(original, copy);
+  });
+
+  it("null 进 null 出", () => {
+    assert.equal(simplifyRule(null), null);
+  });
+
+  it("简化后展示变清爽：示例句从「两层嵌套」变成「一层」", () => {
+    // 这句就是页面上的第一条示例，mock 解析器实际给出的结构
+    const parsed: ScreeningGroupNode = {
+      logic: "and",
+      conditions: [
+        { logic: "and", conditions: [{ field: "roe", operator: ">=", value: 15 }] },
+        {
+          logic: "or",
+          conditions: [
+            { field: "pe", operator: "<=", value: 30 },
+            { field: "pb", operator: "<=", value: 4 },
+          ],
+        },
+      ],
+    };
+
+    const before = describeRule(parsed, FIELDS)!;
+    const after = describeRule(simplifyRule(parsed), FIELDS)!;
+
+    // 简化前多出一层只含一条条件的「全部满足」
+    assert.equal(before.rows.filter((row) => row.isGroup).length, 2);
+    assert.equal(after.rows.filter((row) => row.isGroup).length, 1);
+    assert.deepEqual(
+      after.rows.map((row) => row.label),
+      ["净资产收益率", "任意一条满足", "市盈率", "市净率"],
+    );
+  });
+});
+
+/* ============================================================ 条件卡片 */
+
+describe("conditionGroups", () => {
+  it("扁平 AND 规则按字段分类归成卡片，顺序是 财务 → 估值 → 技术", () => {
+    const groups = conditionGroups(describeRule(MIXED_RULE, FIELDS));
+
+    assert.ok(groups);
+    assert.deepEqual(
+      groups.map((group) => group.label),
+      ["财务", "估值", "技术"],
+    );
+  });
+
+  it("同一分类下的多条条件合进同一张卡片", () => {
+    const groups = conditionGroups(
+      describeRule(
+        {
+          logic: "and",
+          conditions: [
+            { field: "pe", operator: "<", value: 30 },
+            { field: "pb", operator: "<", value: 3 },
+          ],
+        },
+        FIELDS,
+      ),
+    );
+
+    assert.ok(groups);
+    assert.equal(groups.length, 1);
+    assert.equal(groups[0].label, "估值");
+    assert.equal(groups[0].rows.length, 2);
+  });
+
+  it("卡片顺序固定为 CATEGORY_ORDER，不随规则书写顺序变", () => {
+    const groups = conditionGroups(
+      describeRule(
+        {
+          logic: "and",
+          conditions: [
+            { field: "ma20", operator: ">", value: 10 },
+            { field: "roe", operator: ">=", value: 15 },
+            { field: "pe", operator: "<", value: 30 },
+          ],
+        },
+        FIELDS,
+      ),
+    );
+
+    assert.ok(groups);
+    assert.deepEqual(
+      groups.map((group) => group.category),
+      ["financial", "valuation", "technical"],
+    );
+  });
+
+  it("OR 规则不分类 —— 摊平会把「或」读成「且」，等于篡改条件", () => {
+    const groups = conditionGroups(
+      describeRule(
+        {
+          logic: "or",
+          conditions: [
+            { field: "pe", operator: "<", value: 20 },
+            { field: "pb", operator: "<", value: 2 },
+          ],
+        },
+        FIELDS,
+      ),
+    );
+
+    assert.equal(groups, null);
+  });
+
+  it("含嵌套的规则不分类，交给缩进表格", () => {
+    const groups = conditionGroups(
+      describeRule(
+        {
+          logic: "and",
+          conditions: [
+            { field: "roe", operator: ">=", value: 15 },
+            {
+              logic: "or",
+              conditions: [
+                { field: "pe", operator: "<", value: 30 },
+                { field: "pb", operator: "<", value: 3 },
+              ],
+            },
+          ],
+        },
+        FIELDS,
+      ),
+    );
+
+    assert.equal(groups, null);
+  });
+
+  it("含 NOT 的规则不分类", () => {
+    const groups = conditionGroups(
+      describeRule(
+        { logic: "and", conditions: [{ logic: "not", conditions: [{ field: "pe", operator: ">", value: 50 }] }] },
+        FIELDS,
+      ),
+    );
+
+    assert.equal(groups, null);
+  });
+
+  it("未登记字段归到「其他条件」并排在最后", () => {
+    const groups = conditionGroups(
+      describeRule(
+        {
+          logic: "and",
+          conditions: [
+            { field: "mystery", operator: ">", value: 1 },
+            { field: "roe", operator: ">=", value: 15 },
+          ],
+        },
+        FIELDS,
+      ),
+    );
+
+    assert.ok(groups);
+    assert.deepEqual(
+      groups.map((group) => group.label),
+      ["财务", UNCATEGORIZED_LABEL],
+    );
+    assert.equal(groups[1].category, null);
+  });
+
+  it("described 为 null 时返回 null", () => {
+    assert.equal(conditionGroups(null), null);
+  });
+
+  it("空规则返回 null", () => {
+    assert.equal(conditionGroups(describeRule({ logic: "and", conditions: [] }, FIELDS)), null);
+  });
+
+  it("每个分类都有中文名，没有遗漏", () => {
+    for (const category of CATEGORY_ORDER) {
+      assert.ok(CATEGORY_LABELS[category], category);
+    }
+    assert.equal(Object.keys(CATEGORY_LABELS).length, CATEGORY_ORDER.length);
+  });
+});
+
+/* ============================================================ 结果表 */
+
+describe("buildResultTable", () => {
+  it("列就是规则里的叶子条件，顺序即规则书写顺序", () => {
+    const table = buildResultTable([
+      stock("贵州茅台", "600519.SH", { passed: true, actuals: [18.2, 24.1, null] }),
+    ]);
+
+    assert.deepEqual(
+      table.columns.map((column) => column.label),
+      ["ROE >= 15%", "PE < 30倍", "MA20 > MA60"],
+    );
+    assert.deepEqual(
+      table.columns.map((column) => column.field),
+      ["roe", "pe", "ma20"],
+    );
+  });
+
+  it("单元格里是后端算出的实际值 + 是否通过，前端不重算", () => {
+    const table = buildResultTable([
+      stock("贵州茅台", "600519.SH", { passed: true, actuals: [18.2, 24.1, null] }),
+    ]);
+
+    const [row] = table.rows;
+    assert.equal(row.name, "贵州茅台");
+    assert.deepEqual(
+      row.cells.map((cell) => [cell.text, cell.passed]),
+      [
+        ["18.2", true],
+        ["24.1", true],
+        [NO_DATA_TEXT, true],
+      ],
+    );
+  });
+
+  it("actual 为 null 时是「无数据」且标记 missing，不是 0", () => {
+    const table = buildResultTable([
+      stock("某公司", "000001.SZ", { passed: false, actuals: [null, null, null] }),
+    ]);
+
+    for (const cell of table.rows[0].cells) {
+      assert.equal(cell.text, NO_DATA_TEXT);
+      assert.equal(cell.missing, true);
+    }
+  });
+
+  it("「无数据」文案与 formatActual(null) 是同一个字符串，不会两处漂移", () => {
+    assert.equal(formatActual(null), NO_DATA_TEXT);
+  });
+
+  it("passed 直接取自后端，不由前端根据单元格重算", () => {
+    // 单元格全通过，但后端说这只没入选
+    // （真实场景：规则里带 NOT 或 OR 分支时，叶子全绿也可能整体不成立）
+    const table = buildResultTable([
+      stock("某公司", "600001.SH", { passed: false, cellPassed: true, actuals: [20, 10, 5] }),
+    ]);
+
+    assert.equal(table.rows[0].passed, false);
+    assert.ok(table.rows[0].cells.every((cell) => cell.passed));
+  });
+
+  it("多只标的共用同一组列", () => {
+    const table = buildResultTable([
+      stock("贵州茅台", "600519.SH", { passed: true, actuals: [18.2, 24.1, 10] }),
+      stock("五粮液", "000858.SZ", { passed: true, actuals: [16.4, 18.3, 11] }),
+    ]);
+
+    assert.equal(table.columns.length, 3);
+    assert.equal(table.rows.length, 2);
+    assert.ok(table.rows.every((row) => row.cells.length === 3));
+  });
+
+  it("标的的条件路径与列不一致时按「无数据」处理，不假装通过", () => {
+    const partial: ScreeningStockEvaluation = {
+      ...stock("缺条件", "600002.SH", { passed: true, actuals: [1, 2, 3] }),
+      conditions: [
+        {
+          path: "$[0]",
+          field: "roe",
+          label: "ROE >= 15%",
+          operator: ">=",
+          expected: 15,
+          actual: 18,
+          passed: true,
+        },
+      ],
+    };
+
+    const table = buildResultTable([
+      stock("完整", "600519.SH", { passed: true, actuals: [18.2, 24.1, 10] }),
+      partial,
+    ]);
+
+    const row = table.rows[1];
+    assert.equal(row.cells[0].text, "18");
+    assert.equal(row.cells[1].text, NO_DATA_TEXT);
+    assert.equal(row.cells[1].passed, false);
+    assert.equal(row.cells[1].missing, true);
+  });
+
+  it("空列表给出空表而不是崩掉", () => {
+    const table = buildResultTable([]);
+    assert.deepEqual(table.columns, []);
+    assert.deepEqual(table.rows, []);
+  });
+
+  it("matchedTable 只取命中的标的", () => {
+    const table = matchedTable(
+      runResult({
+        matched_count: 1,
+        matched_stocks: [
+          stock("贵州茅台", "600519.SH", { passed: true, actuals: [18.2, 24.1, 10] }),
+        ],
+        failed_stocks: [stock("五粮液", "000858.SZ", { passed: false, actuals: [1, 2, 3] })],
+      }),
+    );
+
+    assert.equal(table.rows.length, 1);
+    assert.equal(table.rows[0].name, "贵州茅台");
+  });
+});
+
+/* ============================================================ 结果状态 */
+
+describe("describeResultState", () => {
+  it("有命中时报告数量", () => {
+    const state = describeResultState(runResult({ matched_count: 2 }));
+
+    assert.equal(state.kind, "ok");
+    assert.match(state.title, /2 只/);
+    assert.equal(state.partial, false);
+    assert.equal(state.partialNote, null);
+  });
+
+  it("0 命中且确实判断过 → empty，提示可以放宽条件", () => {
+    const state = describeResultState(
+      runResult({ universe_size: 56, evaluated_count: 56, matched_count: 0 }),
+    );
+
+    assert.equal(state.kind, "empty");
+    assert.match(state.title, /没有找到/);
+    assert.match(state.hint, /放宽|去掉/);
+  });
+
+  it("一只都没进过判断 → degraded，而不是「没有符合条件」", () => {
+    // 这是数据问题。此时告诉用户「放宽条件」是误导 —— 放宽也没用。
+    const state = describeResultState(
+      runResult({
+        universe_size: 56,
+        evaluated_count: 0,
+        skipped_count: 0,
+        data_unavailable_count: 56,
+        matched_count: 0,
+      }),
+    );
+
+    assert.equal(state.kind, "degraded");
+    assert.notEqual(state.kind, "empty");
+    assert.doesNotMatch(state.title, /没有找到/);
+    assert.match(state.hint, /稍后|股票池/);
+  });
+
+  it("数据全挂优先于 0 命中 —— 原因只可能是数据，不是条件太严", () => {
+    const degraded = describeResultState(
+      runResult({ universe_size: 10, evaluated_count: 0, data_unavailable_count: 10, matched_count: 0 }),
+    );
+    const empty = describeResultState(
+      runResult({ universe_size: 10, evaluated_count: 10, data_unavailable_count: 0, matched_count: 0 }),
+    );
+
+    assert.notEqual(degraded.title, empty.title);
+    assert.notEqual(degraded.hint, empty.hint);
+  });
+
+  it("股票池为空时给出的是数据装载问题，不是数据源问题", () => {
+    const state = describeResultState(
+      runResult({ universe_size: 0, evaluated_count: 0, data_unavailable_count: 0, matched_count: 0 }),
+    );
+
+    assert.equal(state.kind, "degraded");
+    assert.match(state.hint, /一只标的都没有/);
+    assert.doesNotMatch(state.hint, /稍后重试/);
+  });
+
+  it("有命中但有标的没参与判断 → partial + 明确说明", () => {
+    const state = describeResultState(
+      runResult({ matched_count: 2, evaluated_count: 5, data_unavailable_count: 51 }),
+    );
+
+    assert.equal(state.kind, "ok");
+    assert.equal(state.partial, true);
+    assert.ok(state.partialNote);
+    assert.match(state.partialNote!, /51 只/);
+    assert.match(state.partialNote!, /未参与判断/);
+  });
+
+  it("「数据不足」与「数据不可用」用不同的措辞，不合并成一句「部分数据缺失」", () => {
+    const state = describeResultState(
+      runResult({ matched_count: 1, evaluated_count: 4, skipped_count: 2, data_unavailable_count: 50 }),
+    );
+
+    assert.ok(state.partialNote);
+    assert.match(state.partialNote!, /指标不全/);
+    assert.match(state.partialNote!, /未参与判断/);
+  });
+
+  it("0 命中但只是部分数据缺失时，仍然说「没有符合条件」并附上覆盖范围", () => {
+    const state = describeResultState(
+      runResult({ evaluated_count: 5, matched_count: 0, data_unavailable_count: 51 }),
+    );
+
+    assert.equal(state.kind, "empty");
+    assert.equal(state.partial, true);
+    assert.ok(state.partialNote);
+  });
+
+  it("全部标的都评价过时不出现 partial 提示", () => {
+    const state = describeResultState(
+      runResult({ universe_size: 10, evaluated_count: 10, matched_count: 3 }),
+    );
+
+    assert.equal(state.partial, false);
+    assert.equal(state.partialNote, null);
+  });
+});
+
+describe("insufficientStocks / DATA_STATUS_LABELS", () => {
+  const insufficient = stock("数据不足公司", "600003.SH", { passed: false, actuals: [1, null, 2] }, "insufficient");
+  const ok = stock("正常公司", "600519.SH", { passed: true, actuals: [18, 24, 10] });
+  const failedByCondition = stock("不符合条件", "000858.SZ", { passed: false, actuals: [1, 2, 3] });
+
+  it("只挑出 data_status=insufficient 的标的", () => {
+    const picked = insufficientStocks(
+      runResult({ failed_stocks: [insufficient, failedByCondition, ok] }),
+    );
+
+    assert.deepEqual(
+      picked.map((item) => item.name),
+      ["数据不足公司"],
+    );
+  });
+
+  it("「数据不足」与「数据不可用」文案不同", () => {
+    assert.notEqual(DATA_STATUS_LABELS.insufficient, DATA_STATUS_LABELS.unavailable);
+    assert.equal(DATA_STATUS_LABELS.insufficient, "数据不足");
+    assert.equal(DATA_STATUS_LABELS.unavailable, "数据不可用");
+  });
+});

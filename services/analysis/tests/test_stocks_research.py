@@ -472,8 +472,15 @@ class TestExistingEndpointsUnchanged:
             leaked = sorted(token for token in tokens if token.startswith(forbidden))
             assert not leaked, f"疑似投资建议字段：{leaked}"
 
-    def test_phase_is_4_1(self) -> None:
-        assert SERVICE_PHASE == "phase-4.1"
+    def test_phase_is_current_stage(self) -> None:
+        """阶段标识随阶段推进，这里刻意钉住当前值。
+
+        它的用处不是「防止 4.2 变成 4.3」，而是**强制每次升级阶段时都必须
+        显式改这一行** —— 免得 stage 变了却没人注意到。
+        注意 Phase 4.2 只改前端，所以断言的是「后端阶段标识已同步，
+        但研究接口本身一个字没动」，下面几条用例才是真正的不变式。
+        """
+        assert SERVICE_PHASE == "phase-4.2"
 
     def test_root_lists_the_research_endpoint(self, client: TestClient) -> None:
         endpoints = client.get("/").json()["endpoints"]

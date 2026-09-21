@@ -19,6 +19,9 @@ Phase 3.2：把上面那条链路接成用户闭环 —— 前端「解析 → �
 Phase 4.1：单股研究页 —— `GET /stocks/{symbol}/research` 把已有的
 行情 / 技术指标 / 财务 / 估值装配成一页，并逐域标注数据可用性。
 只装配不新增计算：指标仍由 `app.indicators` 算出，财务 / 估值仍走各自 Provider。
+Phase 4.2：把 `/screening` 做成核心产品页（前端展示层改造）。
+后端**未做任何改动** —— 本阶段只把已有的 parse / run 结果重新组织成
+「条件卡片 + 命中表 + 数据覆盖情况」，并补齐空结果等状态。
 
 不包含：复权处理、股票评分、买卖建议、AI 研究结论等后续阶段能力。
 """
@@ -51,7 +54,7 @@ from app.routers import health, screening, stocks
 from app.screening.parser.base import ScreeningParser
 
 SERVICE_VERSION = "0.1.0"
-SERVICE_PHASE = "phase-4.1"
+SERVICE_PHASE = "phase-4.2"
 
 
 def create_app(

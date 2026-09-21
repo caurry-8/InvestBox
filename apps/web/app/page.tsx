@@ -28,8 +28,10 @@ const SERVICES = [
 
 /**
  * 首页。
- * 提供 A 股股票搜索；点击任意结果进入单股研究页查看已有的行情、技术指标、
- * 财务与估值数据。确定性条件筛选见「智能选股」。
+ *
+ * 核心入口是**智能选股**：打开 InvestBox 第一眼就应该知道
+ * 「我可以直接告诉它，我想找什么样的股票」。
+ * 股票搜索与单股研究是并列的补充入口（Phase 4.1 起已冻结，不再开发）。
  */
 export default function Home() {
   return (
@@ -39,24 +41,26 @@ export default function Home() {
           <span className={styles.badge}>{PHASE}</span>
           <h1 className={styles.title}>{APP_NAME}</h1>
           <p className={styles.subtitle}>
-            AI 股票研究与智能选股平台 · 支持 A 股搜索、单股研究与确定性条件筛选
+            AI 智能选股平台 · 用一句话描述你想找什么样的股票
           </p>
         </header>
+
+        <nav className={styles.hero}>
+          <h2 className={styles.heroTitle}>你想找什么样的股票？</h2>
+          <p className={styles.heroLead}>
+            例如「ROE 大于 15，PE 低于 30，同时 MA20 高于 MA60」。
+            AI 只负责把这句翻译成明确的筛选条件，你确认之后才由确定性引擎计算 ——
+            模型不参与判断哪只股票入选。
+          </p>
+          <Link className={styles.heroCta} href="/screening">
+            开始智能选股 →
+          </Link>
+        </nav>
 
         <section className={styles.section}>
           <h2 className={styles.sectionTitle}>股票搜索</h2>
           <StockSearch />
         </section>
-
-        <nav className={styles.section}>
-          <h2 className={styles.sectionTitle}>智能选股</h2>
-          <p className={styles.footer}>
-            用结构化条件筛选股票，或先用自然语言描述你的想法再由解析器转成条件。
-          </p>
-          <Link className={styles.link} href="/screening">
-            前往智能选股原型 →
-          </Link>
-        </nav>
 
         <section className={styles.section}>
           <h2 className={styles.sectionTitle}>市场支持</h2>
@@ -102,7 +106,7 @@ export default function Home() {
         </section>
 
         <footer className={styles.footer}>
-          单股研究页只呈现已有数据，不含评分、排名、预测或买卖建议。
+          筛选只回答「是否满足你明确给出的条件」，不做评分、排名、预测或买卖建议。
         </footer>
       </main>
     </div>

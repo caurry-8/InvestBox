@@ -135,7 +135,7 @@ export function valueToDraftTexts(
 
 /**
  * 把解析出来的规则转成编辑器行。
- * 无法无损展开时返回 null。
+ * 无法**无损**展开时返回 null。
  */
 export function draftsFromRule(
   rule: ScreeningGroupNode | null,
@@ -154,6 +154,55 @@ export function draftsFromRule(
       value2: texts.value2,
     };
   });
+}
+
+/** `partialDraftsFromRule` 的结果。`droppedGroups` 是没能表达出来的分组数。 */
+export interface PartialDrafts {
+  drafts: DraftCondition[];
+  droppedGroups: number;
+}
+
+/**
+ * 退而求其次：只填**顶层就能表达**的叶子条件，跳过嵌套分组。
+ *
+ * 什么时候用：解析结果里有「或」/「非」，`draftsFromRule` 会拒绝（那是对的 ——
+ * 悄悄拍平会改语义）。但直接把编辑器留在一个跟解析结果毫无关系的默认条件上，
+ * 用户点「修改条件」会一脸茫然。
+ *
+ * 所以这里填**能填的那部分**，并把跳过了几个分组**如实报出来**，
+ * 由调用方明确告诉用户「剩下的需要手工添加」。
+ * 仍然不做任何静默的语义改写：跳过就是跳过，不假装填全了。
+ *
+ * 顶层逻辑不是 `and` 时返回 null —— 那种规则一条都不该往扁平 AND 编辑器里塞。
+ */
+export function partialDraftsFromRule(
+  rule: ScreeningGroupNode | null,
+  makeId: () => string,
+): PartialDrafts | null {
+  if (!rule) return null;
+  if ((rule.logic ?? "and") !== "and") return null;
+
+  const drafts: DraftCondition[] = [];
+  let droppedGroups = 0;
+
+  for (const node of rule.conditions) {
+    if ("conditions" in node) {
+      droppedGroups += 1;
+      continue;
+    }
+    const texts = valueToDraftTexts(node);
+    drafts.push({
+      id: makeId(),
+      field: node.field,
+      operator: node.operator,
+      value: texts.value,
+      value2: texts.value2,
+    });
+  }
+
+  if (drafts.length === 0) return null;
+
+  return { drafts, droppedGroups };
 }
 
 /** 供调用方做类型收窄用（与 DSL 的节点联合类型保持一致）。 */

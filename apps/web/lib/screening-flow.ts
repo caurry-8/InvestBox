@@ -17,6 +17,7 @@
 
 import type {
   ScreeningConditionNode,
+  ScreeningFieldCategory,
   ScreeningFieldDefinition,
   ScreeningGroupNode,
   ScreeningIssue,
@@ -549,6 +550,10 @@ export interface RuleRow {
   value: string;
   /** 该行是否为逻辑分组标题 */
   isGroup: boolean;
+  /** 叶子条件对应的字段标识；分组行为 null。`screening-view` 靠它归类和分组。 */
+  fieldName: string | null;
+  /** 叶子条件所属的业务分类；字段未登记或分组行为 null。 */
+  category: ScreeningFieldCategory | null;
 }
 
 export interface RuleDescription {
@@ -567,6 +572,14 @@ function logicOf(rule: ScreeningGroupNode | null): string {
 
 function fieldLabel(name: string, fields: ScreeningFieldDefinition[]): string {
   return fields.find((field) => field.name === name)?.label ?? name;
+}
+
+/** 字段的业务分类；未登记的字段返回 null（不猜）。 */
+function fieldCategory(
+  name: string,
+  fields: ScreeningFieldDefinition[],
+): ScreeningFieldCategory | null {
+  return fields.find((field) => field.name === name)?.category ?? null;
 }
 
 function formatValue(node: ScreeningConditionNode, fields: ScreeningFieldDefinition[]): string {
@@ -621,6 +634,8 @@ export function describeRule(
         operator: "",
         value: "",
         isGroup: true,
+        fieldName: null,
+        category: null,
       });
 
       const inner = LOGIC_LABELS[logic] ?? "且";
@@ -637,6 +652,8 @@ export function describeRule(
       operator: OPERATOR_LABELS[node.operator] ?? node.operator,
       value: formatValue(node, fields),
       isGroup: false,
+      fieldName: node.field,
+      category: fieldCategory(node.field, fields),
     });
   };
 

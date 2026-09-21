@@ -862,6 +862,24 @@ describe("完整流程", () => {
     assert.equal(api.callsTo("/screening/run").length, 0);
   });
 
+  it("一次确认只发一个请求，且不会再调一次 parse", async () => {
+    // 「确认后只执行一次」的另一半：执行不重新解析。
+    // 重新解析会带来「同一句话得到不同规则」的风险，也无法回答
+    // 「我确认的到底是哪条」。
+    const api = new FakeApi({
+      parse: () => ({ body: parseOk() }),
+      run: () => ({ body: runResult() }),
+    });
+
+    const { state: parsed } = await driveParse(api, "ROE大于15%，PE低于30");
+    const parseCalls = api.callsTo("/screening/parse").length;
+
+    await driveConfirm(api, parsed);
+
+    assert.equal(api.callsTo("/screening/run").length, 1);
+    assert.equal(api.callsTo("/screening/parse").length, parseCalls, "执行阶段不该再调 parse");
+  });
+
   it("解析结果里的嵌套逻辑被完整保留到执行请求", async () => {
     const rule: ScreeningGroupNode = {
       logic: "and",

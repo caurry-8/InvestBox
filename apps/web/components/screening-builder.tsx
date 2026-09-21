@@ -6,13 +6,14 @@ import type {
   ScreeningFieldsResponse,
   ScreeningRunResult,
 } from "@investbox/shared";
-import { useCallback, useEffect, useMemo, useReducer, useState } from "react";
+import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from "react";
 
 import {
   buildRule,
   createIdFactory,
   draftsFromRule,
   NO_VALUE_OPERATORS,
+  partialDraftsFromRule,
   type DraftCondition,
 } from "@/lib/screening-rule";
 import {
@@ -21,7 +22,6 @@ import {
   DEFAULT_UNIVERSE,
   describeRule,
   flowStatusLabel,
-  formatActual,
   initialFlowState,
   isBusy,
   needsConfirmation,
@@ -33,6 +33,16 @@ import {
   UNIVERSE_LABELS,
   type RunOutcome,
 } from "@/lib/screening-flow";
+import {
+  conditionGroups,
+  DATA_STATUS_LABELS,
+  describeResultState,
+  EXAMPLE_PROMPTS,
+  insufficientStocks,
+  matchedTable,
+  NO_DATA_TEXT,
+  simplifyRule,
+} from "@/lib/screening-view";
 
 import styles from "./screening-builder.module.css";
 
@@ -43,18 +53,49 @@ const nextId = createIdFactory();
 /** 注入点：把全局 fetch 收成一个符合 `FetchLike` 的引用。 */
 const fetchImpl = (input: string, init?: RequestInit): Promise<Response> => fetch(input, init);
 
+/**
+ * 选股页（Phase 4.2 起是 InvestBox 的核心产品页）。
+ *
+ * 一句话概括这个页面在做什么：
+ *
+ * > **我可以直接告诉它，我想找什么样的股票。**
+ *
+ * 所以视觉层级是「一句话 → AI 的理解 → 结果」，
+ * 而不是把行情终端那套密集表格搬过来。四块内容：
+ *
+ * 1. 自然语言输入（含示例、股票池、解析）
+ * 2. AI 理解的筛选条件（按分类成卡片；含 OR / NOT 时改用缩进表格）
+ * 3. 结果（统计口径 + 命中表 + 逐条条件的通过情况）
+ * 4. 手动条件编辑器（默认收起，由「修改条件」打开）
+ *
+ * 安全约束一个字都没动：`canRun` 仍然是「不确认就不执行」的唯一保证，
+ * 「确认并筛选」直接复用 `parseResult.rule`，**不会**再问一次模型。
+ */
 export function ScreeningBuilder() {
   const [meta, setMeta] = useState<ScreeningFieldsResponse | null>(null);
   const [metaError, setMetaError] = useState<string | null>(null);
 
   /** AI 流程：解析 → 确认 → 执行 */
   const [flow, dispatch] = useReducer(screeningFlowReducer, initialFlowState);
-  /** 执行时使用的股票池；「确认并执行」与手动筛选共用 */
+  /** 执行时使用的股票池；「确认并筛选」与手动筛选共用 */
   const [universe, setUniverse] = useState(DEFAULT_UNIVERSE);
 
-  /** 手动条件编辑器的状态（与 AI 流程互相独立，但共用下面的结果区） */
+  /** 手动条件编辑器（与 AI 流程互相独立，但共用结果区） */
   const [drafts, setDrafts] = useState<DraftCondition[]>([]);
   const [editorNotice, setEditorNotice] = useState<string | null>(null);
+  const [editorOpen, setEditorOpen] = useState(false);
+
+  const editorRef = useRef<HTMLElement | null>(null);
+  const resultRef = useRef<HTMLElement | null>(null);
+
+  /**
+   * 请求在途标记。
+   *
+   * 按钮已经由 `busy` 禁用了，但那要等 React 把状态更新渲染出来才生效；
+   * 在极快的连点下，第二次点击可能在重渲染之前就进了处理器。
+   * 这个 ref 是同步的，所以它是「一次确认只执行一次」真正的兜底。
+   */
+  const inFlight = useRef(false);
 
   const busy = isBusy(flow);
   const fields = useMemo(() => meta?.fields ?? [], [meta]);
@@ -104,7 +145,7 @@ export function ScreeningBuilder() {
 
   /* ------------------------------------------------------------ 执行 */
 
-  /** 把一次执行的结果落到状态里。两条执行路径（确认执行 / 手动筛选）共用。 */
+  /** 把一次执行的结果落到状态里。两条执行路径（确认筛选 / 手动筛选）共用。 */
   const applyRunOutcome = useCallback((outcome: RunOutcome) => {
     if (outcome.kind === "ok") {
       dispatch({ type: "run_succeeded", result: outcome.result });
@@ -166,27 +207,57 @@ export function ScreeningBuilder() {
   }, [flow.text]);
 
   /**
-   * 「确认并执行」—— 唯一一条从 AI 解析结果走到执行的通路。
+   * 「确认并筛选」—— 唯一一条从 AI 解析结果走到执行的通路。
    *
    * 直接复用解析出来的那份 `rule`，**不会**再调一次解析：
    * 同一句话重复过模型可能得到不同规则，「我确认的到底是哪条」必须唯一。
    */
   const handleConfirmRun = useCallback(async () => {
-    dispatch({ type: "run_started" });
-    applyRunOutcome(await confirmAndRun(fetchImpl, flow, { baseUrl: API_BASE_URL, universe }));
+    if (inFlight.current) return;
+    inFlight.current = true;
+
+    try {
+      // 先进入 running：按钮变「筛选中…」并被 `busy` 禁用
+      dispatch({ type: "run_started" });
+      applyRunOutcome(await confirmAndRun(fetchImpl, flow, { baseUrl: API_BASE_URL, universe }));
+    } finally {
+      inFlight.current = false;
+    }
   }, [applyRunOutcome, flow, universe]);
 
-  /** 把解析结果填进下面的条件编辑器，方便用户在此基础上微调。 */
-  const handleFillEditor = useCallback(() => {
-    const next = draftsFromRule(flow.parseResult?.rule ?? null, nextId);
-    if (!next) {
-      setEditorNotice(
-        "解析结果里有嵌套逻辑（或 / 非），编辑器只能表达扁平且关系，无法无损填入。可以直接点「确认并执行」执行原规则。",
-      );
-      return;
+  /** 打开条件编辑器并把解析结果填进去，方便在此基础上微调。 */
+  const handleEditConditions = useCallback(() => {
+    setEditorOpen(true);
+
+    // 先按展示用的形态折叠掉没意义的单层嵌套，再尝试填入
+    const rule = simplifyRule(flow.parseResult?.rule ?? null);
+
+    const exact = draftsFromRule(rule, nextId);
+    if (exact) {
+      setEditorNotice(null);
+      setDrafts(exact);
+    } else {
+      // 含「或」/「非」时无法无损填进扁平 AND 编辑器。
+      // 不静默改写语义：能填的那部分照填，缺的部分如实说明。
+      const partial = partialDraftsFromRule(rule, nextId);
+      if (partial) {
+        setDrafts(partial.drafts);
+        setEditorNotice(
+          `解析结果里有 ${partial.droppedGroups} 个「或 / 非」组合，编辑器只能表达扁平且关系，` +
+            `已填入能表达的部分（${partial.drafts.length} 条）。` +
+            `用「或 / 非」的那部分需要在这里手工补上，或直接点「确认并筛选」执行原规则。`,
+        );
+      } else {
+        setEditorNotice(
+          "解析结果的顶层逻辑不是「且」，编辑器只能表达扁平且关系，无法填入。" +
+            "可以直接点「确认并筛选」执行原规则，或在这里手工搭一条新规则。",
+        );
+      }
     }
-    setEditorNotice(null);
-    setDrafts(next);
+
+    requestAnimationFrame(() => {
+      editorRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
+    });
   }, [flow.parseResult]);
 
   /* ------------------------------------------------------------ 手动编辑 */
@@ -207,9 +278,7 @@ export function ScreeningBuilder() {
   }, [fields]);
 
   const updateDraft = useCallback((id: string, patch: Partial<DraftCondition>) => {
-    setDrafts((current) =>
-      current.map((draft) => (draft.id === id ? { ...draft, ...patch } : draft)),
-    );
+    setDrafts((current) => current.map((draft) => (draft.id === id ? { ...draft, ...patch } : draft)));
   }, []);
 
   const removeDraft = useCallback((id: string) => {
@@ -229,6 +298,12 @@ export function ScreeningBuilder() {
     [fieldByName, updateDraft],
   );
 
+  /**
+   * 手动（或修改后）筛选。
+   *
+   * 这条路**完全不经过模型** —— 用户只是把 `ROE ≥ 15` 调成 `ROE ≥ 12` 时，
+   * 没必要让 LLM 再理解一遍，多一次调用只会多一次「同样的输入得到不同规则」的机会。
+   */
   const handleRunDrafts = useCallback(async () => {
     if (drafts.length === 0) {
       dispatch({
@@ -251,35 +326,81 @@ export function ScreeningBuilder() {
   /* ------------------------------------------------------------ 派生展示 */
 
   const parsed = flow.parseResult;
-  const description = useMemo(
-    () => describeRule(parsed?.rule ?? null, fields),
-    [parsed, fields],
-  );
-
-  const dataSource: ScreeningDataSourceInfo | null =
-    flow.result?.data_source ?? meta?.data_source ?? null;
+  /**
+   * 展示用的规则：把「逻辑相同的单层嵌套」折叠掉（`AND(AND(x))` → `AND(x)`）。
+   * 纯粹为了少一层没意义的缩进。**执行时用的始终是 `parsed.rule` 原文**
+   * （见 `handleConfirmRun` 走的 `confirmAndRun`），所以不存在「看到的和跑的不一致」。
+   */
+  const displayRule = useMemo(() => simplifyRule(parsed?.rule ?? null), [parsed]);
+  const description = useMemo(() => describeRule(displayRule, fields), [displayRule, fields]);
+  const groups = useMemo(() => conditionGroups(description), [description]);
 
   const result: ScreeningRunResult | null = flow.result;
+  const table = useMemo(() => (result ? matchedTable(result) : null), [result]);
+  const resultState = useMemo(() => (result ? describeResultState(result) : null), [result]);
+  const insufficient = useMemo(() => (result ? insufficientStocks(result) : []), [result]);
+
+  const dataSource: ScreeningDataSourceInfo | null =
+    result?.data_source ?? meta?.data_source ?? null;
+
+  /**
+   * 每出来一份**新的**结果就把它滚进视野 —— 结果区是页面主体。
+   *
+   * 用 effect 而不是在请求回调里 `requestAnimationFrame`：结果区是条件渲染的，
+   * 请求回来那一刻它还没挂载，RAF 的时机在 React 里也没有保证。
+   * 拿引用比对「是不是新结果」，就不会因为别的原因重渲染而反复滚动。
+   */
+  const lastScrolled = useRef<ScreeningRunResult | null>(null);
+  useEffect(() => {
+    if (!result || result === lastScrolled.current) return;
+    lastScrolled.current = result;
+    resultRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
+  }, [result]);
 
   return (
     <div className={styles.container}>
-      {/* ============================================ 1. 输入区 */}
-      <section className={styles.block}>
-        <div className={styles.blockHeader}>
-          <h2 className={styles.blockTitle}>用自然语言描述你的筛选条件</h2>
+      {/* ============================================ 1. 自然语言输入区 */}
+      <section className={styles.hero}>
+        <div className={styles.heroHead}>
+          <h2 className={styles.heroTitle}>你想找什么样的股票？</h2>
           <span className={styles.statusBadge} data-testid="screening-flow-status">
             {flowStatusLabel(flow)}
           </span>
         </div>
+        <p className={styles.heroLead}>
+          用一句话描述就行。系统只负责把它翻译成明确的筛选条件，再由确定性引擎计算 ——
+          模型不参与判断哪只股票入选。
+        </p>
 
         <textarea
-          className={`${styles.input} ${styles.textarea}`}
+          className={`${styles.input} ${styles.textarea} ${styles.heroInput}`}
           value={flow.text}
           onChange={(event) => dispatch({ type: "text_changed", text: event.target.value })}
+          onKeyDown={(event) => {
+            // Cmd/Ctrl + Enter 直接解析，长句子输入时不用去够按钮
+            if ((event.metaKey || event.ctrlKey) && event.key === "Enter") {
+              event.preventDefault();
+              void handleParse();
+            }
+          }}
           aria-label="自然语言筛选描述"
           rows={2}
           placeholder="例如：ROE 大于 15，PE 低于 30，同时 MA20 高于 MA60"
         />
+
+        <div className={styles.examples} data-testid="screening-examples">
+          <span className={styles.examplesLabel}>试试：</span>
+          {EXAMPLE_PROMPTS.map((prompt) => (
+            <button
+              key={prompt}
+              type="button"
+              className={styles.exampleChip}
+              onClick={() => dispatch({ type: "text_changed", text: prompt })}
+            >
+              {prompt}
+            </button>
+          ))}
+        </div>
 
         <div className={styles.actions}>
           <button
@@ -336,43 +457,74 @@ export function ScreeningBuilder() {
 
       {/* ============================================ 2. AI 理解区 */}
       {parsed ? (
-        <section className={styles.block} data-testid="screening-ai-conditions">
-          <div className={styles.blockHeader}>
-            <h2 className={styles.blockTitle}>AI 理解的筛选条件</h2>
+        <section
+          className={`${styles.hero} ${styles.aiCard}`}
+          data-testid="screening-ai-conditions"
+        >
+          <div className={styles.heroHead}>
+            <h2 className={styles.heroTitle}>AI 理解的筛选条件</h2>
             <span className={styles.parserBadge}>解析器：{parsed.parser}</span>
           </div>
 
           {description ? (
             <>
-              <table className={styles.conditionTable}>
-                <thead>
-                  <tr>
-                    <th>指标</th>
-                    <th>条件</th>
-                    <th>数值</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {description.rows.map((row, index) => (
-                    <tr
-                      key={`${row.label}-${row.operator}-${row.value}-${index}`}
-                      className={row.isGroup ? styles.groupRow : undefined}
+              {groups ? (
+                <div className={styles.groupGrid}>
+                  {groups.map((group) => (
+                    <div
+                      key={group.label}
+                      className={styles.groupCard}
+                      data-testid="screening-condition-group"
                     >
-                      <td style={{ paddingLeft: `${12 + row.depth * 18}px` }}>
-                        {row.connector ? (
-                          <span className={styles.connector}>{row.connector}</span>
-                        ) : null}
-                        {row.label}
-                      </td>
-                      <td>{row.operator}</td>
-                      <td>{row.value}</td>
-                    </tr>
+                      <span className={styles.groupCardTitle}>{group.label}</span>
+                      <ul className={styles.groupCardList}>
+                        {group.rows.map((row, index) => (
+                          <li
+                            key={`${row.fieldName}-${row.operator}-${row.value}-${index}`}
+                            className={styles.groupCardItem}
+                          >
+                            <span className={styles.groupCardField}>{row.label}</span>
+                            <span className={styles.groupCardOp}>{row.operator}</span>
+                            <span className={styles.groupCardValue}>{row.value}</span>
+                          </li>
+                        ))}
+                      </ul>
+                    </div>
                   ))}
-                </tbody>
-              </table>
+                </div>
+              ) : (
+                /* 含 OR / NOT / 嵌套：只能按层级展示，摊平会改变语义 */
+                <table className={`${styles.conditionTable} ${styles.table}`}>
+                  <thead>
+                    <tr>
+                      <th>指标</th>
+                      <th>条件</th>
+                      <th>数值</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {description.rows.map((row, index) => (
+                      <tr
+                        key={`${row.label}-${row.operator}-${row.value}-${index}`}
+                        className={row.isGroup ? styles.groupRow : undefined}
+                      >
+                        <td style={{ paddingLeft: `${12 + row.depth * 18}px` }}>
+                          {row.connector ? <span className={styles.connector}>{row.connector}</span> : null}
+                          {row.label}
+                        </td>
+                        <td>{row.operator}</td>
+                        <td>{row.value}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              )}
 
               <p className={styles.logicLine}>
                 逻辑关系：<strong>{description.logic}</strong>
+                <span className={styles.logicHint}>
+                  （{description.logic === "或" ? "满足任意一条即入选" : "需要同时满足全部条件"}）
+                </span>
               </p>
             </>
           ) : (
@@ -393,14 +545,12 @@ export function ScreeningBuilder() {
               {parsed.interpretations.map((item) => (
                 <li key={`${item.phrase}-${item.applied_as}`} className={styles.interpretation}>
                   <div className={styles.interpretationHead}>
-                    <span>「{item.phrase}」</span>
+                    <span>你说的是「{item.phrase}」</span>
                     <span>→ {item.applied_as}</span>
                     <span
-                      className={
-                        item.requires_confirmation ? styles.badgeConfirm : styles.badgeLiteral
-                      }
+                      className={item.requires_confirmation ? styles.badgeConfirm : styles.badgeLiteral}
                     >
-                      {item.requires_confirmation ? "默认假设 · 需确认" : "字面理解"}
+                      {item.requires_confirmation ? "默认假设 · 请确认" : "字面理解"}
                     </span>
                   </div>
                   {item.note ? <div className={styles.interpretationNote}>{item.note}</div> : null}
@@ -420,9 +570,9 @@ export function ScreeningBuilder() {
           {description ? (
             <>
               {needsConfirmation(flow) ? (
-                <p className={styles.confirmHint}>
+                <p className={styles.confirmHint} data-testid="screening-confirm-hint">
                   以上是 AI 的理解结果，<strong>还没有执行任何筛选</strong>。
-                  确认无误后再点击「确认并执行」。
+                  确认无误后再点「确认并筛选」；需要改的话点「修改条件」。
                 </p>
               ) : null}
 
@@ -434,10 +584,15 @@ export function ScreeningBuilder() {
                   disabled={!canRun(flow) || busy}
                   data-testid="screening-confirm-run"
                 >
-                  <span>{flow.status === "running" ? "筛选中…" : "确认并执行"}</span>
+                  <span>{flow.status === "running" ? "筛选中…" : "确认并筛选"}</span>
                 </button>
-                <button type="button" className={styles.button} onClick={handleFillEditor}>
-                  填入下方条件（可微调）
+                <button
+                  type="button"
+                  className={styles.button}
+                  onClick={handleEditConditions}
+                  data-testid="screening-edit-conditions"
+                >
+                  修改条件
                 </button>
               </div>
             </>
@@ -445,122 +600,27 @@ export function ScreeningBuilder() {
         </section>
       ) : null}
 
-      {/* ============================================ 3. 手动编辑 */}
-      <section className={styles.block}>
-        <h2 className={styles.blockTitle}>手动调整条件（可选）</h2>
+      {/* ============================================ 3. 结果区（执行后成为页面主体） */}
+      {result && resultState && table ? (
+        <section className={styles.hero} data-testid="screening-result" ref={resultRef}>
+          <div className={styles.heroHead}>
+            <h2 className={styles.heroTitle}>筛选结果</h2>
+            <span className={styles.parserBadge}>{result.universe}</span>
+          </div>
 
-        {dataSource ? (
-          <p className={styles.notice} data-testid="screening-data-source">
-            筛选数据来源：{dataSource.provider}（{dataSource.kind}，is_live=
-            {String(dataSource.is_live)}）—— {dataSource.message}
-          </p>
-        ) : null}
-
-        {metaError ? (
-          <p className={styles.error} role="alert">
-            {metaError}
-          </p>
-        ) : null}
-
-        {editorNotice ? <p className={styles.note}>{editorNotice}</p> : null}
-
-        <div className={styles.rows}>
-          {drafts.map((draft, index) => {
-            const definition = fieldByName.get(draft.field);
-            const allowedOperators = definition?.operators ?? [];
-            const isRange = draft.operator === "between";
-            const needsValue = !NO_VALUE_OPERATORS.has(draft.operator);
-
-            return (
-              <div key={draft.id} className={styles.row}>
-                <span className={styles.rowIndex}>{index + 1}</span>
-
-                <select
-                  className={`${styles.select} ${styles.fieldSelect}`}
-                  value={draft.field}
-                  onChange={(event) => changeField(draft.id, event.target.value)}
-                  aria-label={`条件 ${index + 1} 字段`}
-                >
-                  {fields.map((field) => (
-                    <option key={field.name} value={field.name}>
-                      {field.label}
-                      {field.executable ? "" : "（当前不可执行）"}
-                    </option>
-                  ))}
-                </select>
-
-                <select
-                  className={`${styles.select} ${styles.opSelect}`}
-                  value={draft.operator}
-                  onChange={(event) => updateDraft(draft.id, { operator: event.target.value })}
-                  aria-label={`条件 ${index + 1} 比较符`}
-                >
-                  {allowedOperators.map((operator) => (
-                    <option key={operator} value={operator}>
-                      {operator}
-                    </option>
-                  ))}
-                </select>
-
-                {needsValue ? (
-                  <input
-                    className={`${styles.input} ${styles.valueInput}`}
-                    value={draft.value}
-                    onChange={(event) => updateDraft(draft.id, { value: event.target.value })}
-                    aria-label={`条件 ${index + 1} 数值`}
-                    placeholder="数值"
-                  />
-                ) : null}
-
-                {isRange ? (
-                  <>
-                    <span className={styles.rangeSep}>至</span>
-                    <input
-                      className={`${styles.input} ${styles.valueInput}`}
-                      value={draft.value2}
-                      onChange={(event) => updateDraft(draft.id, { value2: event.target.value })}
-                      aria-label={`条件 ${index + 1} 上界`}
-                      placeholder="上限"
-                    />
-                  </>
-                ) : null}
-
-                {definition && !definition.executable ? (
-                  <span className={styles.hint}>当前阶段不可执行</span>
-                ) : null}
-
-                <button
-                  type="button"
-                  className={styles.iconButton}
-                  onClick={() => removeDraft(draft.id)}
-                  aria-label={`删除条件 ${index + 1}`}
-                >
-                  ×
-                </button>
-              </div>
-            );
-          })}
-        </div>
-
-        <div className={styles.actions}>
-          <button type="button" className={styles.button} onClick={addDraft}>
-            + 添加条件
-          </button>
-          <button
-            type="button"
-            className={styles.button}
-            onClick={() => void handleRunDrafts()}
-            disabled={busy}
+          <div
+            className={`${styles.banner} ${styles[`banner_${resultState.kind}`]}`}
+            data-testid="screening-result-banner"
+            data-state={resultState.kind}
           >
-            {flow.status === "running" ? "筛选中…" : "开始筛选"}
-          </button>
-        </div>
-      </section>
-
-      {/* ============================================ 4. 结果区 */}
-      {result ? (
-        <section className={styles.block} data-testid="screening-result">
-          <h2 className={styles.blockTitle}>筛选结果</h2>
+            <p className={styles.bannerTitle}>{resultState.title}</p>
+            {resultState.hint ? <p className={styles.bannerHint}>{resultState.hint}</p> : null}
+            {resultState.partialNote ? (
+              <p className={styles.bannerHint} data-testid="screening-partial-note">
+                {resultState.partialNote}
+              </p>
+            ) : null}
+          </div>
 
           <dl className={styles.summaryGrid}>
             {resultSummaryLines(result).map((line) => (
@@ -571,46 +631,76 @@ export function ScreeningBuilder() {
             ))}
           </dl>
 
-          <p className={styles.summary}>
-            {result.matched_count === 0
-              ? "没有股票满足全部条件。可以放宽阈值或减少条件。"
-              : `在 ${result.universe_size} 只股票中，找到 ${result.matched_count} 只符合条件的股票`}
-            {result.truncated ? `（本次只展示前 ${result.returned_count} 只）` : ""}
-          </p>
+          {result.truncated ? (
+            <p className={styles.note}>
+              命中的股票超过单次返回上限，本次只列出前 {result.returned_count} 只。
+            </p>
+          ) : null}
 
-          {result.matched_stocks.length > 0 ? (
-            <ul className={styles.stockList}>
-              {result.matched_stocks.map((stock) => (
-                <li key={stock.ts_code} className={styles.stockItem}>
-                  <div className={styles.stockHeader}>
-                    <span className={styles.stockName}>{stock.name}</span>
-                    <span className={styles.stockCode}>{stock.ts_code}</span>
-                    {stock.data_status !== "evaluated" ? (
-                      <span className={styles.stockStatus}>数据不足</span>
-                    ) : null}
-                  </div>
-                  <ul className={styles.ruleList}>
-                    {stock.conditions.map((outcome) => (
-                      <li
-                        key={outcome.path}
-                        className={outcome.passed ? styles.rulePass : styles.ruleFail}
-                      >
-                        <span className={styles.mark}>{outcome.passed ? "✓" : "✗"}</span>
-                        {outcome.label}
-                        <span className={styles.statCounts}>
-                          {` （实际 ${formatActual(outcome.actual)}）`}
-                        </span>
-                      </li>
+          {table.rows.length > 0 ? (
+            <>
+              <h3 className={styles.sectionLabel}>命中股票</h3>
+              <div className={styles.tableWrap}>
+                <table className={styles.table} data-testid="screening-result-table">
+                  <thead>
+                    <tr>
+                      <th className={styles.stockColumn}>股票</th>
+                      {table.columns.map((column) => (
+                        <th key={column.path} className={styles.valueColumn}>
+                          {column.label}
+                        </th>
+                      ))}
+                      <th className={styles.verdictColumn}>结果</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {table.rows.map((row) => (
+                      <tr key={row.ts_code}>
+                        <td className={styles.stockColumn}>
+                          <span className={styles.stockName}>{row.name}</span>
+                          <span className={styles.stockCode}>{row.ts_code}</span>
+                        </td>
+                        {row.cells.map((cell, index) => (
+                          <td
+                            key={table.columns[index].path}
+                            className={`${styles.valueColumn} ${
+                              cell.missing
+                                ? styles.cellMissing
+                                : cell.passed
+                                  ? styles.cellPass
+                                  : styles.cellFail
+                            }`}
+                          >
+                            <span className={styles.cellValue}>{cell.text}</span>
+                            <span className={styles.cellMark}>
+                              {cell.missing ? "—" : cell.passed ? "✓" : "✗"}
+                            </span>
+                          </td>
+                        ))}
+                        <td className={styles.verdictColumn}>
+                          {row.data_status === "evaluated" ? (
+                            <span className={styles.verdictPass}>符合</span>
+                          ) : (
+                            <span className={styles.stockStatus}>
+                              {DATA_STATUS_LABELS[row.data_status]}
+                            </span>
+                          )}
+                        </td>
+                      </tr>
                     ))}
-                  </ul>
-                </li>
-              ))}
-            </ul>
+                  </tbody>
+                </table>
+              </div>
+              <p className={styles.tableLegend}>
+                表头就是筛选条件（与上方「AI 理解的筛选条件」一一对应），
+                单元格是后端算出的实际值。{`${NO_DATA_TEXT} 表示该标的没有这个值，缺失部分按不满足处理。`}
+              </p>
+            </>
           ) : null}
 
           {result.rule_statistics.length > 0 ? (
             <>
-              <h3 className={styles.blockTitle}>每条条件的通过情况</h3>
+              <h3 className={styles.sectionLabel}>每条条件的通过情况</h3>
               <ul className={styles.statistics}>
                 {result.rule_statistics.map((stat) => (
                   <li key={stat.path} className={styles.statRow}>
@@ -624,11 +714,204 @@ export function ScreeningBuilder() {
             </>
           ) : null}
 
+          <details className={styles.disclosure}>
+            <summary className={styles.disclosureSummary}>数据覆盖情况</summary>
+            <div className={styles.disclosureBody}>
+              {dataSource ? (
+                <p className={styles.note} data-testid="screening-data-source">
+                  数据来源：{dataSource.provider}（{dataSource.kind}，
+                  {dataSource.is_live ? "真实数据" : "非实时 / 样本数据"}）—— {dataSource.message}
+                </p>
+              ) : null}
+
+              {insufficient.length > 0 ? (
+                <p className={styles.note}>
+                  <strong>数据不足（{insufficient.length} 只）</strong>
+                  ：有行情但部分指标算不出来，缺失部分按不满足处理 ——
+                  {insufficient
+                    .slice(0, 12)
+                    .map((item) => item.name)
+                    .join("、")}
+                  {insufficient.length > 12 ? " 等" : ""}
+                </p>
+              ) : null}
+
+              {result.unavailable_stocks.length > 0 ? (
+                <p className={styles.note}>
+                  <strong>数据不可用（{result.unavailable_stocks.length} 只）</strong>
+                  ：完全没有取到数据，未参与判断 ——
+                  {result.unavailable_stocks
+                    .slice(0, 12)
+                    .map((item) => item.name)
+                    .join("、")}
+                  {result.unavailable_stocks.length > 12 ? " 等" : ""}
+                </p>
+              ) : null}
+
+              {insufficient.length === 0 && result.unavailable_stocks.length === 0 ? (
+                <p className={styles.note}>股票池里所有标的都拿到了所需数据，结果覆盖完整。</p>
+              ) : null}
+            </div>
+          </details>
+
+          <div className={styles.actions}>
+            <button
+              type="button"
+              className={styles.button}
+              onClick={handleEditConditions}
+              data-testid="screening-edit-conditions-from-result"
+            >
+              修改条件
+            </button>
+            {canRun(flow) ? (
+              <button
+                type="button"
+                className={styles.button}
+                onClick={() => void handleConfirmRun()}
+                disabled={busy}
+              >
+                用原条件再筛一次
+              </button>
+            ) : null}
+          </div>
+
           <p className={styles.note}>
             筛选只回答「是否满足你明确给出的条件」，当前阶段不做任何综合评分、排序权重或投资建议。
           </p>
         </section>
       ) : null}
+
+      {/* ============================================ 4. 条件编辑器（默认收起） */}
+      <section className={styles.editor} data-testid="screening-editor" ref={editorRef}>
+        <button
+          type="button"
+          className={styles.editorToggle}
+          onClick={() => setEditorOpen((open) => !open)}
+          aria-expanded={editorOpen}
+        >
+          <span>{editorOpen ? "收起条件编辑器" : "手动调整条件（可选）"}</span>
+          <span className={styles.editorToggleMark}>{editorOpen ? "−" : "+"}</span>
+        </button>
+
+        {editorOpen ? (
+          <div className={styles.editorBody}>
+            {metaError ? (
+              <p className={styles.error} role="alert">
+                {metaError}
+              </p>
+            ) : null}
+
+            {editorNotice ? (
+              <p className={styles.notice} data-testid="screening-editor-notice">
+                {editorNotice}
+              </p>
+            ) : null}
+
+            <div className={styles.rows}>
+              {drafts.map((draft, index) => {
+                const definition = fieldByName.get(draft.field);
+                const allowedOperators = definition?.operators ?? [];
+                const isRange = draft.operator === "between";
+                const needsValue = !NO_VALUE_OPERATORS.has(draft.operator);
+
+                return (
+                  <div key={draft.id} className={styles.row}>
+                    <span className={styles.rowIndex}>{index + 1}</span>
+
+                    <select
+                      className={`${styles.select} ${styles.fieldSelect}`}
+                      value={draft.field}
+                      onChange={(event) => changeField(draft.id, event.target.value)}
+                      aria-label={`条件 ${index + 1} 字段`}
+                    >
+                      {fields.map((field) => (
+                        <option key={field.name} value={field.name}>
+                          {field.label}
+                          {field.executable ? "" : "（当前不可执行）"}
+                        </option>
+                      ))}
+                    </select>
+
+                    <select
+                      className={`${styles.select} ${styles.opSelect}`}
+                      value={draft.operator}
+                      onChange={(event) => updateDraft(draft.id, { operator: event.target.value })}
+                      aria-label={`条件 ${index + 1} 比较符`}
+                    >
+                      {allowedOperators.map((operator) => (
+                        <option key={operator} value={operator}>
+                          {operator}
+                        </option>
+                      ))}
+                    </select>
+
+                    {needsValue ? (
+                      <input
+                        className={`${styles.input} ${styles.valueInput}`}
+                        value={draft.value}
+                        onChange={(event) => updateDraft(draft.id, { value: event.target.value })}
+                        aria-label={`条件 ${index + 1} 数值`}
+                        placeholder="数值"
+                      />
+                    ) : null}
+
+                    {isRange ? (
+                      <>
+                        <span className={styles.rangeSep}>至</span>
+                        <input
+                          className={`${styles.input} ${styles.valueInput}`}
+                          value={draft.value2}
+                          onChange={(event) => updateDraft(draft.id, { value2: event.target.value })}
+                          aria-label={`条件 ${index + 1} 上界`}
+                          placeholder="上限"
+                        />
+                      </>
+                    ) : null}
+
+                    {definition && !definition.executable ? (
+                      <span className={styles.hint}>当前阶段不可执行</span>
+                    ) : null}
+
+                    <button
+                      type="button"
+                      className={styles.iconButton}
+                      onClick={() => removeDraft(draft.id)}
+                      aria-label={`删除条件 ${index + 1}`}
+                    >
+                      ×
+                    </button>
+                  </div>
+                );
+              })}
+            </div>
+
+            <div className={styles.actions}>
+              <button type="button" className={styles.button} onClick={addDraft}>
+                + 添加条件
+              </button>
+              <button
+                type="button"
+                className={`${styles.button} ${styles.primary}`}
+                onClick={() => void handleRunDrafts()}
+                disabled={busy}
+                data-testid="screening-run-drafts"
+              >
+                <span>
+                  {flow.status === "running"
+                    ? "筛选中…"
+                    : result
+                      ? "重新筛选"
+                      : "开始筛选"}
+                </span>
+              </button>
+            </div>
+
+            <p className={styles.note}>
+              这里的条件会直接执行，<strong>不经过模型</strong> —— 改个阈值不需要再让 AI 理解一遍。
+            </p>
+          </div>
+        ) : null}
+      </section>
     </div>
   );
 }
