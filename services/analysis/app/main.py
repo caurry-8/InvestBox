@@ -9,6 +9,9 @@ Phase 2B-4A：A 股财务数据层（FinancialProvider + FinancialMetrics），
 `universe=a_share` 同时具备技术能力与财务能力。
 Phase 2B-4B：A 股估值数据层（ValuationProvider + ValuationMetrics），
 `universe=a_share` 同时具备技术 / 财务 / 估值三路能力。
+Phase 2B-5：Screening 全链路验收与稳定化（DSL 全面回归 / 三维按需取数 /
+缺失值与异常值 / 数据源失败与熔断 / API 契约 / 业务级回归）。
+不引入新数据源、不改变 ScreeningEngine 语义、不接入 LLM。
 
 不包含：复权处理、AI 解析、股票评分、买卖建议等后续阶段能力。
 """
@@ -40,7 +43,7 @@ from app.repository import StockRepository
 from app.routers import health, screening, stocks
 
 SERVICE_VERSION = "0.1.0"
-SERVICE_PHASE = "phase-2b-4b"
+SERVICE_PHASE = "phase-2b-5"
 
 
 def create_app(
@@ -88,7 +91,7 @@ def create_app(
         title="InvestBox Analysis Service",
         description=(
             "InvestBox 分析引擎：A 股股票基础信息、搜索、确定性筛选"
-            "（技术 / 财务 / 估值股票池）与日线行情"
+            "（技术 / 财务 / 估值三路股票池）与日线行情"
         ),
         version=SERVICE_VERSION,
         lifespan=lifespan,

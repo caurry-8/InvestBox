@@ -44,4 +44,5 @@ Thumbs.db
 coverage/
 
 # ---------- 本地助手记忆（含个人笔记，不入库） ----------
+.workbuddy/
 .workbuddy-ai/

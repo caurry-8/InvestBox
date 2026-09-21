@@ -2,7 +2,7 @@
 
 AI 股票研究与智能选股平台。
 
-- **当前阶段：Phase 2B-4A — A 股财务数据层（`universe=a_share` 具备财务能力）。**
+- **当前阶段：Phase 2B-5 — Screening 全链路验收与稳定化。**
 - **当前市场：仅 A 股（CN）**，港股 / 美股为后续扩展预留（数据模型已支持）。
 - **核心方向**：智能选股、财务分析、技术分析、估值、风险识别、AI 研究。
 
@@ -17,8 +17,8 @@ AI 股票研究与智能选股平台。
 >
 > `/screening/run` 现在有两个股票池（见下文「筛选股票池」）：
 > - `universe=mock`：有财务 / 估值模拟指标，**没有行情** → 技术条件会被明确拒绝
-> - `universe=a_share`：有行情算出的技术指标与真实财务数据，**没有估值数据**
->   → PE / PB / 股息率 / 市值条件会被明确拒绝
+> - `universe=a_share`：有行情算出的技术指标、真实财务数据与真实估值数据（三路能力）
+>   → 财务 / 估值 / 技术三域条件都能正常执行；支撑位 / 压力位仍是 `UNSUPPORTED_CONDITION`
 >
 > 技术指标与财务数据都**未对外提供接口**，技术指标也**未做复权**（`price_basis = raw`）。
 > 两个股票池都没有的数据（支撑位 / 压力位）在校验阶段就被 `UNSUPPORTED_CONDITION` 拦下。
@@ -60,14 +60,37 @@ Tushare 日线 Provider、本地样本行情 Provider、日线行情 API
 **逐标的数据状态**（`evaluated` / `insufficient` / `unavailable`），
 并把统计口径拆成 `evaluated_count` / `skipped_count` / `data_unavailable_count`。
 
-**Phase 2B-4B（当前）**：A 股估值数据层 —— 独立的 `ValuationMetrics` 领域模型
-与 `FinancialProvider` 抽象、Tushare 财务 Provider（`income` / `fina_indicator` /
-`cashflow`）、本地样本财务 Provider，7 个财务字段接入筛选。
-`universe=a_share` 的能力从 `technical` 扩展为 `technical + financial`，
-并按规则实际需要的维度取数。仍然**不新增任何 API、不改前端、不改指标算法**。
+**Phase 2B-4B**：A 股估值数据层 —— 独立的 `ValuationMetrics` 领域模型与
+`ValuationProvider` 抽象、Tushare 估值 Provider（`daily_basic`）、
+本地样本估值 Provider，4 个估值字段（PE / PB / 股息率 / 市值）接入筛选。
+`universe=a_share` 的能力从 `technical + financial` 扩展为
+`technical + financial + valuation`，并按规则实际需要的维度取数。
+仍然**不新增任何 API、不改前端、不改指标算法**。
 
-**尚未包含**：估值数据层（PE / PB / 股息率 / 市值）、支撑位 / 压力位、
-趋势形态判断、复权处理、综合评分、买卖建议、AI 解析与信号解释、新闻公告、
+**Phase 2B-5（当前）**：Screening 全链路验收与稳定化 —— 不新增功能、不改
+ScreeningEngine 的 AND / OR / NOT 语义、不新增数据源、不接入 LLM、不做 UI
+改造；只做：
+
+- **字段完整性验收**：财务 7 + 估值 4 + 技术 11 = 22 个可执行字段，5 个不可执行字段
+  （3 个财务趋势 + 支撑位 / 压力位），与 `/screening/fields` 响应严格一致；
+- **DSL 全面回归**：数值 / 趋势 / 字段间 / between / AND / OR / NOT / 嵌套 / 混合
+  全覆盖，每一类非法规则都有明确的 `code`；
+- **三维按需取数**：纯财务 / 纯估值 / 纯技术 / 财务+技术 / 三域同时 ——
+  数据来源标记只点出实际用到的维度；
+- **缺失值与异常值**：`None` / `NaN` / `Infinity` / `"N/A"` / `"-"` / `"null"` /
+  `bool` 全部拒绝进入筛选引擎；显式的 `PE = 0` / `PE < 0` / `market_cap = 0`
+  按合法数值处理；
+- **数据源失败与熔断**：单只失败不拖垮整池；连续失败触发熔断；
+  全部不可用返回 503，绝不降级到样本数据；
+- **API 契约验收**：`/screening/fields` / `/screening/validate` /
+  `/screening/run` / `/screening/parse` 的请求 / 响应 schema 冻结；
+- **业务级回归**：固定 5 个用例在 `mock` 与 `a_share` 上稳定通过。
+
+新增测试 97 个，全部通过；pytest 总数 1071 → 1168。本阶段**未发现需要修改
+的功能性 bug**，仅补充验收测试与文档；下一阶段是 **Phase 3：自然语言 → Screening DSL**。
+
+**尚未包含**：财务趋势形态（`revenue_trend` / `net_profit_trend` / `roe_trend`）、
+支撑位 / 压力位、综合评分、买卖建议、AI 解析与信号解释、新闻公告、
 回测、投资组合、真实 LLM 接入、港股 / 美股数据、财务与行情落库。
 
 ---
@@ -726,10 +749,11 @@ AND / OR / NOT 沿用既有布尔语义，**不引入三值逻辑**。
 `GET /screening/fields` 会返回 `universes`，前端可在用户动手之前就知道该用哪个池子。
 
 > `mock` 的能力是 `financial` + `valuation`，**不包含 `technical`**；
-> `a_share` 的能力是 `technical` + `financial`，**不包含 `valuation`**。
+> `a_share` 的能力是 `technical` + `financial` + `valuation`。
 > 这一点是如实声明而不是保守：`mock_metrics.json` 里没有任何行情，
-> 声称它能做技术筛选只会让用户拿到一个看起来正常的空结果；
-> 估值数据层（PE / PB / 股息率 / 市值）尚未实现，a_share 不会假装自己有。
+> 声称它能做技术筛选只会让用户拿到一个看起来正常的空结果。
+> 估值数据层（Phase 2B-4B 起）已接入 PE / PB / 股息率 / 市值四个字段，
+> `a_share` 上的估值条件会真实去拉数据。
 
 ### 数据流
 
@@ -782,8 +806,9 @@ ScreeningEngine                              只做「取值 → operator 判断
 | `universe=mock` + `RSI < 70` | 400 `UNSUPPORTED_DATA_CAPABILITY` |
 | `universe=a_share` + `RSI < 70` | 正常执行（真实行情链路） |
 | `universe=a_share` + `ROE >= 15` | 正常执行（真实财务链路，Phase 2B-4A 起） |
-| `universe=a_share` + `PE <= 30` | 400 `UNSUPPORTED_DATA_CAPABILITY`（估值数据层尚未实现） |
-| `universe=a_share` + `ROE >= 15 AND PE <= 30` | 400 `UNSUPPORTED_DATA_CAPABILITY`（混合也整条拒绝） |
+| `universe=a_share` + `PE <= 30` | 正常执行（真实估值链路，Phase 2B-4B 起） |
+| `universe=mock` + `PE <= 30` | 正常执行（模拟估值指标，与 a_share 重叠） |
+| `universe=a_share` + `ROE >= 15 AND PE <= 30` | 正常执行（财务 + 估值混合） |
 
 闸门在**拉取数据之前**执行：注定跑不通的规则不会先白白请求一遍全市场行情与财务。
 `PE <= 30 AND RSI < 70` 这类混合条件整体拒绝，而不是「先算 RSI、再把 PE 当 false」——
@@ -1053,7 +1078,7 @@ FINANCIAL_FIELD_SOURCES: Mapping[str, str] = MappingProxyType({
 ScreeningTarget(
     symbol=...,
     financial=MappingProxyType(financial_values(financials)),  # 缺失字段不出现在字典里
-    valuation=MappingProxyType({}),                             # 估值数据层尚未实现
+    valuation=MappingProxyType(valuation_values(valuations)),  # Phase 2B-4B 起接入估值数据
     technical=MappingProxyType(technical_values(technical)),   # 技术字段由 technical_adapter 提供
 )
 ```
