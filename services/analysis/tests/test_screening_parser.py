@@ -46,6 +46,70 @@ class TestLiteralPhrases:
         assert result.rule.conditions[0].field == "roe"  # type: ignore[union-attr]
 
 
+class TestMarketFields:
+    """当日行情指标（涨跌幅 / 换手率 / 量比）的自然语言识别。
+
+    这三个字段是普通数值字段，走的也是同一条「明确表述 → literal」的路径：
+    用户说的是「涨跌幅超过 3%」，解析出来的就只能是 `涨跌幅 > 3`，不需要确认。
+    """
+
+    def test_the_three_conditions_sentence(self, mock_parser: MockScreeningParser) -> None:
+        result = parse(mock_parser, "找涨跌幅超过3%、换手率超过5%、量比大于1.5的股票")
+
+        assert result.recognized is True
+        assert result.needs_confirmation is False
+
+        assert isinstance(result.rule, ConditionGroup)
+        assert result.rule.logic is LogicOperator.AND
+        assert [
+            (item.field, item.operator.value, item.value)  # type: ignore[union-attr]
+            for item in result.rule.conditions
+        ] == [
+            ("change_pct", ">", 3),
+            ("turnover_rate", ">", 5),
+            ("volume_ratio", ">", 1.5),
+        ]
+
+    def test_applied_as_is_human_readable(self, mock_parser: MockScreeningParser) -> None:
+        result = parse(mock_parser, "涨跌幅超过3%")
+
+        [item] = result.interpretations
+        assert item.kind == "literal"
+        assert item.applied_as == "涨跌幅 > 3%"
+
+    def test_volume_ratio_has_no_unit_in_the_label(self, mock_parser: MockScreeningParser) -> None:
+        """量比是比值，没有单位 —— 标签里不该出现 `%` 或 `倍`。"""
+        result = parse(mock_parser, "量比大于1.5")
+
+        [item] = result.interpretations
+        assert item.applied_as == "量比 > 1.5"
+
+    def test_turnover_rate_label(self, mock_parser: MockScreeningParser) -> None:
+        result = parse(mock_parser, "换手率不低于 2")
+
+        [item] = result.interpretations
+        assert item.applied_as == "换手率 >= 2%"
+
+    def test_negative_threshold_is_recognised(self, mock_parser: MockScreeningParser) -> None:
+        """「跌超 2%」= 涨跌幅 < -2 —— 解析器原来只认正数，这里确认负数也能用。"""
+        result = parse(mock_parser, "涨跌幅 小于 -2")
+
+        assert result.recognized is True
+        [item] = result.interpretations
+        assert item.applied_as == "涨跌幅 < -2%"
+
+    def test_vague_wording_is_not_guessed(self, mock_parser: MockScreeningParser) -> None:
+        """「放量」这类说法**不**映射成某个阈值 —— 那等于替用户做一个没有依据的决定。
+
+        识别不出来就如实说出来（`recognized = False`、没有规则），
+        而不是编一个 `量比 > 2` 出来让用户以为是自己说的。
+        """
+        result = parse(mock_parser, "找放量的股票")
+
+        assert result.recognized is False
+        assert result.rule is None
+
+
 class TestVaguePhrases:
     """模糊表述必须显式给出默认假设。"""
 

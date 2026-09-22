@@ -5,12 +5,12 @@
 | 股票池 | 数据来源 | 能力 | 说明 |
 | --- | --- | --- | --- |
 | `mock` | 本地模拟指标文件 | 财务、估值 | 回归测试用；**没有行情**，算不出技术指标 |
-| `a_share` | 股票列表 + 行情 + 财务 + 估值 | 技术、财务、估值 | 真实链路；估值条件现已可用 |
+| `a_share` | 股票列表 + 行情 + 行情指标 + 财务 + 估值 | 技术、财务、估值、行情 | 真实链路 |
 
 两个池子都没有的字段（支撑位 / 压力位）在校验阶段就会被 `UNSUPPORTED_CONDITION` 拦下。
 
 `a_share` 按规则实际需要的能力取数（`required_capabilities`）：纯技术条件不会
-去拉财务与估值，纯财务条件也不会去拉行情与估值。
+去拉财务与估值，纯财务条件也不会去拉行情与估值，纯行情指标条件不会去拉行情序列。
 """
 
 from __future__ import annotations
@@ -20,6 +20,7 @@ from types import MappingProxyType
 
 from app.config import Settings
 from app.datasource.financial_provider import FinancialProvider
+from app.datasource.market_provider import MarketProvider
 from app.datasource.quote_provider import QuoteProvider
 from app.datasource.valuation_provider import ValuationProvider
 from app.repository import StockRepository
@@ -93,6 +94,7 @@ def create_universe_provider(
     quote_provider: QuoteProvider,
     financial_provider: FinancialProvider,
     valuation_provider: ValuationProvider,
+    market_provider: MarketProvider,
 ) -> ScreeningUniverseProvider:
     """按名称创建股票池实现。
 
@@ -106,10 +108,12 @@ def create_universe_provider(
             quote_provider,
             financial_provider,
             valuation_provider,
+            market_provider,
             quote_days=settings.screening_quote_days,
             quote_failure_threshold=settings.screening_quote_failure_threshold,
             financial_failure_threshold=settings.screening_financial_failure_threshold,
             valuation_failure_threshold=settings.screening_valuation_failure_threshold,
+            market_failure_threshold=settings.screening_market_failure_threshold,
         )
     return provider()
 

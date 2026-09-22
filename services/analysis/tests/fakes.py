@@ -19,6 +19,10 @@ from app.datasource.financial_provider import (
     FinancialProvider,
     FinancialRequestError,
 )
+from app.datasource.market_provider import (
+    MarketProvider,
+    MarketRequestError,
+)
 from app.datasource.quote_provider import (
     QuoteProvider,
     QuoteRequestError,
@@ -29,6 +33,7 @@ from app.datasource.valuation_provider import (
     ValuationRequestError,
 )
 from app.domain.financial import FinancialMetrics
+from app.domain.market import MarketMetrics
 from app.domain.quote import DailyQuote
 from app.domain.stock import Stock
 from app.domain.valuation import ValuationMetrics
@@ -345,6 +350,82 @@ def make_valuations(
 ) -> ValuationMetrics:
     """构造一条估值记录，只填显式传入的字段。"""
     return ValuationMetrics(symbol=symbol, as_of_date=as_of_date, **fields)
+
+
+# ------------------------------------------------------------ 当日行情指标
+
+
+class FailingMarketProvider(MarketProvider):
+    """始终抛错的行情指标源，用于验证 503 与「绝不伪造行情指标」行为。"""
+
+    name = "failing-market"
+    is_live = True
+
+    def __init__(self, error: StockDataError | None = None) -> None:
+        self._error = error or MarketRequestError("模拟行情指标源故障")
+
+    async def fetch_market_metrics(self, symbol: str) -> MarketMetrics | None:
+        raise self._error
+
+    def describe(self) -> DataSourceInfo:
+        return DataSourceInfo(
+            provider=self.name,
+            is_live=False,
+            message="模拟故障行情指标源",
+        )
+
+
+class MappingMarketProvider(MarketProvider):
+    """按代码返回**不同**行情指标的数据源。
+
+    未收录的代码返回 `None`（数据源就是没有这只标的的行情指标，属于正常结果）；
+    `fail_for` 里的代码抛错，用于验证单只失败隔离与熔断。
+
+    同时记录每次请求的代码，便于断言「按需取数」确实生效
+    （纯财务 / 技术条件不应该去拉行情指标）。
+    """
+
+    def __init__(
+        self,
+        metrics_by_symbol: dict[str, MarketMetrics] | None = None,
+        *,
+        name: str = "mapping-market",
+        is_live: bool = False,
+        fail_for: Iterable[str] = (),
+        error: StockDataError | None = None,
+    ) -> None:
+        self.name = name
+        self.is_live = is_live
+        self._metrics = dict(metrics_by_symbol or {})
+        self._fail_for = set(fail_for)
+        self._error = error or MarketRequestError("模拟单只标的行情指标失败")
+        #: 每次请求的代码
+        self.calls: list[str] = []
+
+    async def fetch_market_metrics(self, symbol: str) -> MarketMetrics | None:
+        self.calls.append(symbol)
+
+        if symbol in self._fail_for:
+            raise self._error
+
+        return self._metrics.get(symbol)
+
+    def describe(self) -> DataSourceInfo:
+        return DataSourceInfo(
+            provider=self.name,
+            is_live=self.is_live,
+            message="测试用逐标的行情指标源",
+        )
+
+
+def make_market(
+    symbol: str,
+    *,
+    trade_date: date | None = date(2026, 9, 18),
+    **fields: float | None,
+) -> MarketMetrics:
+    """构造一条行情指标记录，只填显式传入的字段。"""
+    return MarketMetrics(symbol=symbol, trade_date=trade_date, **fields)
 
 
 #: Tushare `stock_basic` 的字段顺序。用于把下面的记录转成 `items` 里的行数组。

@@ -1113,3 +1113,157 @@ describe("assumptionEditorRows", () => {
     assert.equal(JSON.stringify(NESTED_RULE), snapshot);
   });
 });
+
+/* ============================================================ 当日行情指标 */
+
+/**
+ * 涨跌幅 / 换手率 / 量比 是**普通数值字段** —— 它们不该有第二套规则：
+ * 分组用同一个 `category`，就地改阈值走同一条 `assumptionEditorRows`，
+ * 只读原因也来自同一张表。这一组测试就是在钉「没有特殊待遇」。
+ */
+describe("当日行情指标（涨跌幅 / 换手率 / 量比）", () => {
+  const MARKET_FIELDS: ScreeningFieldDefinition[] = [
+    ...FIELDS,
+    field("change_pct", "涨跌幅", "market", "%"),
+    field("turnover_rate", "换手率", "market", "%"),
+    field("volume_ratio", "量比", "market", ""),
+  ];
+
+  const MARKET_RULE: ScreeningGroupNode = {
+    logic: "and",
+    conditions: [
+      { field: "change_pct", operator: ">", value: 3 },
+      { field: "turnover_rate", operator: ">", value: 5 },
+      { field: "volume_ratio", operator: ">", value: 1.5 },
+    ],
+  };
+
+  function interpretation(phrase: string, appliedAs: string) {
+    return {
+      phrase,
+      applied_as: appliedAs,
+      note: "",
+      kind: "literal" as const,
+      requires_confirmation: false,
+    };
+  }
+
+  it("「行情」这个分组有中文名，并且在估值之后、技术之前", () => {
+    assert.equal(CATEGORY_LABELS.market, "行情");
+
+    const order = [...CATEGORY_ORDER];
+    assert.ok(order.indexOf("market") > order.indexOf("valuation"));
+    assert.ok(order.indexOf("market") < order.indexOf("technical"));
+  });
+
+  it("三个行情条件合成一张「行情」卡片", () => {
+    const groups = conditionGroups(describeRule(MARKET_RULE, MARKET_FIELDS));
+
+    assert.ok(groups);
+    assert.deepEqual(
+      groups.map((group) => group.category),
+      ["market"],
+    );
+    assert.equal(groups[0].label, "行情");
+    assert.equal(groups[0].rows.length, 3);
+  });
+
+  it("行情与财务 / 技术混用时各归各的卡片，顺序仍由 CATEGORY_ORDER 决定", () => {
+    const groups = conditionGroups(
+      describeRule(
+        {
+          logic: "and",
+          conditions: [
+            { field: "ma20", operator: ">", value: 10 },
+            { field: "change_pct", operator: ">", value: 3 },
+            { field: "roe", operator: ">=", value: 15 },
+          ],
+        },
+        MARKET_FIELDS,
+      ),
+    );
+
+    assert.ok(groups);
+    assert.deepEqual(
+      groups.map((group) => group.category),
+      ["financial", "market", "technical"],
+    );
+  });
+
+  it("行情条件可以像 ROE / PE 一样就地改阈值", () => {
+    const rows = assumptionEditorRows({
+      interpretations: [interpretation("涨跌幅超过 3%", "涨跌幅 > 3%")],
+      activeRule: MARKET_RULE,
+      originalRule: MARKET_RULE,
+      fields: MARKET_FIELDS,
+    });
+
+    assert.equal(rows[0].editable, true);
+    assert.equal(rows[0].path, "conditions[0]");
+    assert.equal(rows[0].fieldName, "change_pct");
+    assert.equal(rows[0].fieldLabel, "涨跌幅");
+    assert.equal(rows[0].operatorText, ">");
+    assert.equal(rows[0].unit, "%");
+    assert.equal(rows[0].valueText, "3");
+  });
+
+  it("量比没有单位 —— 输入框旁边不该凭空多出一个单位", () => {
+    const rows = assumptionEditorRows({
+      interpretations: [interpretation("量比大于 1.5", "量比 > 1.5")],
+      activeRule: MARKET_RULE,
+      originalRule: MARKET_RULE,
+      fields: MARKET_FIELDS,
+    });
+
+    assert.equal(rows[0].editable, true);
+    assert.equal(rows[0].fieldLabel, "量比");
+    assert.equal(rows[0].unit, "");
+    assert.equal(rows[0].valueText, "1.5");
+  });
+
+  it("改过之后输入框显示新值，原始值仍然留着做对照", () => {
+    const next = replaceLeaf(MARKET_RULE, "conditions[0]", { value: 5 });
+    assert.ok(next);
+
+    const rows = assumptionEditorRows({
+      interpretations: [interpretation("涨跌幅超过 3%", "涨跌幅 > 3%")],
+      activeRule: next,
+      originalRule: MARKET_RULE,
+      fields: MARKET_FIELDS,
+    });
+
+    assert.equal(rows[0].valueText, "5");
+    assert.equal(rows[0].originalValueText, "3");
+    assert.equal(rows[0].edited, true);
+  });
+
+  it("行情条件同样遵守「或 / 非」里的只读规则", () => {
+    const orRule: ScreeningGroupNode = {
+      logic: "and",
+      conditions: [
+        { field: "change_pct", operator: ">", value: 3 },
+        {
+          logic: "or",
+          conditions: [
+            { field: "turnover_rate", operator: ">", value: 5 },
+            { field: "volume_ratio", operator: ">", value: 1.5 },
+          ],
+        },
+      ],
+    };
+
+    const rows = assumptionEditorRows({
+      interpretations: [
+        interpretation("涨跌幅超过 3%", "涨跌幅 > 3%"),
+        interpretation("换手率超过 5%", "换手率 > 5%"),
+      ],
+      activeRule: orRule,
+      originalRule: orRule,
+      fields: MARKET_FIELDS,
+    });
+
+    assert.equal(rows[0].editable, true);
+    assert.equal(rows[1].editable, false);
+    assert.match(rows[1].reason ?? "", /或 \/ 非/);
+  });
+});

@@ -1171,7 +1171,7 @@ describe("resultSummaryLines", () => {
   });
 
   it("短展示名与下拉框里的完整展示名是两个映射，不要合并", () => {
-    assert.equal(UNIVERSE_LABELS.a_share, "A 股（技术 + 财务 + 估值）");
+    assert.equal(UNIVERSE_LABELS.a_share, "A 股（技术 + 财务 + 估值 + 行情）");
     assert.equal(UNIVERSE_SHORT_LABELS.a_share, "A 股");
     assert.notEqual(UNIVERSE_LABELS.mock, UNIVERSE_SHORT_LABELS.mock);
   });

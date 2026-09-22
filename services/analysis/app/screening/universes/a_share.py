@@ -1,4 +1,4 @@
-"""`universe=a_share`：真实 A 股股票池（技术 + 财务 + 估值）。
+"""`universe=a_share`：真实 A 股股票池（行情 + 技术 + 财务 + 估值）。
 
 数据链路（每一段都复用已有组件，不重写任何请求或指标算法）：
 
@@ -11,6 +11,10 @@ StockProvider → StockRepository            股票列表（symbol / name / mark
       │        ↓  app.indicators.compute_technical_metrics   ← 指标算法唯一来源
       │   TechnicalMetrics
       │
+      ├── MarketProvider         逐只取当日行情指标（涨跌幅 / 换手率 / 量比）
+      │        ↓
+      │   MarketMetrics
+      │
       ├── FinancialProvider      逐只取某个报告期的财务数据（Phase 2B-4A）
       │        ↓
       │   FinancialMetrics
@@ -19,7 +23,7 @@ StockProvider → StockRepository            股票列表（symbol / name / mark
                ↓
           ValuationMetrics
                ↓
-      app.screening.target_adapter   把三个维度装进同一个 `ScreeningTarget`
+      app.screening.target_adapter   把四个维度装进同一个 `ScreeningTarget`
                ↓
          ScreeningEngine            只做「取值 → operator 判断」
 ```
@@ -27,8 +31,13 @@ StockProvider → StockRepository            股票列表（symbol / name / mark
 ## 按需取数
 
 `load(required=...)` 只取本轮规则真正需要的维度：纯技术条件不会去拉财务与估值，
-纯财务条件也不会去拉行情与估值，纯估值条件不会去拉行情与财务。这既是省事，
-也是**正确性**上的必要 —— 否则估值源挂掉会把一条跟估值无关的财务筛选一起拖成败。
+纯财务条件也不会去拉行情与估值，纯行情指标条件不会去拉行情序列。
+这既是省事，也是**正确性**上的必要 —— 否则估值源挂掉会把一条跟估值无关的
+财务筛选一起拖成败。
+
+「行情指标」与「行情序列」刻意分开两路：涨跌幅 / 换手率 / 量比来自
+`daily` + `daily_basic`，而 MA / MACD / RSI 需要完整的日线序列。
+一条只要换手率的规则不该因为行情序列拉不到而失败；反过来也一样。
 
 ## 诚实性约束（本模块最重要的部分）
 
@@ -41,10 +50,11 @@ StockProvider → StockRepository            股票列表（symbol / name / mark
   这里不会把两个报告期的数据拼起来，也不会用 `0` 顶替缺失字段。
 - **估值时点的选择在估值 Provider 里完成**，本模块只接收结果。
   不自行挑选交易日，也不会用「历史 PE」顶替「当日 PE」。
+- **行情指标的交易日选择在行情指标 Provider 里完成**，本模块只接收结果。
 - **单只失败不拖垮整池**。某只标的取不到数据只标记为不可用或数据不全，
   其余标的照常判断；但连续多次请求失败会熔断，直接判定数据源整体不可用。
 - **缺哪一维就只是缺哪一维**：没有行情的标的仍然可以用财务 / 估值条件筛，
-  反之亦然。只有**三个维度都拿不到**的标的才完全不进入执行器。
+  反之亦然。只有**四个维度都拿不到**的标的才完全不进入执行器。
 
 ## 性能
 
@@ -63,6 +73,10 @@ from app.datasource.financial_provider import (
     FinancialProvider,
     FinancialProviderNotConfiguredError,
 )
+from app.datasource.market_provider import (
+    MarketProvider,
+    MarketProviderNotConfiguredError,
+)
 from app.datasource.quote_provider import (
     QuoteProvider,
     QuoteProviderNotConfiguredError,
@@ -72,6 +86,7 @@ from app.datasource.valuation_provider import (
     ValuationProviderNotConfiguredError,
 )
 from app.domain.financial import FinancialMetrics
+from app.domain.market import MarketMetrics
 from app.domain.quote import DailyQuote
 from app.domain.stock import Stock
 from app.domain.valuation import ValuationMetrics
@@ -120,13 +135,14 @@ class _ConsecutiveFailures:
 
 
 class AShareUniverseProvider(ScreeningUniverseProvider):
-    """把股票列表 + 日线行情 + 财务数据 + 估值数据攒成一个可以执行
-    技术 / 财务 / 估值条件的股票池。"""
+    """把股票列表 + 日线行情 + 当日行情指标 + 财务数据 + 估值数据攒成一个可以执行
+    技术 / 行情 / 财务 / 估值条件的股票池。"""
 
     name = "a_share"
     capabilities = frozenset(
         {
             UniverseCapability.TECHNICAL,
+            UniverseCapability.MARKET,
             UniverseCapability.FINANCIAL,
             UniverseCapability.VALUATION,
         }
@@ -138,31 +154,37 @@ class AShareUniverseProvider(ScreeningUniverseProvider):
         quote_provider: QuoteProvider,
         financial_provider: FinancialProvider,
         valuation_provider: ValuationProvider,
+        market_provider: MarketProvider,
         *,
         quote_days: int,
         quote_failure_threshold: int,
         financial_failure_threshold: int,
         valuation_failure_threshold: int,
+        market_failure_threshold: int,
     ) -> None:
         """
         Args:
             repository: 已装载的股票仓库（股票列表来源）。
-            quote_provider: 日线行情源。
+            quote_provider: 日线行情源（技术指标用）。
             financial_provider: 财务数据源。
             valuation_provider: 估值数据源。
+            market_provider: 当日行情指标源（涨跌幅 / 换手率 / 量比）。
             quote_days: 每只标的请求多少个**交易日**的行情。
             quote_failure_threshold: 连续多少次行情请求抛错后熔断。
             financial_failure_threshold: 连续多少次财务请求抛错后熔断。
             valuation_failure_threshold: 连续多少次估值请求抛错后熔断。
+            market_failure_threshold: 连续多少次行情指标请求抛错后熔断。
         """
         self._repository = repository
         self._quote_provider = quote_provider
         self._financial_provider = financial_provider
         self._valuation_provider = valuation_provider
+        self._market_provider = market_provider
         self._quote_days = quote_days
         self._quote_failure_threshold = max(1, quote_failure_threshold)
         self._financial_failure_threshold = max(1, financial_failure_threshold)
         self._valuation_failure_threshold = max(1, valuation_failure_threshold)
+        self._market_failure_threshold = max(1, market_failure_threshold)
 
     @property
     def quote_days(self) -> int:
@@ -184,6 +206,11 @@ class AShareUniverseProvider(ScreeningUniverseProvider):
         """估值连续失败多少次后熔断。"""
         return self._valuation_failure_threshold
 
+    @property
+    def market_failure_threshold(self) -> int:
+        """行情指标连续失败多少次后熔断。"""
+        return self._market_failure_threshold
+
     async def load(
         self,
         *,
@@ -191,16 +218,19 @@ class AShareUniverseProvider(ScreeningUniverseProvider):
     ) -> ScreeningUniverse:
         stocks = self._stocks()
         wants_technical = _wants(required, UniverseCapability.TECHNICAL)
+        wants_market = _wants(required, UniverseCapability.MARKET)
         wants_financial = _wants(required, UniverseCapability.FINANCIAL)
         wants_valuation = _wants(required, UniverseCapability.VALUATION)
 
         quote_failures = _ConsecutiveFailures(self._quote_failure_threshold)
         financial_failures = _ConsecutiveFailures(self._financial_failure_threshold)
         valuation_failures = _ConsecutiveFailures(self._valuation_failure_threshold)
+        market_failures = _ConsecutiveFailures(self._market_failure_threshold)
 
         inputs: list[TargetInput] = []
         unavailable: list[ScreeningTarget] = []
         with_technical = 0
+        with_market = 0
         with_financial = 0
         with_valuation = 0
 
@@ -208,9 +238,13 @@ class AShareUniverseProvider(ScreeningUniverseProvider):
             quotes: Sequence[DailyQuote] = ()
             financials: FinancialMetrics | None = None
             valuations: ValuationMetrics | None = None
+            markets: MarketMetrics | None = None
 
             if wants_technical:
                 quotes = await self._fetch_quotes(stock, quote_failures)
+
+            if wants_market:
+                markets = await self._fetch_markets(stock, market_failures)
 
             if wants_financial:
                 financials = await self._fetch_financials(stock, financial_failures)
@@ -219,11 +253,12 @@ class AShareUniverseProvider(ScreeningUniverseProvider):
                 valuations = await self._fetch_valuations(stock, valuation_failures)
 
             has_technical = bool(quotes)
+            has_market = markets is not None and not markets.is_empty
             has_financial = financials is not None and not financials.is_empty
             has_valuation = valuations is not None and not valuations.is_empty
 
-            if not has_technical and not has_financial and not has_valuation:
-                # 三个维度都没有数据：不进执行器。
+            if not has_technical and not has_market and not has_financial and not has_valuation:
+                # 四个维度都没有数据：不进执行器。
                 # 让一只「什么都没有」的标的参与判断，一条 NOT 规则会因为
                 # 取值为 None 而被翻转成满足，得出荒谬的入选结果。
                 unavailable.append(build_target(stock))
@@ -235,14 +270,19 @@ class AShareUniverseProvider(ScreeningUniverseProvider):
                     quotes=quotes,
                     financials=financials,
                     valuations=valuations,
+                    market=markets,
                 )
             )
             with_technical += 1 if has_technical else 0
+            with_market += 1 if has_market else 0
             with_financial += 1 if has_financial else 0
             with_valuation += 1 if has_valuation else 0
 
         self._assert_source_alive(
             "行情", self._quote_provider.name, quote_failures, wants_technical
+        )
+        self._assert_source_alive(
+            "行情指标", self._market_provider.name, market_failures, wants_market
         )
         self._assert_source_alive(
             "财务", self._financial_provider.name, financial_failures, wants_financial
@@ -264,9 +304,11 @@ class AShareUniverseProvider(ScreeningUniverseProvider):
             data_source=self._describe(
                 stock_count=len(stocks),
                 technical_count=with_technical,
+                market_count=with_market,
                 financial_count=with_financial,
                 valuation_count=with_valuation,
                 wants_technical=wants_technical,
+                wants_market=wants_market,
                 wants_financial=wants_financial,
                 wants_valuation=wants_valuation,
             ),
@@ -299,6 +341,26 @@ class AShareUniverseProvider(ScreeningUniverseProvider):
 
         failures.succeed()
         return quotes
+
+    async def _fetch_markets(
+        self,
+        stock: Stock,
+        failures: _ConsecutiveFailures,
+    ) -> MarketMetrics | None:
+        """取一只标的的当日行情指标；请求失败时返回 None（已计入熔断）。"""
+        try:
+            markets = await self._market_provider.fetch_market_metrics(stock.symbol)
+        except MarketProviderNotConfiguredError:
+            raise
+        except StockDataError as error:
+            if failures.fail(stock.symbol, error):
+                raise UniverseUnavailableError(
+                    self._outage_message("行情指标", self._market_provider.name, failures)
+                ) from error
+            return None
+
+        failures.succeed()
+        return markets
 
     async def _fetch_financials(
         self,
@@ -380,9 +442,11 @@ class AShareUniverseProvider(ScreeningUniverseProvider):
         *,
         stock_count: int,
         technical_count: int,
+        market_count: int,
         financial_count: int,
         valuation_count: int,
         wants_technical: bool,
+        wants_market: bool,
         wants_financial: bool,
         wants_valuation: bool,
     ) -> DataSourceDescriptor:
@@ -399,6 +463,15 @@ class AShareUniverseProvider(ScreeningUniverseProvider):
                 f"技术指标由 {quote_name} 提供的日线行情计算得出"
                 f"（每只标的 {self._quote_days} 个交易日，"
                 f"{technical_count}/{stock_count} 只标的提供行情）：{quote_info.message}"
+            )
+
+        if wants_market:
+            market_info = self._market_provider.describe()
+            market_name = self._market_provider.name
+            providers.append(market_name)
+            parts.append(
+                f"涨跌幅 / 换手率 / 量比来自 {market_name}"
+                f"（{market_count}/{stock_count} 只标的提供行情指标）：{market_info.message}"
             )
 
         if wants_financial:
@@ -426,12 +499,13 @@ class AShareUniverseProvider(ScreeningUniverseProvider):
 
         return DataSourceDescriptor(
             # 与「数据源直接给出的原始数据」区分开：技术取值是行情算出来的，
-            # 财务 / 估值取值是数据源给出的原始字段，三者都不经二次加工
+            # 财务 / 估值 / 行情指标取值是数据源给出的原始字段，都不经二次加工
             kind="derived",
             provider="+".join(providers),
             # 只有**用到的**每一路数据源都是真实在线数据，才算 live
             is_live=bool(stock_info.is_live)
             and (self._quote_provider.is_live if wants_technical else True)
+            and (self._market_provider.is_live if wants_market else True)
             and (self._financial_provider.is_live if wants_financial else True)
             and (self._valuation_provider.is_live if wants_valuation else True),
             message=" ".join(parts),

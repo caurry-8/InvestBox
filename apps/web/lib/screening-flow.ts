@@ -46,7 +46,7 @@ export const DEFAULT_UNIVERSE = "a_share";
 /** 每个股票池的展示名。未收录的股票池直接用它的标识。 */
 export const UNIVERSE_LABELS: Record<string, string> = {
   mock: "模拟指标（财务 / 估值，无行情）",
-  a_share: "A 股（技术 + 财务 + 估值）",
+  a_share: "A 股（技术 + 财务 + 估值 + 行情）",
 };
 
 /**

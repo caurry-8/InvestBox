@@ -184,7 +184,7 @@ class TestUniverseCapabilityGate:
 
         universes = {item["name"]: set(item["capabilities"]) for item in body["universes"]}
         assert universes["mock"] == {"financial", "valuation"}
-        assert universes["a_share"] == {"financial", "technical", "valuation"}
+        assert universes["a_share"] == {"financial", "market", "technical", "valuation"}
         assert body["default_universe"] == "mock"
         assert "UNSUPPORTED_DATA_CAPABILITY" in body["note"]
 

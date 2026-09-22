@@ -1,0 +1,72 @@
+{
+  "_meta": {
+    "kind": "mock",
+    "is_live": false,
+    "name": "InvestBox 本地样本当日行情指标",
+    "description": "随代码提交的确定性样本行情指标，覆盖 5 只 A 股标的的最近一个交易日。字段名与 /screening/fields 注册表一致（change_pct / turnover_rate / volume_ratio），用于让「行情指标 provider → 股票池 → 筛选引擎」这条链路在真实行情指标源尚未连接时依然完整可测。",
+    "warning": "⚠️ 这些行情指标是人工编造的样本数据，不是真实行情指标，也不是真实交易记录。严禁用于任何投资判断，也不得对外表述为真实行情指标。真实数据请连接 Tushare（daily / daily_basic）。",
+    "created_at": "2026-09-22",
+    "trade_date": "2026-09-18",
+    "stock_count": 5,
+    "fields": "change_pct, turnover_rate, volume_ratio",
+    "units": "change_pct（涨跌幅）与 turnover_rate（换手率）单位为百分数，例如 2.5 表示 2.5%；volume_ratio（量比）无单位。",
+    "note": "change_pct 与 seed_daily_quotes.json 中同一交易日的收盘价 / 前收盘价一致（(close - pre_close) / pre_close × 100），换手率与量比是人工选定的样本数值。"
+  },
+  "stocks": [
+    {
+      "symbol": "600519",
+      "exchange": "SSE",
+      "name": "贵州茅台",
+      "trade_date": "2026-09-18",
+      "metrics": {
+        "change_pct": 0.11,
+        "turnover_rate": 0.21,
+        "volume_ratio": 0.87
+      }
+    },
+    {
+      "symbol": "000858",
+      "exchange": "SZSE",
+      "name": "五粮液",
+      "trade_date": "2026-09-18",
+      "metrics": {
+        "change_pct": 2.5,
+        "turnover_rate": 0.46,
+        "volume_ratio": 1.12
+      }
+    },
+    {
+      "symbol": "600036",
+      "exchange": "SSE",
+      "name": "招商银行",
+      "trade_date": "2026-09-18",
+      "metrics": {
+        "change_pct": 1.18,
+        "turnover_rate": 0.44,
+        "volume_ratio": 1.35
+      }
+    },
+    {
+      "symbol": "000001",
+      "exchange": "SZSE",
+      "name": "平安银行",
+      "trade_date": "2026-09-18",
+      "metrics": {
+        "change_pct": 1.45,
+        "turnover_rate": 0.45,
+        "volume_ratio": 2.05
+      }
+    },
+    {
+      "symbol": "000333",
+      "exchange": "SZSE",
+      "name": "美的集团",
+      "trade_date": "2026-09-18",
+      "metrics": {
+        "change_pct": 0.06,
+        "turnover_rate": 0.66,
+        "volume_ratio": 1.78
+      }
+    }
+  ]
+}

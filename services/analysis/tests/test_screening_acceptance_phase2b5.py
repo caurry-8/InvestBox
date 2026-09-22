@@ -55,10 +55,12 @@ from tests.fakes import (
     FailingQuoteProvider,
     FailingValuationProvider,
     MappingFinancialProvider,
+    MappingMarketProvider,
     MappingQuoteProvider,
     MappingValuationProvider,
     StaticProvider,
     make_financials,
+    make_market,
     make_valuations,
 )
 from tests.helpers import (
@@ -137,6 +139,10 @@ EXECUTABLE_FIELDS: tuple[str, ...] = (
     "pb",
     "dividend_yield",
     "market_cap",
+    # 行情
+    "change_pct",
+    "turnover_rate",
+    "volume_ratio",
     # 技术
     "ma20",
     "ma60",
@@ -165,7 +171,7 @@ class TestFieldRegistryContract:
     """字段注册表的内部一致性。"""
 
     def test_executable_fields_match_expected_set(self) -> None:
-        """注册表里 `executable=True` 的字段必须正好是已实现的那 22 个。
+        """注册表里 `executable=True` 的字段必须正好是已实现的那 25 个。
 
         新增字段时这里会失败 —— 这是预期的，提醒同步更新 ``EXECUTABLE_FIELDS``。
         """
@@ -310,7 +316,7 @@ class TestFieldsEndpointContract:
         body = client.get("/screening/fields").json()
         universes = {item["name"]: set(item["capabilities"]) for item in body["universes"]}
         assert universes["mock"] == {"financial", "valuation"}
-        assert universes["a_share"] == {"financial", "technical", "valuation"}
+        assert universes["a_share"] == {"financial", "market", "technical", "valuation"}
 
 
 # ============================================================== DSL 全面回归
@@ -890,10 +896,12 @@ class TestSourceFailures:
             MappingQuoteProvider({}),  # 空数据，但**不算**失败
             MappingFinancialProvider(),
             MappingValuationProvider(),
+            MappingMarketProvider(),
             quote_days=120,
             quote_failure_threshold=5,
             financial_failure_threshold=5,
             valuation_failure_threshold=5,
+            market_failure_threshold=5,
         )
         universe = run_async(provider.load())
         # 4 只标的都没有任何数据 → 全部 unavailable，但 universe_size = 4
@@ -1124,7 +1132,7 @@ class TestBusinessRegression:
                     cond("rsi", "<", 70),
                 ),
             )
-        assert body["capabilities"] == ["financial", "technical", "valuation"]
+        assert body["capabilities"] == ["financial", "market", "technical", "valuation"]
         assert body["matched_count"] >= 0
 
     def test_business_cases_are_deterministic(self, client: TestClient) -> None:
@@ -1160,15 +1168,22 @@ class TestMixedDimensions:
             is_live=True,
             name="live-valuation",
         )
+        live_market = MappingMarketProvider(
+            {stock.symbol: make_market(stock.symbol, change_pct=1.0) for stock in SAMPLE_STOCKS},
+            is_live=True,
+            name="live-market",
+        )
         provider = AShareUniverseProvider(
             load_repository(StockRepository(StaticProvider(SAMPLE_STOCKS, is_live=False))),
             live_quote,
             live_financial,
             live_valuation,
+            live_market,
             quote_days=120,
             quote_failure_threshold=5,
             financial_failure_threshold=5,
             valuation_failure_threshold=5,
+            market_failure_threshold=5,
         )
         universe = run_async(provider.load())
         assert universe.data_source.is_live is False

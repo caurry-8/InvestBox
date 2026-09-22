@@ -104,14 +104,16 @@ export function simplifyRule(rule: ScreeningGroupNode | null): ScreeningGroupNod
 export const CATEGORY_LABELS: Record<ScreeningFieldCategory, string> = {
   financial: "财务",
   valuation: "估值",
+  market: "行情",
   trend: "趋势",
   technical: "技术",
 };
 
-/** 卡片顺序：先看基本面，再看估值，最后看技术。 */
+/** 卡片顺序：基本面 → 估值 → 当日行情 → 趋势 → 技术。 */
 export const CATEGORY_ORDER: readonly ScreeningFieldCategory[] = [
   "financial",
   "valuation",
+  "market",
   "trend",
   "technical",
 ];

@@ -21,12 +21,16 @@ from app.datasource.financial_provider import (
     FinancialProvider,
     FinancialProviderNotConfiguredError,
 )
+from app.datasource.market_provider import (
+    MarketProvider,
+)
 from app.datasource.quote_provider import (
     QuoteProvider,
     QuoteProviderNotConfiguredError,
 )
 from app.datasource.valuation_provider import ValuationProvider
 from app.domain.financial import FinancialMetrics
+from app.domain.market import MarketMetrics
 from app.domain.quote import DailyQuote
 from app.domain.stock import Exchange, ListStatus, Market, Stock
 from app.domain.valuation import ValuationMetrics
@@ -54,6 +58,7 @@ from tests.fakes import (
     FailingProvider,
     FailingQuoteProvider,
     MappingFinancialProvider,
+    MappingMarketProvider,
     MappingQuoteProvider,
     MappingValuationProvider,
     StaticProvider,
@@ -88,13 +93,16 @@ def make_provider(
     quotes: dict[str, list[DailyQuote]] | None = None,
     financials: dict[str, FinancialMetrics] | None = None,
     valuations: dict[str, ValuationMetrics] | None = None,
+    markets: dict[str, MarketMetrics] | None = None,
     quote_provider: QuoteProvider | None = None,
     financial_provider: FinancialProvider | None = None,
     valuation_provider: ValuationProvider | None = None,
+    market_provider: MarketProvider | None = None,
     quote_days: int = 120,
     failure_threshold: int = 5,
     financial_threshold: int = 5,
     valuation_threshold: int = 5,
+    market_threshold: int = 5,
     repo: StockRepository | None = None,
 ) -> AShareUniverseProvider:
     return AShareUniverseProvider(
@@ -102,10 +110,12 @@ def make_provider(
         quote_provider or MappingQuoteProvider(quotes or {}),
         financial_provider or MappingFinancialProvider(financials or {}),
         valuation_provider or MappingValuationProvider(valuations or {}),
+        market_provider or MappingMarketProvider(markets or {}),
         quote_days=quote_days,
         quote_failure_threshold=failure_threshold,
         financial_failure_threshold=financial_threshold,
         valuation_failure_threshold=valuation_threshold,
+        market_failure_threshold=market_threshold,
     )
 
 
@@ -131,13 +141,14 @@ class TestRegistry:
         assert universe_names() == ("mock", "a_share")
 
     def test_capabilities_are_not_overclaimed(self) -> None:
-        """能力必须如实声明：mock 有财务 / 估值；a_share 现在三路都齐了。"""
+        """能力必须如实声明：mock 只有财务 / 估值；a_share 四路都齐了。"""
         assert universe_capabilities("mock") == {
             UniverseCapability.FINANCIAL,
             UniverseCapability.VALUATION,
         }
         assert universe_capabilities("a_share") == {
             UniverseCapability.TECHNICAL,
+            UniverseCapability.MARKET,
             UniverseCapability.FINANCIAL,
             UniverseCapability.VALUATION,
         }
@@ -149,7 +160,7 @@ class TestRegistry:
         described = {item["name"]: item["capabilities"] for item in describe_universes()}
         assert described == {
             "mock": ["financial", "valuation"],
-            "a_share": ["financial", "technical", "valuation"],
+            "a_share": ["financial", "market", "technical", "valuation"],
         }
 
     def test_create_mock_provider(self) -> None:
@@ -160,6 +171,7 @@ class TestRegistry:
             quote_provider=MappingQuoteProvider({}),
             financial_provider=MappingFinancialProvider(),
             valuation_provider=MappingValuationProvider(),
+            market_provider=MappingMarketProvider(),
         )
         assert isinstance(provider, MockUniverseProvider)
 
@@ -177,6 +189,7 @@ class TestRegistry:
             quote_provider=MappingQuoteProvider({}),
             financial_provider=MappingFinancialProvider(),
             valuation_provider=MappingValuationProvider(),
+            market_provider=MappingMarketProvider(),
         )
         assert isinstance(provider, AShareUniverseProvider)
         assert provider.quote_days == 77
@@ -194,6 +207,7 @@ class TestRegistry:
                 quote_provider=MappingQuoteProvider({}),
                 financial_provider=MappingFinancialProvider(),
                 valuation_provider=MappingValuationProvider(),
+                market_provider=MappingMarketProvider(),
             )
 
 
@@ -307,6 +321,7 @@ class TestAShareUniverse:
         assert universe.name == "a_share"
         assert universe.capabilities == {
             UniverseCapability.TECHNICAL,
+            UniverseCapability.MARKET,
             UniverseCapability.FINANCIAL,
             UniverseCapability.VALUATION,
         }
@@ -386,7 +401,9 @@ class TestAShareUniverse:
 
         assert descriptor.kind == "derived"
         assert descriptor.is_live is False
-        assert descriptor.provider == "static+mapping-quotes+mapping-financials+mapping-valuations"
+        assert descriptor.provider == (
+            "static+mapping-quotes+mapping-market+mapping-financials+mapping-valuations"
+        )
         assert "raw" in descriptor.message
         # 必须点明财务字段不可用，避免用户以为可以混着筛
         assert "财务" in descriptor.message
@@ -398,12 +415,14 @@ class TestAShareUniverse:
         )
         live_financials = MappingFinancialProvider(name="live-financials", is_live=True)
         live_valuations = MappingValuationProvider(name="live-valuations", is_live=True)
+        live_markets = MappingMarketProvider(name="live-markets", is_live=True)
 
         mixed = run_async(
             make_provider(
                 quote_provider=live_quotes,
                 financial_provider=live_financials,
                 valuation_provider=live_valuations,
+                market_provider=live_markets,
                 repo=repository(is_live=False),
             ).load()
         )
@@ -414,6 +433,7 @@ class TestAShareUniverse:
                 quote_provider=live_quotes,
                 financial_provider=live_financials,
                 valuation_provider=live_valuations,
+                market_provider=live_markets,
                 repo=repository(is_live=True),
             ).load()
         )
@@ -865,13 +885,15 @@ class TestAShareDataSourceHonesty:
         )
         assert mixed_financial.data_source.is_live is False
 
-        # 三路都是真实数据才算 live（Phase 2B-4B 估值接入后是四路都需 live）
+        # 用到哪几路，就要求哪几路都是真实数据（这里四路都用到）
         live_valuations = MappingValuationProvider(name="live-valuations", is_live=True)
+        live_markets = MappingMarketProvider(name="live-markets", is_live=True)
         all_live = run_async(
             make_provider(
                 quote_provider=live_quotes,
                 financial_provider=live_financials,
                 valuation_provider=live_valuations,
+                market_provider=live_markets,
                 repo=repository(is_live=True),
             ).load()
         )
@@ -885,6 +907,7 @@ class TestAShareDataSourceHonesty:
                 valuation_provider=MappingValuationProvider(
                     name="sample-valuations", is_live=False
                 ),
+                market_provider=live_markets,
                 repo=repository(is_live=True),
             ).load()
         )

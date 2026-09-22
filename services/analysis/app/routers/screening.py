@@ -28,10 +28,12 @@ from fastapi import APIRouter, Body, Depends, Request
 
 from app.config import get_settings
 from app.datasource.financial_provider import FinancialProvider
+from app.datasource.market_provider import MarketProvider
 from app.datasource.quote_provider import QuoteProvider
 from app.datasource.valuation_provider import ValuationProvider
 from app.deps import (
     get_financial_provider,
+    get_market_provider,
     get_quote_provider,
     get_repository,
     get_valuation_provider,
@@ -79,6 +81,7 @@ RepositoryDep = Annotated[StockRepository, Depends(get_repository)]
 QuoteProviderDep = Annotated[QuoteProvider, Depends(get_quote_provider)]
 FinancialProviderDep = Annotated[FinancialProvider, Depends(get_financial_provider)]
 ValuationProviderDep = Annotated[ValuationProvider, Depends(get_valuation_provider)]
+MarketProviderDep = Annotated[MarketProvider, Depends(get_market_provider)]
 
 
 def get_screening_parser(request: Request) -> ScreeningParser:
@@ -171,6 +174,7 @@ async def run_screening(
     quote_provider: QuoteProviderDep,
     financial_provider: FinancialProviderDep,
     valuation_provider: ValuationProviderDep,
+    market_provider: MarketProviderDep,
     payload: Annotated[dict[str, object] | None, Body()] = None,
 ) -> dict[str, object]:
     """在服务端股票池上执行筛选。
@@ -235,7 +239,8 @@ async def run_screening(
 
     # 本轮到底需要哪几路数据：只筛技术条件时不去拉财务与估值，反之亦然。
     # 这既是省事，也是正确性上的必要 —— 否则财务 / 估值源挂掉会把一条
-    # 跟它们无关的筛选一起拖成败。
+    # 跟它们无关的筛选一起拖成败。行情指标（涨跌幅 / 换手率 / 量比）
+    # 单独一路：只筛换手率的规则不会去拉日线行情序列。
     required = required_capabilities(report.referenced_fields)
 
     provider = create_universe_provider(
@@ -245,6 +250,7 @@ async def run_screening(
         quote_provider=quote_provider,
         financial_provider=financial_provider,
         valuation_provider=valuation_provider,
+        market_provider=market_provider,
     )
 
     try:

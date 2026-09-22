@@ -4,11 +4,12 @@
 人工编造的财务 / 估值指标（不是真实财务数据，也不是实时行情）。
 
 **它能提供的能力只有财务与估值两项。** 这一点必须如实声明：
-`mock_metrics.json` 里没有任何行情，因此算不出 MA / MACD / RSI。
+`mock_metrics.json` 里没有任何行情，因此算不出 MA / MACD / RSI，
+也没有涨跌幅 / 换手率 / 量比这类当日行情指标。
 声明成 `TECHNICAL` 会让 `universe=mock` + `RSI < 70` 静默返回「0 只符合」，
 而真实原因是「这个池子根本没有技术数据」—— 这正是本阶段要消除的误导。
 
-需要技术条件时用 `universe=a_share`。
+需要技术条件或行情指标条件时用 `universe=a_share`。
 """
 
 from __future__ import annotations
@@ -66,6 +67,7 @@ class MockUniverseProvider(ScreeningUniverseProvider):
             message=(
                 f"{descriptor.message}"
                 "该股票池只提供财务 / 估值模拟指标，没有行情数据，"
-                "因此无法计算 MA / MACD / RSI 等技术指标 —— 技术条件请改用 universe=a_share。"
+                "因此既算不出 MA / MACD / RSI 等技术指标，也没有涨跌幅 / 换手率 / 量比"
+                "这类当日行情指标 —— 技术条件与行情指标条件请改用 universe=a_share。"
             ),
         )

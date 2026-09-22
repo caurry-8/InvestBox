@@ -34,15 +34,18 @@ from fastapi.middleware.cors import CORSMiddleware
 
 from app.config import get_settings
 from app.datasource.financial_provider import FinancialProvider
+from app.datasource.market_provider import MarketProvider
 from app.datasource.quote_provider import QuoteProvider
 from app.datasource.valuation_provider import ValuationProvider
 from app.deps import (
     FINANCIAL_PROVIDER_STATE_KEY,
+    MARKET_PROVIDER_STATE_KEY,
     QUOTE_PROVIDER_STATE_KEY,
     REPOSITORY_STATE_KEY,
     SCREENING_PARSER_STATE_KEY,
     VALUATION_PROVIDER_STATE_KEY,
     create_financial_provider,
+    create_market_provider,
     create_quote_provider,
     create_repository,
     create_screening_parser,
@@ -62,16 +65,17 @@ def create_app(
     quote_provider: QuoteProvider | None = None,
     financial_provider: FinancialProvider | None = None,
     valuation_provider: ValuationProvider | None = None,
+    market_provider: MarketProvider | None = None,
     screening_parser: ScreeningParser | None = None,
 ) -> FastAPI:
     """装配 FastAPI 应用。
 
     `repository` / `quote_provider` / `financial_provider` / `valuation_provider` /
-    `screening_parser` 用于测试时注入自定义实现；传入时仍会走完整的装载流程，
-    以便覆盖数据源降级等行为。
+    `market_provider` / `screening_parser` 用于测试时注入自定义实现；
+    传入时仍会走完整的装载流程，以便覆盖数据源降级等行为。
     生产路径由 `create_repository` / `create_quote_provider` /
     `create_financial_provider` / `create_valuation_provider` /
-    `create_screening_parser` 按配置构造。
+    `create_market_provider` / `create_screening_parser` 按配置构造。
     """
     settings = get_settings()
 
@@ -85,12 +89,18 @@ def create_app(
             SCREENING_PARSER_STATE_KEY,
             screening_parser or create_screening_parser(settings),
         )
-        # 行情 / 财务 / 估值都**不做启动期全量装载**：按代码按需拉取，
-        # 全市场 5000+ 标的的日线行情与报表不可能（也不应该）在启动时载入内存。
+        # 行情 / 行情指标 / 财务 / 估值都**不做启动期全量装载**：
+        # 按代码按需拉取，全市场 5000+ 标的的日线行情与报表不可能
+        # （也不应该）在启动时载入内存。
         setattr(
             app.state,
             QUOTE_PROVIDER_STATE_KEY,
             quote_provider or create_quote_provider(settings),
+        )
+        setattr(
+            app.state,
+            MARKET_PROVIDER_STATE_KEY,
+            market_provider or create_market_provider(settings),
         )
         setattr(
             app.state,
@@ -108,7 +118,7 @@ def create_app(
         title="InvestBox Analysis Service",
         description=(
             "InvestBox 分析引擎：A 股股票基础信息、搜索、单股研究、确定性筛选"
-            "（技术 / 财务 / 估值三路股票池）与日线行情"
+            "（技术 / 财务 / 估值 / 行情四路股票池）与日线行情"
         ),
         version=SERVICE_VERSION,
         lifespan=lifespan,

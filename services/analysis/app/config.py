@@ -99,6 +99,13 @@ class Settings(BaseSettings):
     #: 不会因为估值源挂掉而失败。
     screening_valuation_failure_threshold: int = 5
 
+    #: 当日行情指标数据源（涨跌幅 / 换手率 / 量比）跟随 `stock_provider`，
+    #: 与行情 / 财务 / 估值一致，同样**没有降级**。
+    #
+    #: 连续多少次行情指标请求抛错后判定该源整体不可用（熔断）。
+    #: 与行情序列分开计数：只筛换手率的规则不该因为行情序列拉不到而失败。
+    screening_market_failure_threshold: int = 5
+
     # ---------------------------------------------------------- 自然语言解析
     # `POST /screening/parse` 用哪个解析器：
     #   mock（默认）→ 确定性词表，无外部依赖，未配置 LLM 的环境照常运行

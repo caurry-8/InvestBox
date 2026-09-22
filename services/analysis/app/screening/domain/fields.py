@@ -7,7 +7,7 @@
 
 | kind | 值形态 | 取值 |
 | --- | --- | --- |
-| `numeric` | 数值 | 财务 / 估值 / 技术指标的标量 |
+| `numeric` | 数值 | 财务 / 估值 / 当日行情指标的标量 |
 | `trend` | 状态枚举 | `rising` / `falling` / `stable` |
 | `technical` | 技术指标 | 数值，或声明了 `allowed_values` 的离散状态 |
 
@@ -16,6 +16,7 @@
 | 分组 | 可执行 | 说明 |
 | --- | --- | --- |
 | 财务 / 估值 11 个 | ✅ | 来自模拟指标数据（`mock_metrics.json`） |
+| 当日行情 3 个 | ✅ | 来自当日行情指标层（涨跌幅 / 换手率 / 量比） |
 | 技术 11 个 | ✅ | 来自 `app/indicators` 的技术指标计算层（Phase 2B-2B 接入） |
 | 财务趋势 3 个 | ❌ | 财务指标的历史序列尚未落库 |
 | 支撑位 / 压力位 | ❌ | 确定性算法尚未实现 |
@@ -59,6 +60,10 @@ class FieldCategory(StrEnum):
     FINANCIAL = "financial"
     VALUATION = "valuation"
     TREND = "trend"
+    #: 当日行情指标（涨跌幅 / 换手率 / 量比）：数据源直接给出的单日行情字段。
+    #: 与技术指标分开：那些是**算出来**的，这三个是数据源给出的，
+    #: 两者的数据来源、缺失原因与更新频率都不同。
+    MARKET = "market"
     TECHNICAL = "technical"
 
 
@@ -280,6 +285,42 @@ _FIELDS: tuple[FieldDefinition, ...] = (
         unit="亿元",
         description="总市值",
         min_value=0,
+    ),
+    # --------------------------------------------------------------- 行情
+    # 以下 3 个是**数据源直接给出的单日行情指标**，定义统一为「最近一个可用
+    # 交易日」的那一天：不取 5 日 / 20 日 / 区间口径，也不取历史分位。
+    # 数据来源见 `app/datasource/market_provider.py`（Tushare daily + daily_basic）。
+    FieldDefinition(
+        name="change_pct",
+        label="涨跌幅",
+        category=FieldCategory.MARKET,
+        kind=FieldKind.NUMERIC,
+        operators=_COMPARISON,
+        unit="%",
+        description="最近一个交易日的涨跌幅（相对前一交易日），可为负",
+        min_value=-100,
+        max_value=1000,
+    ),
+    FieldDefinition(
+        name="turnover_rate",
+        label="换手率",
+        category=FieldCategory.MARKET,
+        kind=FieldKind.NUMERIC,
+        operators=_COMPARISON,
+        unit="%",
+        description="最近一个交易日的换手率；数据源未提供时无值",
+        min_value=0,
+        max_value=1000,
+    ),
+    FieldDefinition(
+        name="volume_ratio",
+        label="量比",
+        category=FieldCategory.MARKET,
+        kind=FieldKind.NUMERIC,
+        operators=_COMPARISON,
+        description="最近一个交易日的量比（当日成交量与近期均量之比）；数据源未提供时无值",
+        min_value=0,
+        max_value=10000,
     ),
     # --------------------------------------------------------------- 趋势
     FieldDefinition(

@@ -40,6 +40,7 @@ __all__ = [
 _CATEGORY_LABELS: dict[str, str] = {
     "financial": "财务",
     "valuation": "估值",
+    "market": "当日行情",
     "technical": "技术",
     "trend": "趋势",
 }

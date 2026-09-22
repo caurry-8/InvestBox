@@ -60,6 +60,13 @@ _FIELD_ALIASES: tuple[tuple[str, str], ...] = (
     ("市值", "market_cap"),
     ("市盈率", "pe"),
     ("市净率", "pb"),
+    # 当日行情指标。「涨跌幅」与「涨幅」不是前缀关系，两者都收；
+    # 「放量 / 缩量」这类说法**不**映射 —— 它对应的阈值没有客观依据，
+    # 猜一个数字出来就是替用户做决定（模糊表述要走 PHRASE_MAPPINGS 并让用户确认）。
+    ("涨跌幅", "change_pct"),
+    ("换手率", "turnover_rate"),
+    ("涨幅", "change_pct"),
+    ("量比", "volume_ratio"),
     ("roe", "roe"),
     ("pe", "pe"),
     ("pb", "pb"),
@@ -81,12 +88,14 @@ _OPERATOR_ALIASES: tuple[tuple[str, str], ...] = (
     ("等于", "="),
 )
 
+#: 明确表述的正则。`value` 允许前导负号：净利润 / 涨跌幅这类字段本来就可能是负的，
+#: 不允许负号会让「涨跌幅小于 -2」这种完全合理的说法解析不出来。
 _EXPLICIT_PATTERN = re.compile(
     r"(?P<field>"
     + "|".join(re.escape(alias) for alias, _ in _FIELD_ALIASES)
     + r")\s*(?P<operator>"
     + "|".join(re.escape(alias) for alias, _ in _OPERATOR_ALIASES)
-    + r")\s*(?P<value>\d+(?:\.\d+)?)",
+    + r")\s*(?P<value>-?\d+(?:\.\d+)?)",
     re.IGNORECASE,
 )
 

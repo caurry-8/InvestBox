@@ -476,8 +476,8 @@ class TestValuationStillUnsupported:
         [evaluation] = outcome.failed
         assert evaluation.outcomes[0].actual is None
 
-    def test_screening_target_has_exactly_three_namespaces(self) -> None:
-        """没有把财务字段塞到顶层：取值只存在于三个命名空间里。"""
+    def test_screening_target_has_exactly_four_namespaces(self) -> None:
+        """没有把财务字段塞到顶层：取值只存在于四个命名空间里。"""
         fields = {field.name for field in dataclasses.fields(ScreeningTarget)}
 
         assert fields == {
@@ -487,5 +487,6 @@ class TestValuationStillUnsupported:
             "exchange",
             "financial",
             "valuation",
+            "market_data",
             "technical",
         }

@@ -5,17 +5,18 @@
 ```text
 StockProvider → 股票列表
       ├── QuoteProvider → DailyQuote[] → compute_technical_metrics → TechnicalMetrics
+      ├── MarketProvider → MarketMetrics（涨跌幅 / 换手率 / 量比）
       ├── FinancialProvider → FinancialMetrics
       └── ValuationProvider → ValuationMetrics
       ↓ target_adapter
-ScreeningTarget（financial / valuation / technical 三命名空间）
+ScreeningTarget（financial / valuation / market_data / technical 四命名空间）
       ↓ ScreeningEngine
 matched / unmatched
 ```
 
 重点不在「能不能跑」，而在**结果必须诚实**：
 
-- 技术 / 财务 / 估值条件真的走进了对应数据源链路（不是拿模拟指标凑出来的）；
+- 技术 / 财务 / 估值 / 行情指标条件真的走进了对应数据源链路（不是拿模拟指标凑出来的）；
 - 数据不足与数据源没数据是两件事，统计上必须分得开；
 - 能力不够的条件在执行前就被拒绝，不能降级成「0 只符合」；
 - 任一路数据源不可用时返回 503，**绝不回落到样本数据**。
@@ -33,6 +34,10 @@ from app.datasource.financial_provider import (
     FinancialProvider,
     FinancialProviderNotConfiguredError,
 )
+from app.datasource.market_provider import (
+    MarketProvider,
+    MarketProviderNotConfiguredError,
+)
 from app.datasource.quote_provider import (
     QuoteProvider,
     QuoteProviderNotConfiguredError,
@@ -42,6 +47,7 @@ from app.datasource.valuation_provider import (
     ValuationProviderNotConfiguredError,
 )
 from app.domain.financial import FinancialMetrics
+from app.domain.market import MarketMetrics
 from app.domain.quote import DailyQuote
 from app.domain.stock import Exchange, Market, Stock
 from app.domain.valuation import ValuationMetrics
@@ -50,13 +56,16 @@ from app.repository import StockRepository
 from app.screening import codes
 from tests.fakes import (
     FailingFinancialProvider,
+    FailingMarketProvider,
     FailingQuoteProvider,
     FailingValuationProvider,
     MappingFinancialProvider,
+    MappingMarketProvider,
     MappingQuoteProvider,
     MappingValuationProvider,
     StaticProvider,
     make_financials,
+    make_market,
     make_valuations,
 )
 from tests.helpers import cond, field_ref, group, make_quotes, rule, zigzag_closes
@@ -90,6 +99,8 @@ def a_share_client(
     financial_provider: FinancialProvider | None = None,
     valuations: dict[str, ValuationMetrics] | None = None,
     valuation_provider: ValuationProvider | None = None,
+    markets: dict[str, MarketMetrics] | None = None,
+    market_provider: MarketProvider | None = None,
 ) -> Iterator[TestClient]:
     """构造一个走 `universe=a_share` 的 API 客户端。
 
@@ -103,6 +114,7 @@ def a_share_client(
         quote_provider,
         financial_provider or MappingFinancialProvider(financials or {}),
         valuation_provider or MappingValuationProvider(valuations or {}),
+        market_provider or MappingMarketProvider(markets or {}),
     )
     with TestClient(app) as client:
         yield client
@@ -147,7 +159,7 @@ class TestTechnicalChainIsReal:
         body = response.json()
 
         assert body["universe"] == "a_share"
-        assert body["capabilities"] == ["financial", "technical", "valuation"]
+        assert body["capabilities"] == ["financial", "market", "technical", "valuation"]
         assert counts(body) == {
             "universe_size": 56,
             "evaluated_count": 5,
@@ -522,7 +534,7 @@ class TestCapabilityGate:
             )
 
         assert body["matched_count"] == 1
-        assert body["capabilities"] == ["financial", "technical", "valuation"]
+        assert body["capabilities"] == ["financial", "market", "technical", "valuation"]
 
     def test_only_valuation_condition_uses_valuation_provider_only(self) -> None:
         """纯估值条件只触发估值请求；行情 / 财务源不应该被打扰。
@@ -995,3 +1007,328 @@ class TestValuationSourceFailure:
             body = run(client, rule(cond("roe", ">=", 15)))
 
         assert body["matched_count"] == 1
+
+
+# ============================================================ 当日行情指标（API）
+
+
+class TestMarketConditionsOverApi:
+    """本地样本行情指标（5 只标的，同一交易日 2026-09-18）。
+
+    这些数值写在 `app/datasource/seed_market.json` 里，是**人工编造的样本**，
+    只用来验证链路，不代表任何真实行情。
+    """
+
+    def test_change_pct_threshold(self, quotes_client: TestClient) -> None:
+        body = quotes_client.post(
+            "/screening/run", json={"universe": "a_share", **rule(cond("change_pct", ">", 1))}
+        ).json()
+
+        assert counts(body) == {
+            "universe_size": 56,
+            "evaluated_count": 5,
+            "skipped_count": 0,
+            "data_unavailable_count": 51,
+            "matched_count": 3,
+        }
+        # 涨跌幅取自数据源，不是前端也不是引擎算的
+        for stock in body["matched_stocks"]:
+            assert stock["conditions"][0]["field"] == "change_pct"
+            assert stock["conditions"][0]["actual"] > 1
+
+    def test_turnover_rate_threshold(self, quotes_client: TestClient) -> None:
+        body = quotes_client.post(
+            "/screening/run",
+            json={"universe": "a_share", **rule(cond("turnover_rate", ">=", 0.45))},
+        ).json()
+
+        assert body["matched_count"] == 3
+
+    def test_volume_ratio_threshold(self, quotes_client: TestClient) -> None:
+        body = quotes_client.post(
+            "/screening/run",
+            json={"universe": "a_share", **rule(cond("volume_ratio", ">=", 1.5))},
+        ).json()
+
+        assert body["matched_count"] == 2
+
+    def test_all_three_in_one_and_rule(self, quotes_client: TestClient) -> None:
+        """任务书里的那句自然语言对应的规则：涨跌幅 > 3 / 换手率 > 5 / 量比 > 1.5。"""
+        body = quotes_client.post(
+            "/screening/run",
+            json={
+                "universe": "a_share",
+                **rule(
+                    cond("change_pct", ">", 3),
+                    cond("turnover_rate", ">", 5),
+                    cond("volume_ratio", ">", 1.5),
+                ),
+            },
+        ).json()
+
+        assert body["matched_count"] == 0
+        assert [item["path"] for item in body["rule_statistics"]] == [
+            "conditions[0]",
+            "conditions[1]",
+            "conditions[2]",
+        ]
+
+    def test_and_of_two_market_fields_matches(self, quotes_client: TestClient) -> None:
+        body = quotes_client.post(
+            "/screening/run",
+            json={
+                "universe": "a_share",
+                **rule(cond("change_pct", ">", 1), cond("volume_ratio", ">=", 1.5)),
+            },
+        ).json()
+
+        # 只有平安银行同时满足（涨 1.45% / 量比 2.05）
+        assert body["matched_count"] == 1
+        assert body["matched_stocks"][0]["symbol"] == "000001"
+
+    def test_negative_change_can_be_filtered(self, quotes_client: TestClient) -> None:
+        """样本里全是上涨，所以「跌超 2%」应当 0 命中 —— 而不是报错。"""
+        body = quotes_client.post(
+            "/screening/run", json={"universe": "a_share", **rule(cond("change_pct", "<", -2))}
+        ).json()
+
+        assert body["matched_count"] == 0
+        assert body["evaluated_count"] == 5
+
+
+class TestMarketValidateOverApi:
+    def test_validate_accepts_all_three(self, quotes_client: TestClient) -> None:
+        response = quotes_client.post(
+            "/screening/validate",
+            json=rule(
+                cond("change_pct", ">", 3),
+                cond("turnover_rate", ">", 5),
+                cond("volume_ratio", ">", 1.5),
+            ),
+        )
+
+        assert response.status_code == 200
+        body = response.json()
+        assert body["valid"] is True
+        assert set(body["referenced_fields"]) == {"change_pct", "turnover_rate", "volume_ratio"}
+
+    def test_fields_endpoint_exposes_the_market_category(self, quotes_client: TestClient) -> None:
+        fields = {
+            item["name"]: item for item in quotes_client.get("/screening/fields").json()["fields"]
+        }
+
+        for name in ("change_pct", "turnover_rate", "volume_ratio"):
+            assert fields[name]["category"] == "market"
+            assert fields[name]["kind"] == "numeric"
+            assert fields[name]["executable"] is True
+
+
+class TestMarketMixedDimensions:
+    """行情指标与技术 / 估值 / 财务必须能混着用，且互不串味。"""
+
+    def test_market_plus_financial(self, quotes_client: TestClient) -> None:
+        body = quotes_client.post(
+            "/screening/run",
+            json={
+                "universe": "a_share",
+                **rule(cond("change_pct", ">", 1), cond("roe", ">=", 15)),
+            },
+        ).json()
+
+        # 五粮液同时满足（涨 2.5% 且 ROE 16.4）；茅台 ROE 够但涨幅 0.11，
+        # 招商 / 平安 / 美的涨幅够但 ROE 不足 —— 命中的是交集
+        assert body["matched_count"] == 1
+        assert body["matched_stocks"][0]["symbol"] == "000858"
+        assert body["evaluated_count"] == 5
+
+    def test_market_plus_financial_intersection_can_be_empty(
+        self, quotes_client: TestClient
+    ) -> None:
+        """抬到没有一只同时满足时，结果是 0 命中而不是报错。"""
+        body = quotes_client.post(
+            "/screening/run",
+            json={
+                "universe": "a_share",
+                **rule(cond("change_pct", ">", 1), cond("roe", ">=", 17)),
+            },
+        ).json()
+
+        assert body["matched_count"] == 0
+        assert body["evaluated_count"] == 5
+
+    def test_market_field_does_not_touch_other_namespaces(self, quotes_client: TestClient) -> None:
+        """行情条件不会把技术条件也带上：MA20 在这种筛选里仍然是「没数据」以外的正常值。"""
+        body = quotes_client.post(
+            "/screening/run",
+            json={
+                "universe": "a_share",
+                **rule(cond("change_pct", ">", 1), cond("ma20", ">", 0)),
+            },
+        ).json()
+
+        # 两路都取到数据才能命中；这里两边都齐，所以命中数与只按涨跌幅一致
+        assert body["matched_count"] == 3
+
+
+class TestMarketOnDemandFetching:
+    def test_market_only_rule_skips_other_sources(self) -> None:
+        """纯行情指标条件：不拉行情序列、不拉财务、不拉估值。"""
+        quotes = MappingQuoteProvider({})
+        financials = MappingFinancialProvider()
+        valuations = MappingValuationProvider()
+        markets = MappingMarketProvider(
+            {stock.symbol: make_market(stock.symbol, change_pct=3.2) for stock in SAMPLE_STOCKS}
+        )
+
+        with a_share_client(
+            quotes,
+            financial_provider=financials,
+            valuation_provider=valuations,
+            market_provider=markets,
+        ) as client:
+            body = run(client, rule(cond("change_pct", ">", 3)))
+
+        assert body["matched_count"] == len(SAMPLE_STOCKS)
+        assert markets.calls == [stock.symbol for stock in SAMPLE_STOCKS]
+        assert quotes.calls == []
+        assert financials.calls == []
+        assert valuations.calls == []
+
+    def test_technical_only_rule_does_not_touch_the_market_source(self) -> None:
+        """反过来也一样：纯技术条件不去拉行情指标。"""
+        quotes = MappingQuoteProvider(
+            {stock.symbol: series(stock.symbol, 120) for stock in SAMPLE_STOCKS}
+        )
+        markets = MappingMarketProvider()
+
+        with a_share_client(quotes, market_provider=markets) as client:
+            run(client, rule(cond("ma20", ">", 0)))
+
+        assert markets.calls == []
+
+    def test_financial_rule_does_not_touch_the_market_source(self) -> None:
+        markets = MappingMarketProvider()
+
+        with a_share_client(
+            MappingQuoteProvider({}),
+            financials={"600519": make_financials("600519", roe=18.6)},
+            market_provider=markets,
+        ) as client:
+            run(client, rule(cond("roe", ">=", 15)))
+
+        assert markets.calls == []
+
+
+class TestMarketMissingData:
+    def test_missing_market_data_is_insufficient_with_actual_null(self) -> None:
+        """数据源没这只标的的行情指标 → 该条件不满足，`actual` 保持 null。"""
+        quotes = MappingQuoteProvider({})
+        markets = MappingMarketProvider(
+            {"600519": make_market("600519", change_pct=3.2, turnover_rate=None)}
+        )
+
+        with a_share_client(quotes, market_provider=markets) as client:
+            body = run(client, rule(cond("turnover_rate", ">=", 5)))
+
+        assert body["matched_count"] == 0
+        assert body["skipped_count"] == 1
+        assert body["failed_stocks"][0]["data_status"] == "insufficient"
+        assert body["failed_stocks"][0]["conditions"][0]["actual"] is None
+
+    def test_null_is_not_treated_as_zero(self) -> None:
+        """量比缺失时 `量比 >= 0` 也**不能**通过。"""
+        quotes = MappingQuoteProvider({})
+        markets = MappingMarketProvider(
+            {"600519": make_market("600519", change_pct=3.2, volume_ratio=None)}
+        )
+
+        with a_share_client(quotes, market_provider=markets) as client:
+            body = run(client, rule(cond("volume_ratio", ">=", 0)))
+
+        assert body["matched_count"] == 0
+        assert body["failed_stocks"][0]["conditions"][0]["actual"] is None
+
+    def test_mock_universe_rejects_market_fields(self, client: TestClient) -> None:
+        """`universe=mock` 没有行情数据 —— 必须在执行前明确拒绝，而不是返回 0 命中。"""
+        response = client.post(
+            "/screening/run",
+            json={"universe": "mock", **rule(cond("turnover_rate", ">=", 5))},
+        )
+
+        assert response.status_code == 400
+        body = response.json()
+        assert body["error"] == codes.CODE_UNSUPPORTED_DATA_CAPABILITY
+        assert body["details"]["unsupported_fields"] == ["turnover_rate"]
+
+
+class TestMarketSourceFailures:
+    def test_not_configured_market_provider_returns_503(self) -> None:
+        markets = FailingMarketProvider(
+            MarketProviderNotConfiguredError("未配置 TUSHARE_TOKEN，无法获取行情指标。")
+        )
+
+        with a_share_client(MappingQuoteProvider({}), market_provider=markets) as client:
+            status, body = run_error(client, rule(cond("change_pct", ">", 3)))
+
+        assert status == 503
+        assert body["error"] == "MARKET_PROVIDER_NOT_CONFIGURED"
+
+    def test_market_failure_does_not_break_technical_screening(self) -> None:
+        """行情指标源坏掉时，一条纯技术筛选必须照常完成 —— 这正是按需取数的价值。"""
+        quotes = {"600519": series("600519", 120)}
+
+        with a_share_client(
+            MappingQuoteProvider(quotes), market_provider=FailingMarketProvider()
+        ) as client:
+            body = run(client, rule(cond("ma20", ">", 0)))
+
+        assert body["matched_count"] == 1
+
+    def test_technical_failure_does_not_break_market_screening(self) -> None:
+        """反过来：行情序列拉不到时，纯行情指标筛选也必须照常完成。"""
+        markets = MappingMarketProvider({"600519": make_market("600519", change_pct=3.2)})
+
+        with a_share_client(FailingQuoteProvider(), market_provider=markets) as client:
+            body = run(client, rule(cond("change_pct", ">", 3)))
+
+        assert body["matched_count"] == 1
+
+    def test_consecutive_market_failures_trip_the_breaker(self) -> None:
+        markets = FailingMarketProvider()
+
+        with a_share_client(MappingQuoteProvider({}), market_provider=markets) as client:
+            status, body = run_error(client, rule(cond("change_pct", ">", 3)))
+
+        assert status == 503
+        assert body["error"] == codes.CODE_UNIVERSE_UNAVAILABLE
+        assert "行情指标" in body["message"]
+
+
+class TestMarketDataSourceDisclosure:
+    def test_message_names_the_market_source(self) -> None:
+        markets = MappingMarketProvider(
+            {stock.symbol: make_market(stock.symbol, change_pct=3.2) for stock in SAMPLE_STOCKS}
+        )
+
+        with a_share_client(MappingQuoteProvider({}), market_provider=markets) as client:
+            body = run(client, rule(cond("change_pct", ">", 3)))
+
+        message = body["data_source"]["message"]
+        assert "涨跌幅 / 换手率 / 量比来自 mapping-market" in message
+        assert "技术指标" not in message
+        assert "财务字段来自" not in message
+
+    def test_capabilities_include_market(self, quotes_client: TestClient) -> None:
+        body = quotes_client.post(
+            "/screening/run", json={"universe": "a_share", **rule(cond("change_pct", ">", 1))}
+        ).json()
+
+        assert body["capabilities"] == ["financial", "market", "technical", "valuation"]
+
+    def test_local_seed_market_source_is_not_live(self, quotes_client: TestClient) -> None:
+        body = quotes_client.post(
+            "/screening/run", json={"universe": "a_share", **rule(cond("change_pct", ">", 1))}
+        ).json()
+
+        assert body["data_source"]["is_live"] is False
+        assert "样本" in body["data_source"]["message"]

@@ -81,6 +81,11 @@ class UniverseCapability(StrEnum):
 
     FINANCIAL = "financial"
     VALUATION = "valuation"
+    #: 当日行情指标（涨跌幅 / 换手率 / 量比）。
+    #: 与 TECHNICAL 分开：TECHNICAL 是「有日线行情、能算指标」，
+    #: MARKET 是「数据源直接给出了当日行情字段」。两者通常同时具备，
+    #: 但来源与失败模式不同 —— 一条只要换手率的规则不该因为行情序列取不到而失败。
+    MARKET = "market"
     TECHNICAL = "technical"
 
 
@@ -100,6 +105,7 @@ _CATEGORY_CAPABILITY: Mapping[FieldCategory, UniverseCapability] = MappingProxyT
         FieldCategory.FINANCIAL: UniverseCapability.FINANCIAL,
         FieldCategory.VALUATION: UniverseCapability.VALUATION,
         FieldCategory.TREND: UniverseCapability.FINANCIAL,
+        FieldCategory.MARKET: UniverseCapability.MARKET,
         FieldCategory.TECHNICAL: UniverseCapability.TECHNICAL,
     }
 )

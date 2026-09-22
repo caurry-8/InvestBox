@@ -418,7 +418,7 @@ export type ScreeningDataStatus = "evaluated" | "insufficient" | "unavailable";
 export type ScreeningFieldKind = "numeric" | "trend" | "technical";
 
 /** 字段业务分类。 */
-export type ScreeningFieldCategory = "financial" | "valuation" | "trend" | "technical";
+export type ScreeningFieldCategory = "financial" | "valuation" | "market" | "trend" | "technical";
 
 /** 字段定义。 */
 export interface ScreeningFieldDefinition {
