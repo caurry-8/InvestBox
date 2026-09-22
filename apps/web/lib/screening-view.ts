@@ -283,6 +283,9 @@ export function matchedTable(result: ScreeningRunResult): ResultTable {
 
 export type ResultStateKind = "ok" | "empty" | "degraded";
 
+/** 0 结果时，结果区该突出哪个动作。 */
+export type ResultNextStep = "edit" | "retry";
+
 export interface ResultStateView {
   kind: ResultStateKind;
   title: string;
@@ -291,6 +294,14 @@ export interface ResultStateView {
   partial: boolean;
   /** 数据覆盖情况的说明；没有缺口时为 null */
   partialNote: string | null;
+  /**
+   * 0 结果时该突出哪个按钮；有命中时为 null（两个都是次要动作）。
+   *
+   * 之所以由这里给出而不是由 `kind` 推断：同样是「没有结果」，
+   * **该改条件还是该重试是由原因决定的，不是由结果数量决定的**。
+   * 详见 `resultNextStep`。
+   */
+  nextStep: ResultNextStep | null;
 }
 
 /** 数据状态的中文说明。`insufficient` 与 `unavailable` 是两件事，不能合并。 */
@@ -303,19 +314,25 @@ export const DATA_STATUS_LABELS: Record<ScreeningDataStatus, string> = {
 /**
  * 判断这次筛选落在哪个状态。
  *
- * 三种情况对用户的意义完全不同，所以文案也不同：
+ * 分界线是**有没有标的被真正判断过**（`evaluated_count`），不是「命中几个」：
  *
- * - `degraded`：**一只都没进过判断** —— 这是数据问题，不是条件太严。
- *   此时如果说「没有符合条件」（`empty`），用户会去放宽条件，但放宽也没用。
- * - `empty`：确实判断过，只是都不满足 —— 这才是「放宽条件」的场景。
+ * - `degraded`：一只标的都没被真正比较过 —— 这是数据问题，不是条件太严。
+ *   此时说「没有符合条件」，用户会去放宽阈值，但放宽**根本没用**。
+ *   它下面还有三种成因，文案与下一步动作各不相同：
+ *   - 股票池空（装载问题）
+ *   - 标的都在、但这次条件要的指标都算不出来（历史数据不足）→ 该改条件
+ *   - 数据压根没取到（数据源问题）→ 该重试
+ * - `empty`：确实比较过，只是都不满足 —— 这才是「放宽条件」的场景。
  * - `ok`：有命中。
  *
- * `degraded` 优先于 `empty`：数据全挂时「0 结果」的原因不可能是条件太严。
+ * `degraded` 优先于 `empty`：没有任何标的参与判断时，
+ * 「0 结果」的原因不可能是条件太严。
  */
 export function describeResultState(result: ScreeningRunResult): ResultStateView {
-  const considered = result.evaluated_count + result.skipped_count;
+  const evaluated = result.evaluated_count;
   const skipped = result.skipped_count;
   const unavailable = result.data_unavailable_count;
+  const considered = evaluated + skipped;
 
   const notes: string[] = [];
   if (skipped > 0) {
@@ -326,16 +343,41 @@ export function describeResultState(result: ScreeningRunResult): ResultStateView
   }
   const partialNote = notes.length > 0 ? `${notes.join("；")}。` : null;
 
-  if (considered === 0) {
+  /** 一只标的都没被真正比较过 */
+  if (evaluated === 0) {
+    if (result.universe_size === 0) {
+      return {
+        kind: "degraded",
+        title: "股票池里一只标的都没有",
+        hint: "这通常是数据装载的问题，请确认数据源已正确装载。",
+        partial: false,
+        partialNote,
+        nextStep: null,
+      };
+    }
+
+    // 标的都在，缺的是「这次条件要的指标」—— 用户能做的只有换条件
+    if (considered > 0) {
+      return {
+        kind: "degraded",
+        title: "没有标的能参与这次判断",
+        hint:
+          `${considered} 只标的都缺少这次条件需要的指标（历史数据不足），没有真正参与比较 —— ` +
+          "这不等于它们不符合条件。可以换一个不依赖这些指标的条件再试。",
+        partial: true,
+        partialNote,
+        nextStep: "edit",
+      };
+    }
+
+    // 连数据都没取到 —— 多半是数据源的问题，重试有意义
     return {
       kind: "degraded",
       title: "本次筛选没有可用的数据",
-      hint:
-        result.universe_size === 0
-          ? "股票池里一只标的都没有。请确认数据源已正确装载。"
-          : "股票池里的标的都没能取到所需数据。请稍后重试，或换一个股票池。",
+      hint: "股票池里的标的都没能取到所需数据。请稍后重试，或换一个股票池。",
       partial: unavailable > 0,
       partialNote,
+      nextStep: "retry",
     };
   }
 
@@ -346,6 +388,7 @@ export function describeResultState(result: ScreeningRunResult): ResultStateView
       hint: "可以放宽某个阈值，或去掉一个条件再试一次 —— 修改后重新筛选即可。",
       partial: notes.length > 0,
       partialNote,
+      nextStep: "edit",
     };
   }
 
@@ -358,6 +401,7 @@ export function describeResultState(result: ScreeningRunResult): ResultStateView
         : "",
     partial: notes.length > 0,
     partialNote,
+    nextStep: null,
   };
 }
 
@@ -366,23 +410,16 @@ export function insufficientStocks(result: ScreeningRunResult): ScreeningStockEv
   return result.failed_stocks.filter((stock) => stock.data_status === "insufficient");
 }
 
-/** 结果区里那个「下一步该干什么」的动作。 */
-export type ResultNextStep = "edit" | "retry";
-
 /**
- * 0 结果时，下一步该突出哪个按钮。
+ * 回读状态的下一步动作。
  *
- * 两种「没有结果」的正确下一步是相反的：
- *
- * - `empty`（确实判断过，只是都不满足）→ **改条件**才是出路，重试一百次也一样；
- * - `degraded`（数据根本没拿到）→ 改条件没有用，**重试 / 换股票池**才对。
- *
- * 两者用同样的按钮权重，用户很容易点错方向。有命中（`ok`）时不突出任何一个。
+ * 早期版本按 `kind` 推断（`empty` → 改条件、`degraded` → 重试），
+ * 但那在「标的都在、指标全缺」这一种 `degraded` 上是错的：
+ * 那次一条条件都没被比较过，重试一百次指标也还是算不出来，**改条件才有用**。
+ * 所以决定权交回 `describeResultState` —— 只有它知道原因。
  */
-export function resultNextStep(kind: ResultStateKind): ResultNextStep | null {
-  if (kind === "empty") return "edit";
-  if (kind === "degraded") return "retry";
-  return null;
+export function resultNextStep(state: ResultStateView): ResultNextStep | null {
+  return state.nextStep;
 }
 
 /* ================================================================== 可编辑阈值 */

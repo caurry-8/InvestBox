@@ -625,6 +625,49 @@ describe("describeResultState", () => {
     assert.match(state.hint, /稍后|股票池/);
   });
 
+  it("标的都在、但这次条件要的指标全缺 → 仍然是 degraded，且不劝人放宽阈值", () => {
+    // 真实场景：`MA60 > 0` 打在 30 根 K 线的股票池上，
+    // 5 只标的全部 insufficient、evaluated = 0。
+    // 一条条件都没被真正比较过 —— 说起来是「没有结果」，
+    // 但原因和「条件太严」正好相反：放宽阈值没用，换条件才有用。
+    const state = describeResultState(
+      runResult({
+        universe_size: 56,
+        evaluated_count: 0,
+        skipped_count: 5,
+        data_unavailable_count: 51,
+        matched_count: 0,
+      }),
+    );
+
+    assert.equal(state.kind, "degraded");
+    assert.notEqual(state.kind, "empty");
+    assert.doesNotMatch(state.title, /没有找到符合当前条件/);
+    assert.doesNotMatch(state.hint, /放宽/);
+    assert.match(state.title, /没有标的能参与/);
+    assert.match(state.hint, /不等于它们不符合条件/);
+    // 该改条件，不该劝人重试
+    assert.equal(state.nextStep, "edit");
+  });
+
+  it("evaluated = 0 的三种成因给出不同的文案与下一步", () => {
+    const emptyPool = describeResultState(
+      runResult({ universe_size: 0, evaluated_count: 0, data_unavailable_count: 0, matched_count: 0 }),
+    );
+    const noIndicators = describeResultState(
+      runResult({ universe_size: 56, evaluated_count: 0, skipped_count: 5, matched_count: 0 }),
+    );
+    const noData = describeResultState(
+      runResult({ universe_size: 56, evaluated_count: 0, skipped_count: 0, data_unavailable_count: 56, matched_count: 0 }),
+    );
+
+    const titles = new Set([emptyPool.title, noIndicators.title, noData.title]);
+    assert.equal(titles.size, 3, "三种成因不能共用同一句话");
+    assert.equal(emptyPool.nextStep, null);
+    assert.equal(noIndicators.nextStep, "edit");
+    assert.equal(noData.nextStep, "retry");
+  });
+
   it("数据全挂优先于 0 命中 —— 原因只可能是数据，不是条件太严", () => {
     const degraded = describeResultState(
       runResult({ universe_size: 10, evaluated_count: 0, data_unavailable_count: 10, matched_count: 0 }),
@@ -643,8 +686,9 @@ describe("describeResultState", () => {
     );
 
     assert.equal(state.kind, "degraded");
-    assert.match(state.hint, /一只标的都没有/);
+    assert.match(state.hint, /装载/);
     assert.doesNotMatch(state.hint, /稍后重试/);
+    assert.doesNotMatch(state.title, /没有找到/);
   });
 
   it("有命中但有标的没参与判断 → partial + 明确说明", () => {
@@ -780,20 +824,45 @@ describe("logicHint", () => {
 /* ============================================================ 下一步动作 */
 
 describe("resultNextStep", () => {
-  it("0 命中 → 改条件（这时重试一百次也是同样的结果）", () => {
-    assert.equal(resultNextStep("empty"), "edit");
+  it("0 命中但确实比较过 → 改条件（这时重试一百次也是同样的结果）", () => {
+    const state = describeResultState(runResult({ evaluated_count: 5, matched_count: 0 }));
+    assert.equal(resultNextStep(state), "edit");
   });
 
-  it("数据根本没拿到 → 重试 / 换股票池（这时改条件没有用）", () => {
-    assert.equal(resultNextStep("degraded"), "retry");
+  it("数据压根没取到 → 重试 / 换股票池（这时改条件没有用）", () => {
+    const state = describeResultState(
+      runResult({ universe_size: 56, evaluated_count: 0, data_unavailable_count: 56, matched_count: 0 }),
+    );
+    assert.equal(resultNextStep(state), "retry");
+  });
+
+  it("指标全缺 → 改条件（重试不会让历史数据变长）", () => {
+    const state = describeResultState(
+      runResult({ universe_size: 56, evaluated_count: 0, skipped_count: 5, matched_count: 0 }),
+    );
+    assert.equal(resultNextStep(state), "edit");
   });
 
   it("有命中时不突出任何一个动作", () => {
-    assert.equal(resultNextStep("ok"), null);
+    assert.equal(resultNextStep(describeResultState(runResult({ matched_count: 2 }))), null);
   });
 
-  it("两种「没有结果」给出的下一步是相反的，不能混", () => {
-    assert.notEqual(resultNextStep("empty"), resultNextStep("degraded"));
+  it("股票池空时不突出任何一个动作（那是装载问题，用户按哪个都没用）", () => {
+    const state = describeResultState(
+      runResult({ universe_size: 0, evaluated_count: 0, matched_count: 0 }),
+    );
+    assert.equal(resultNextStep(state), null);
+  });
+
+  it("「该改条件」与「该重试」是相反的，不能靠 kind 混为一谈", () => {
+    const empty = describeResultState(runResult({ evaluated_count: 5, matched_count: 0 }));
+    const noData = describeResultState(
+      runResult({ universe_size: 56, evaluated_count: 0, data_unavailable_count: 56, matched_count: 0 }),
+    );
+
+    assert.equal(empty.kind, "empty");
+    assert.equal(noData.kind, "degraded");
+    assert.notEqual(resultNextStep(empty), resultNextStep(noData));
   });
 });
 

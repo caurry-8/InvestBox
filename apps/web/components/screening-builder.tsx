@@ -461,7 +461,7 @@ export function ScreeningBuilder() {
   const logicNote = useMemo(() => logicHint(description), [description]);
 
   /** 0 结果时该突出哪个按钮；有命中时为 null（两个都是次要动作） */
-  const nextStep = resultState ? resultNextStep(resultState.kind) : null;
+  const nextStep = resultState ? resultNextStep(resultState) : null;
 
   /**
    * 结果算出来了，但用的不是上面那份 AI 理解 —— 用户在编辑器里改过条件，
