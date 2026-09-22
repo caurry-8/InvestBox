@@ -32,8 +32,8 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from enum import StrEnum
 
+from app._compat import StrEnum
 from app.screening.domain.operators import Operator
 
 __all__ = [

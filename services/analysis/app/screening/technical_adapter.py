@@ -29,10 +29,10 @@ ScreeningEngine   ← 只做「取值 → operator 判断」
 from __future__ import annotations
 
 from collections.abc import Iterable, Mapping, Sequence
-from enum import StrEnum
 from types import MappingProxyType
 from typing import NamedTuple
 
+from app._compat import StrEnum
 from app.domain.quote import DailyQuote
 from app.domain.stock import Stock
 from app.indicators.models import TechnicalMetrics

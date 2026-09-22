@@ -1,9 +1,10 @@
 """健康检查路由。"""
 
-from datetime import UTC, datetime
+from datetime import datetime
 
 from fastapi import APIRouter
 
+from app._compat import UTC
 from app.config import get_settings
 
 router = APIRouter(tags=["health"])

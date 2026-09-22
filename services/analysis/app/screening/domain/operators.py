@@ -14,8 +14,9 @@ operator 分成三组：
 
 from __future__ import annotations
 
-from enum import StrEnum
 from typing import Literal
+
+from app._compat import StrEnum
 
 __all__ = [
     "ENUM_OPERATORS",

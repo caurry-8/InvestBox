@@ -19,8 +19,8 @@ from __future__ import annotations
 import re
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
-from enum import StrEnum
 
+from app._compat import StrEnum
 from app.domain.stock import SUFFIX_EXCHANGE, Exchange, Stock
 from app.search.pinyin import normalize_key
 

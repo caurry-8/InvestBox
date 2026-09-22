@@ -23,8 +23,8 @@ from __future__ import annotations
 
 from collections.abc import Iterator
 from dataclasses import dataclass
-from enum import StrEnum
 
+from app._compat import StrEnum
 from app.screening.domain.fields import get_field
 from app.screening.domain.operators import OPERATOR_LABELS, Operator
 

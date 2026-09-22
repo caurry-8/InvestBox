@@ -25,7 +25,8 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import date
-from enum import StrEnum
+
+from app._compat import StrEnum
 
 __all__ = [
     "IndicatorInputError",

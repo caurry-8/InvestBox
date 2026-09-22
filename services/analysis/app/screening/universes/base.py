@@ -52,9 +52,9 @@ from __future__ import annotations
 from abc import ABC, abstractmethod
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from enum import StrEnum
 from types import MappingProxyType
 
+from app._compat import StrEnum
 from app.datasource.base import StockDataError
 from app.domain.stock import Market
 from app.screening.codes import CODE_UNIVERSE_UNAVAILABLE

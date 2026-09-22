@@ -30,8 +30,8 @@ Stock + DailyQuote[] + FinancialMetrics + ValuationMetrics
 from __future__ import annotations
 
 from dataclasses import dataclass
-from enum import StrEnum
 
+from app._compat import StrEnum
 from app.datasource.base import DataSourceInfo
 from app.domain.financial import FinancialMetrics
 from app.domain.quote import DailyQuote
