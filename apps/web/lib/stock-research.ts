@@ -498,8 +498,16 @@ export function referencedClassNames(source: string): string[] {
   return [...new Set([...matches].map((match) => match[1]))].sort();
 }
 
-/** 从 CSS Module 源码里抽出它定义的类名。 */
+/**
+ * 从 CSS Module 源码里抽出它定义的类名。
+ *
+ * 匹配的是「`.` + 标识符」，只要后面**不再接标识符字符**就算一个类名。
+ * 早先的写法要求类名紧跟 `,` `{` `:`，于是所有后代选择器都抽不到 ——
+ * `.groupRow td`（空格后接元素）与 `.cellPass .cellMark`（空格后接类）
+ * 都会被漏掉，误报成「组件引用了不存在的类名」。
+ * 这里放宽成「后面不是标识符字符」，那两种写法就都能识别。
+ */
 export function definedClassNames(css: string): Set<string> {
-  const matches = css.matchAll(/\.([A-Za-z_][A-Za-z0-9_-]*)\s*(?=[,{:])/g);
+  const matches = css.matchAll(/\.([A-Za-z_][A-Za-z0-9_-]*)/g);
   return new Set([...matches].map((match) => match[1]));
 }

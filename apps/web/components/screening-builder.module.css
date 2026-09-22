@@ -6,6 +6,8 @@
  * 1. 颜色只有三个语义：通过（绿 `#1a9d5f`）、不通过（红 `#e24b4a`）、
  *    数据缺失 / 需确认（琥珀 `#ef9f27`）。后两个与原有的错误 / 警告色是同一支，
  *    因此整页语义自洽。注意这里的红绿表示**条件是否成立**，不是涨跌方向。
+ *    结果横幅的三种状态（有命中 / 0 命中 / 数据没拿到）也用这三支色，
+ *    只是同时上到色条、底色与标题，确保一眼能分清。
  * 2. 全部用 `color-mix(in srgb, currentColor …)` 派生描边与底色，
  *    因此浅色与深色主题共用一套样式，不需要两份色板。
  */
@@ -44,12 +46,6 @@
   font-size: 18px;
   font-weight: 600;
   letter-spacing: 0.01em;
-}
-
-.heroLead {
-  font-size: 13px;
-  line-height: 1.7;
-  opacity: 0.6;
 }
 
 /* ---------------------------------------------------------------- 输入区 */
@@ -412,6 +408,17 @@
 
 /* ---------------------------------------------------------------- 结果横幅 */
 
+/*
+ * 三种结果状态必须**一眼可辨**：
+ *
+ * 只靠左边 3px 的色条区分是不够的 —— 底色一样、文字一样，
+ * 在一屏深色背景里那 3px 很容易被忽略；而「找到 2 只」和「没有找到」
+ * 是用户最需要立刻分清的两件事。
+ *
+ * 所以每种状态同时给出：色条 + 同色底的浅晕 + 同色的标题。
+ * 仍然只用那三支语义色，不新造颜色。
+ */
+
 .banner {
   display: flex;
   flex-direction: column;
@@ -424,14 +431,17 @@
 
 .banner_ok {
   border-left-color: #1a9d5f;
+  background: color-mix(in srgb, #1a9d5f 10%, transparent);
 }
 
 .banner_empty {
   border-left-color: #ef9f27;
+  background: color-mix(in srgb, #ef9f27 10%, transparent);
 }
 
 .banner_degraded {
   border-left-color: #e24b4a;
+  background: color-mix(in srgb, #e24b4a 10%, transparent);
 }
 
 .bannerTitle {
@@ -439,10 +449,33 @@
   font-weight: 600;
 }
 
+.banner_ok .bannerTitle {
+  color: #1a9d5f;
+}
+
+.banner_empty .bannerTitle {
+  color: #ef9f27;
+}
+
+.banner_degraded .bannerTitle {
+  color: #e24b4a;
+}
+
 .bannerHint {
   font-size: 12.5px;
   line-height: 1.7;
   opacity: 0.7;
+}
+
+/* 重新筛选期间提示「下面这块是上一次的结果」，避免把旧结果当成新的 */
+.runningNote {
+  margin: 0;
+  padding: 9px 12px;
+  border-radius: 9px;
+  border: 1px dashed color-mix(in srgb, currentColor 28%, transparent);
+  font-size: 12.5px;
+  line-height: 1.7;
+  opacity: 0.8;
 }
 
 /* ---------------------------------------------------------------- 统计 */

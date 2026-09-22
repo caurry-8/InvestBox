@@ -27,6 +27,7 @@ import type {
 } from "@investbox/shared";
 
 import {
+  displayConditionLabel,
   formatActual,
   isGroupNode,
   type RuleDescription,
@@ -150,6 +151,26 @@ export function conditionGroups(described: RuleDescription | null): ConditionGro
   });
 }
 
+/**
+ * 「逻辑关系」这句话的后半句。
+ *
+ * 只说顶层逻辑会在含分组时**说错话**：`ROE ≥ 15 且（PE ≤ 30 或 PB ≤ 4）` 的
+ * 顶层确实是「且」，但直接写「需要同时满足全部条件」会让人以为 PE 和 PB
+ * 也要同时满足 —— 那就把用户的条件读反了。所以有子分组时必须点明
+ * 「子分组按自己的逻辑判断」，并告诉用户缩进就是在表达层级。
+ *
+ * 不重复顶层逻辑本身：那句话前面已经有一个加粗的「且 / 或 / 非」了。
+ */
+export function logicHint(described: RuleDescription | null): string {
+  if (!described) return "";
+
+  if (described.rows.some((row) => row.isGroup)) {
+    return "子分组按组内自己的逻辑判断 —— 表格里的缩进表示分组层级。";
+  }
+
+  return described.logic === "或" ? "满足任意一条即入选。" : "需要同时满足全部条件。";
+}
+
 /* ------------------------------------------------------------------ 结果表 */
 
 /** 缺失数值的统一文案。与 `formatActual(null)` 必须是同一个字符串。 */
@@ -193,7 +214,10 @@ function columnsOf(stocks: ScreeningStockEvaluation[]): ResultColumn[] {
       if (seen.has(outcome.path)) continue;
       seen.set(outcome.path, {
         path: outcome.path,
-        label: outcome.label,
+        // 后端标签是 `净资产收益率 >= 15%`，这里统一成 `≥`：
+        // 表头必须和上面「AI 理解的筛选条件」用的是同一套写法，
+        // 否则同一屏里同一个条件看起来像两个。
+        label: displayConditionLabel(outcome.label),
         field: outcome.field,
       });
     }
@@ -331,4 +355,23 @@ export function describeResultState(result: ScreeningRunResult): ResultStateView
 /** 数据不足（有行情但指标不全）的标的。它们进过判断，但结论不完全可信。 */
 export function insufficientStocks(result: ScreeningRunResult): ScreeningStockEvaluation[] {
   return result.failed_stocks.filter((stock) => stock.data_status === "insufficient");
+}
+
+/** 结果区里那个「下一步该干什么」的动作。 */
+export type ResultNextStep = "edit" | "retry";
+
+/**
+ * 0 结果时，下一步该突出哪个按钮。
+ *
+ * 两种「没有结果」的正确下一步是相反的：
+ *
+ * - `empty`（确实判断过，只是都不满足）→ **改条件**才是出路，重试一百次也一样；
+ * - `degraded`（数据根本没拿到）→ 改条件没有用，**重试 / 换股票池**才对。
+ *
+ * 两者用同样的按钮权重，用户很容易点错方向。有命中（`ok`）时不突出任何一个。
+ */
+export function resultNextStep(kind: ResultStateKind): ResultNextStep | null {
+  if (kind === "empty") return "edit";
+  if (kind === "degraded") return "retry";
+  return null;
 }

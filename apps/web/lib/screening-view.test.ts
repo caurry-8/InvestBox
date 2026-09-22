@@ -34,8 +34,10 @@ import {
   describeResultState,
   EXAMPLE_PROMPTS,
   insufficientStocks,
+  logicHint,
   matchedTable,
   NO_DATA_TEXT,
+  resultNextStep,
   simplifyRule,
   UNCATEGORIZED_LABEL,
 } from "./screening-view";
@@ -465,9 +467,11 @@ describe("buildResultTable", () => {
       stock("贵州茅台", "600519.SH", { passed: true, actuals: [18.2, 24.1, null] }),
     ]);
 
+    // 后端的 `ROE >= 15%` 在这里被统一成 `≥`：
+    // 表头必须和上面「AI 理解的筛选条件」用同一套写法
     assert.deepEqual(
       table.columns.map((column) => column.label),
-      ["ROE >= 15%", "PE < 30倍", "MA20 > MA60"],
+      ["ROE ≥ 15%", "PE < 30倍", "MA20 > MA60"],
     );
     assert.deepEqual(
       table.columns.map((column) => column.field),
@@ -703,5 +707,90 @@ describe("insufficientStocks / DATA_STATUS_LABELS", () => {
     assert.notEqual(DATA_STATUS_LABELS.insufficient, DATA_STATUS_LABELS.unavailable);
     assert.equal(DATA_STATUS_LABELS.insufficient, "数据不足");
     assert.equal(DATA_STATUS_LABELS.unavailable, "数据不可用");
+  });
+});
+
+/* ============================================================ 逻辑说明 */
+
+describe("logicHint", () => {
+  it("没有子分组时只说顶层逻辑", () => {
+    const flat = describeRule(MIXED_RULE, FIELDS);
+
+    assert.equal(logicHint(flat), "需要同时满足全部条件。");
+  });
+
+  it("顶层是「或」时说「满足任意一条」", () => {
+    const anyOf = describeRule(
+      { logic: "or", conditions: [MIXED_RULE.conditions[0], MIXED_RULE.conditions[1]] },
+      FIELDS,
+    );
+
+    assert.equal(logicHint(anyOf), "满足任意一条即入选。");
+  });
+
+  it("有子分组时不能只说「需要同时满足全部条件」——那会把「A 且（B 或 C）」读成「A 且 B 且 C」", () => {
+    // 这就是页面上第一条示例（「找 ROE 高、估值合理的股票」）的真实结构
+    const nested = describeRule(
+      {
+        logic: "and",
+        conditions: [
+          { field: "roe", operator: ">=", value: 15 },
+          {
+            logic: "or",
+            conditions: [
+              { field: "pe", operator: "<=", value: 30 },
+              { field: "pb", operator: "<=", value: 4 },
+            ],
+          },
+        ],
+      },
+      FIELDS,
+    );
+
+    const hint = logicHint(nested);
+    assert.match(hint, /子分组按组内自己的逻辑判断/);
+    assert.match(hint, /缩进/);
+    assert.doesNotMatch(hint, /需要同时满足全部条件/);
+    // 前面已经有一个加粗的「且」，这里不重复顶层逻辑
+    assert.doesNotMatch(hint, /顶层/);
+  });
+
+  it("顶级是「或」但里面有分组时，同样交给子分组说明", () => {
+    const nested = describeRule(
+      {
+        logic: "or",
+        conditions: [
+          { field: "roe", operator: ">=", value: 15 },
+          { logic: "and", conditions: [MIXED_RULE.conditions[1], MIXED_RULE.conditions[2]] },
+        ],
+      },
+      FIELDS,
+    );
+
+    assert.match(logicHint(nested), /子分组按组内自己的逻辑判断/);
+  });
+
+  it("没有条件可讲时返回空串", () => {
+    assert.equal(logicHint(null), "");
+  });
+});
+
+/* ============================================================ 下一步动作 */
+
+describe("resultNextStep", () => {
+  it("0 命中 → 改条件（这时重试一百次也是同样的结果）", () => {
+    assert.equal(resultNextStep("empty"), "edit");
+  });
+
+  it("数据根本没拿到 → 重试 / 换股票池（这时改条件没有用）", () => {
+    assert.equal(resultNextStep("degraded"), "retry");
+  });
+
+  it("有命中时不突出任何一个动作", () => {
+    assert.equal(resultNextStep("ok"), null);
+  });
+
+  it("两种「没有结果」给出的下一步是相反的，不能混", () => {
+    assert.notEqual(resultNextStep("empty"), resultNextStep("degraded"));
   });
 });

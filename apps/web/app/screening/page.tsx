@@ -9,7 +9,7 @@ import styles from "../page.module.css";
 
 export const metadata: Metadata = {
   title: "智能选股 · InvestBox",
-  description: "用一句话描述你想找什么样的股票：AI 只负责理解，你确认后由确定性引擎执行筛选",
+  description: "用一句话描述你想找什么样的股票：AI 只负责理解，你确认后由固定规则执行筛选",
 };
 
 /**
@@ -33,8 +33,8 @@ export default function ScreeningPage() {
           <span className={styles.badge}>{PHASE}</span>
           <h1 className={styles.title}>智能选股</h1>
           <p className={styles.subtitle}>
-            用一句话描述你想找什么样的股票。AI 只负责把话翻译成结构化条件，
-            你确认之后，才由确定性引擎去算 —— 模型不参与判断哪只股票入选。
+            用一句话描述你想找什么样的股票。AI 只负责把话翻译成明确的筛选条件，
+            你确认之后才开始计算 —— 哪只股票入选由固定规则算出，不是模型说了算。
           </p>
         </header>
 

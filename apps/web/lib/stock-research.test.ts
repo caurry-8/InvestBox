@@ -582,6 +582,8 @@ describe("CSS Module 类名完整性", () => {
   const pairs: [string, string][] = [
     ["components/stock-research.tsx", "components/stock-research.module.css"],
     ["components/stock-search.tsx", "components/stock-search.module.css"],
+    // 选股页是产品主页面，类名同样不能写错
+    ["components/screening-builder.tsx", "components/screening-builder.module.css"],
   ];
 
   for (const [componentPath, cssPath] of pairs) {

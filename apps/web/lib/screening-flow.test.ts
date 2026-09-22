@@ -29,16 +29,20 @@ import {
   describeParseError,
   describeRule,
   describeRunError,
+  displayConditionLabel,
   flowStatusLabel,
   formatActual,
   initialFlowState,
   isBusy,
   needsConfirmation,
+  operatorLabel,
   PARSE_MISS_MESSAGE,
   requestParse,
   resultSummaryLines,
   runRule,
   screeningFlowReducer,
+  UNIVERSE_LABELS,
+  UNIVERSE_SHORT_LABELS,
   type FetchLike,
   type ScreeningFlowAction,
   type ScreeningFlowState,
@@ -372,7 +376,7 @@ describe("screeningFlowReducer", () => {
       { type: "parse_succeeded", text: "A", result: parseOk() },
     );
 
-    const running = apply(parsed, { type: "run_started" });
+    const running = apply(parsed, { type: "run_started", source: "parse" });
 
     assert.equal(running.status, "running");
     assert.equal(isBusy(running), true);
@@ -501,22 +505,22 @@ describe("flowStatusLabel", () => {
     assert.equal(flowStatusLabel(initialFlowState), "等待输入");
 
     const parsing = apply(initialFlowState, { type: "parse_started" });
-    assert.equal(flowStatusLabel(parsing), "解析中");
+    assert.equal(flowStatusLabel(parsing), "正在理解你的条件");
   });
 
-  it("解析成功且识别到条件时是「待确认」", () => {
+  it("解析成功且识别到条件时是「需要你确认」", () => {
     const state = apply(
       initialFlowState,
       { type: "text_changed", text: "A" },
       { type: "parse_succeeded", text: "A", result: parseOk() },
     );
 
-    assert.equal(flowStatusLabel(state), "待确认");
+    assert.equal(flowStatusLabel(state), "需要你确认");
   });
 
   it("解析成功但什么都没识别出来时单独说明", () => {
     // 此时界面上既没有条件可看、也没有东西可确认，
-    // 只说「待确认」会让用户对着空白区域发愣
+    // 只说「需要你确认」会让用户对着空白区域发愣
     const state = apply(
       initialFlowState,
       { type: "text_changed", text: "A" },
@@ -527,7 +531,10 @@ describe("flowStatusLabel", () => {
   });
 
   it("执行中 / 成功 / 出错都有文案", () => {
-    assert.equal(flowStatusLabel(apply(initialFlowState, { type: "run_started" })), "筛选中");
+    assert.equal(
+      flowStatusLabel(apply(initialFlowState, { type: "run_started", source: "parse" })),
+      "筛选中",
+    );
     assert.equal(
       flowStatusLabel(apply(initialFlowState, { type: "run_succeeded", result: runResult() })),
       "已完成",
@@ -583,7 +590,9 @@ describe("requestParse", () => {
 
     assert.equal(outcome.kind, "error");
     assert.equal(outcome.kind === "error" && outcome.code, null);
-    assert.match(outcome.kind === "error" ? outcome.title : "", /无法连接后端 API/);
+    // 面向用户的一句话里不出现「后端 / API」这类实现口径的词
+    assert.match(outcome.kind === "error" ? outcome.title : "", /连不上筛选服务/);
+    assert.doesNotMatch(outcome.kind === "error" ? outcome.title : "", /API|后端/);
   });
 
   it("4xx 时把错误码映射成人类可读标题", async () => {
@@ -679,7 +688,7 @@ describe("runRule", () => {
     const outcome = await runRule(failing, SAMPLE_RULE, { baseUrl: BASE_URL, universe: "mock" });
 
     assert.equal(outcome.kind, "error");
-    assert.match(outcome.kind === "error" ? outcome.title : "", /无法连接后端 API/);
+    assert.match(outcome.kind === "error" ? outcome.title : "", /连不上筛选服务/);
   });
 });
 
@@ -963,7 +972,9 @@ describe("describeRunError", () => {
   });
 
   it("连不上时提示检查服务", () => {
-    assert.match(describeRunError(null, null, 0).title, /无法连接后端 API/);
+    const title = describeRunError(null, null, 0).title;
+    assert.match(title, /连不上筛选服务/);
+    assert.doesNotMatch(title, /API|后端/);
   });
 
   it("未知情况有兜底文案", () => {
@@ -1131,18 +1142,123 @@ describe("formatActual", () => {
   it("枚举取值本地化", () => {
     assert.equal(formatActual("golden_cross"), "金叉");
   });
+
+  it("趋势取值也要本地化 —— 结果表里显示 `rising` 等于把内部枚举丢给用户", () => {
+    assert.equal(formatActual("rising"), "上升");
+    assert.equal(formatActual("falling"), "下降");
+    assert.equal(formatActual("stable"), "稳定");
+  });
+
+  it("没有对应中文的字符串原样展示（不硬编一个猜测的翻译）", () => {
+    assert.equal(formatActual("SOME_NEW_TOKEN"), "SOME_NEW_TOKEN");
+  });
 });
 
 describe("resultSummaryLines", () => {
-  it("六个统计口径都在，且股票池用展示名", () => {
+  it("六个统计口径都在，且股票池用短展示名", () => {
     const lines = resultSummaryLines(runResult());
 
     assert.deepEqual(
       lines.map((line) => line.label),
       ["股票池", "股票总数", "参与计算", "数据不足", "数据不可用", "匹配数量"],
     );
-    assert.equal(lines[0].value, "A 股（技术 + 财务 + 估值）");
+    // 统计格子里用短名：完整的能力说明放在股票池下拉框里，
+    // 塞进格子会折成三行，把整排数字撑得高低不齐
+    assert.equal(lines[0].value, "A 股");
     assert.equal(lines[1].value, "56");
     assert.equal(lines[5].value, "2");
+  });
+
+  it("短展示名与下拉框里的完整展示名是两个映射，不要合并", () => {
+    assert.equal(UNIVERSE_LABELS.a_share, "A 股（技术 + 财务 + 估值）");
+    assert.equal(UNIVERSE_SHORT_LABELS.a_share, "A 股");
+    assert.notEqual(UNIVERSE_LABELS.mock, UNIVERSE_SHORT_LABELS.mock);
+  });
+
+  it("每个已登记的股票池都有短展示名（新增股票池时两个映射都要补）", () => {
+    for (const name of Object.keys(UNIVERSE_LABELS)) {
+      assert.equal(
+        typeof UNIVERSE_SHORT_LABELS[name],
+        "string",
+        `${name} 缺短展示名`,
+      );
+    }
+  });
+});
+
+describe("displayConditionLabel", () => {
+  it("把后端的 ASCII 比较符统一成数学符号", () => {
+    assert.equal(displayConditionLabel("净资产收益率 >= 15%"), "净资产收益率 ≥ 15%");
+    assert.equal(displayConditionLabel("市盈率 <= 30倍"), "市盈率 ≤ 30倍");
+  });
+
+  it("已经是符号的不重复替换", () => {
+    assert.equal(displayConditionLabel("净资产收益率 ≥ 15%"), "净资产收益率 ≥ 15%");
+  });
+
+  it("只动比较符，不改数值与文字", () => {
+    assert.equal(displayConditionLabel("MA20 > MA60"), "MA20 > MA60");
+    assert.equal(displayConditionLabel("股息率 >= 3%"), "股息率 ≥ 3%");
+  });
+});
+
+describe("operatorLabel", () => {
+  it("编辑器下拉框里的比较符与页面其余部分保持同一套写法", () => {
+    assert.equal(operatorLabel(">="), "≥");
+    assert.equal(operatorLabel("<="), "≤");
+    assert.equal(operatorLabel(">"), ">");
+    assert.equal(operatorLabel("="), "=");
+  });
+
+  it("rising / between 这类 operator 原样保留 —— 都映射成中文就分不清选项了", () => {
+    assert.equal(operatorLabel("rising"), "rising");
+    assert.equal(operatorLabel("falling"), "falling");
+    assert.equal(operatorLabel("stable"), "stable");
+    assert.equal(operatorLabel("between"), "between");
+  });
+
+  it("三个趋势 operator 的展示形式互不相同", () => {
+    const labels = ["rising", "falling", "stable"].map(operatorLabel);
+    assert.equal(new Set(labels).size, 3);
+  });
+});
+
+describe("runSource（结果用的是哪份规则）", () => {
+  it("初始没有结果，也就没有来源", () => {
+    assert.equal(initialFlowState.runSource, null);
+  });
+
+  it("确认并筛选 → parse", () => {
+    const state = apply(initialFlowState, { type: "run_started", source: "parse" });
+    assert.equal(state.runSource, "parse");
+  });
+
+  it("编辑器里重新筛选 → editor", () => {
+    const state = apply(initialFlowState, { type: "run_started", source: "editor" });
+    assert.equal(state.runSource, "editor");
+  });
+
+  it("成功之后来源还在（页面靠它判断要不要提示「结果用的是改过的条件」）", () => {
+    const state = apply(
+      initialFlowState,
+      { type: "run_started", source: "editor" },
+      { type: "run_succeeded", result: runResult() },
+    );
+    assert.equal(state.runSource, "editor");
+  });
+
+  it("执行失败时来源被清掉（结果都没了，来源无从谈起）", () => {
+    const state = apply(
+      initialFlowState,
+      { type: "run_started", source: "editor" },
+      {
+        type: "run_failed",
+        title: "x",
+        detail: "",
+        code: null,
+        issues: [],
+      },
+    );
+    assert.equal(state.runSource, null);
   });
 });

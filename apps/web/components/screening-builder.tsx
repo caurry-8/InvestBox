@@ -21,16 +21,19 @@ import {
   confirmAndRun,
   DEFAULT_UNIVERSE,
   describeRule,
+  displayConditionLabel,
   flowStatusLabel,
   initialFlowState,
   isBusy,
   needsConfirmation,
+  operatorLabel,
   PARSE_MISS_MESSAGE,
   requestParse,
   resultSummaryLines,
   runRule,
   screeningFlowReducer,
   UNIVERSE_LABELS,
+  UNIVERSE_SHORT_LABELS,
   type RunOutcome,
 } from "@/lib/screening-flow";
 import {
@@ -39,8 +42,10 @@ import {
   describeResultState,
   EXAMPLE_PROMPTS,
   insufficientStocks,
+  logicHint,
   matchedTable,
   NO_DATA_TEXT,
+  resultNextStep,
   simplifyRule,
 } from "@/lib/screening-view";
 
@@ -70,6 +75,10 @@ const fetchImpl = (input: string, init?: RequestInit): Promise<Response> => fetc
  *
  * 安全约束一个字都没动：`canRun` 仍然是「不确认就不执行」的唯一保证，
  * 「确认并筛选」直接复用 `parseResult.rule`，**不会**再问一次模型。
+ *
+ * Phase 4.3 的验收只动了「说给用户听的那一层」：把实现口径的词
+ * （解析器 / 后端 / universe 标识）换成用户话、把三种结果状态在视觉上真正分开、
+ * 让「当前结果用的是哪份规则」说得清楚。判定逻辑与请求路径没有变化。
  */
 export function ScreeningBuilder() {
   const [meta, setMeta] = useState<ScreeningFieldsResponse | null>(null);
@@ -134,7 +143,7 @@ export function ScreeningBuilder() {
         }
       } catch {
         if (!cancelled) {
-          setMetaError(`无法连接后端 API（${API_BASE_URL}），请确认服务已启动。`);
+          setMetaError("暂时连不上筛选服务，条件编辑器需要服务启动后才能用。");
         }
       }
     })();
@@ -180,12 +189,14 @@ export function ScreeningBuilder() {
         type: "parse_failed",
         text: flow.text,
         title: "请先描述你的筛选条件。",
-        detail: "例如：ROE 大于 15，PE 低于 30，同时 MA20 高于 MA60。",
+        detail: "例如：ROE 大于 15，PE 低于 30。",
         code: null,
       });
       return;
     }
 
+    // 上一次「修改条件」留下的提示是针对上一份规则的，重新理解之后就不成立了
+    setEditorNotice(null);
     dispatch({ type: "parse_started" });
 
     // 用 mock 词表还是真实 LLM 完全由服务端的 SCREENING_PARSER 决定，
@@ -218,7 +229,7 @@ export function ScreeningBuilder() {
 
     try {
       // 先进入 running：按钮变「筛选中…」并被 `busy` 禁用
-      dispatch({ type: "run_started" });
+      dispatch({ type: "run_started", source: "parse" });
       applyRunOutcome(await confirmAndRun(fetchImpl, flow, { baseUrl: API_BASE_URL, universe }));
     } finally {
       inFlight.current = false;
@@ -317,7 +328,7 @@ export function ScreeningBuilder() {
     }
 
     setEditorNotice(null);
-    dispatch({ type: "run_started" });
+    dispatch({ type: "run_started", source: "editor" });
     applyRunOutcome(
       await runRule(fetchImpl, buildRule(drafts), { baseUrl: API_BASE_URL, universe }),
     );
@@ -339,6 +350,18 @@ export function ScreeningBuilder() {
   const table = useMemo(() => (result ? matchedTable(result) : null), [result]);
   const resultState = useMemo(() => (result ? describeResultState(result) : null), [result]);
   const insufficient = useMemo(() => (result ? insufficientStocks(result) : []), [result]);
+
+  /** 「逻辑关系」那句话的后半句（含子分组时不能只说顶层逻辑） */
+  const logicNote = useMemo(() => logicHint(description), [description]);
+
+  /** 0 结果时该突出哪个按钮；有命中时为 null（两个都是次要动作） */
+  const nextStep = resultState ? resultNextStep(resultState.kind) : null;
+
+  /**
+   * 结果算出来了，但用的不是上面那份 AI 理解 —— 用户在编辑器里改过条件。
+   * 此时两处的阈值本来就不一样，必须说出来。
+   */
+  const editedBeforeRun = flow.runSource === "editor" && parsed !== null && result !== null;
 
   const dataSource: ScreeningDataSourceInfo | null =
     result?.data_source ?? meta?.data_source ?? null;
@@ -367,10 +390,6 @@ export function ScreeningBuilder() {
             {flowStatusLabel(flow)}
           </span>
         </div>
-        <p className={styles.heroLead}>
-          用一句话描述就行。系统只负责把它翻译成明确的筛选条件，再由确定性引擎计算 ——
-          模型不参与判断哪只股票入选。
-        </p>
 
         <textarea
           className={`${styles.input} ${styles.textarea} ${styles.heroInput}`}
@@ -385,7 +404,7 @@ export function ScreeningBuilder() {
           }}
           aria-label="自然语言筛选描述"
           rows={2}
-          placeholder="例如：ROE 大于 15，PE 低于 30，同时 MA20 高于 MA60"
+          placeholder="例如：ROE 大于 15，PE 低于 30"
         />
 
         <div className={styles.examples} data-testid="screening-examples">
@@ -410,7 +429,7 @@ export function ScreeningBuilder() {
             disabled={flow.status === "parsing"}
             data-testid="screening-parse-submit"
           >
-            <span>{flow.status === "parsing" ? "解析中…" : "解析筛选条件"}</span>
+            <span>{flow.status === "parsing" ? "正在理解你的条件…" : "解析筛选条件"}</span>
           </button>
 
           <label className={styles.inlineField}>
@@ -463,7 +482,6 @@ export function ScreeningBuilder() {
         >
           <div className={styles.heroHead}>
             <h2 className={styles.heroTitle}>AI 理解的筛选条件</h2>
-            <span className={styles.parserBadge}>解析器：{parsed.parser}</span>
           </div>
 
           {description ? (
@@ -522,9 +540,7 @@ export function ScreeningBuilder() {
 
               <p className={styles.logicLine}>
                 逻辑关系：<strong>{description.logic}</strong>
-                <span className={styles.logicHint}>
-                  （{description.logic === "或" ? "满足任意一条即入选" : "需要同时满足全部条件"}）
-                </span>
+                <span className={styles.logicHint}>{logicNote}</span>
               </p>
             </>
           ) : (
@@ -546,7 +562,7 @@ export function ScreeningBuilder() {
                 <li key={`${item.phrase}-${item.applied_as}`} className={styles.interpretation}>
                   <div className={styles.interpretationHead}>
                     <span>你说的是「{item.phrase}」</span>
-                    <span>→ {item.applied_as}</span>
+                    <span>→ {displayConditionLabel(item.applied_as)}</span>
                     <span
                       className={item.requires_confirmation ? styles.badgeConfirm : styles.badgeLiteral}
                     >
@@ -569,10 +585,17 @@ export function ScreeningBuilder() {
 
           {description ? (
             <>
+              {editedBeforeRun ? (
+                <p className={styles.notice} data-testid="screening-edited-notice">
+                  你在下面的条件编辑器里改过条件，这次结果用的是<strong>修改后</strong>的条件
+                  （见结果表表头）；上面这份是这句话最初被理解成的样子。
+                </p>
+              ) : null}
+
               {needsConfirmation(flow) ? (
                 <p className={styles.confirmHint} data-testid="screening-confirm-hint">
-                  以上是 AI 的理解结果，<strong>还没有执行任何筛选</strong>。
-                  确认无误后再点「确认并筛选」；需要改的话点「修改条件」。
+                  以上是 AI 对这句话的理解，<strong>还没有执行任何筛选</strong>。
+                  如果少了你想说的条件，点「修改条件」手动补上；确认无误再点「确认并筛选」。
                 </p>
               ) : null}
 
@@ -602,11 +625,25 @@ export function ScreeningBuilder() {
 
       {/* ============================================ 3. 结果区（执行后成为页面主体） */}
       {result && resultState && table ? (
-        <section className={styles.hero} data-testid="screening-result" ref={resultRef}>
+        <section
+          className={styles.hero}
+          data-testid="screening-result"
+          ref={resultRef}
+          aria-busy={flow.status === "running"}
+        >
           <div className={styles.heroHead}>
             <h2 className={styles.heroTitle}>筛选结果</h2>
-            <span className={styles.parserBadge}>{result.universe}</span>
+            <span className={styles.parserBadge}>
+              {UNIVERSE_SHORT_LABELS[result.universe] ?? result.universe}
+            </span>
           </div>
+
+          {/* 重新筛选期间旧结果还在屏幕上，必须说清楚它是不是新的 */}
+          {flow.status === "running" ? (
+            <p className={styles.runningNote} data-testid="screening-result-stale">
+              正在按新条件重新筛选，下面是上一次的结果…
+            </p>
+          ) : null}
 
           <div
             className={`${styles.banner} ${styles[`banner_${resultState.kind}`]}`}
@@ -693,7 +730,7 @@ export function ScreeningBuilder() {
               </div>
               <p className={styles.tableLegend}>
                 表头就是筛选条件（与上方「AI 理解的筛选条件」一一对应），
-                单元格是后端算出的实际值。{`${NO_DATA_TEXT} 表示该标的没有这个值，缺失部分按不满足处理。`}
+                单元格是系统算出的实际值。{`${NO_DATA_TEXT} 表示该标的没有这个值，缺失部分按不满足处理。`}
               </p>
             </>
           ) : null}
@@ -704,7 +741,7 @@ export function ScreeningBuilder() {
               <ul className={styles.statistics}>
                 {result.rule_statistics.map((stat) => (
                   <li key={stat.path} className={styles.statRow}>
-                    <span>{stat.label}</span>
+                    <span>{displayConditionLabel(stat.label)}</span>
                     <span className={styles.statCounts}>
                       通过 {stat.passed_count} / 不通过 {stat.failed_count}
                     </span>
@@ -719,8 +756,9 @@ export function ScreeningBuilder() {
             <div className={styles.disclosureBody}>
               {dataSource ? (
                 <p className={styles.note} data-testid="screening-data-source">
-                  数据来源：{dataSource.provider}（{dataSource.kind}，
-                  {dataSource.is_live ? "真实数据" : "非实时 / 样本数据"}）—— {dataSource.message}
+                  数据来源：{dataSource.provider}
+                  {dataSource.is_live ? "（实时数据）" : "（非实时 / 样本数据）"}——{" "}
+                  {dataSource.message}
                 </p>
               ) : null}
 
@@ -757,20 +795,20 @@ export function ScreeningBuilder() {
           <div className={styles.actions}>
             <button
               type="button"
-              className={styles.button}
+              className={`${styles.button} ${nextStep === "edit" ? styles.primary : ""}`}
               onClick={handleEditConditions}
               data-testid="screening-edit-conditions-from-result"
             >
-              修改条件
+              <span>修改条件</span>
             </button>
             {canRun(flow) ? (
               <button
                 type="button"
-                className={styles.button}
+                className={`${styles.button} ${nextStep === "retry" ? styles.primary : ""}`}
                 onClick={() => void handleConfirmRun()}
                 disabled={busy}
               >
-                用原条件再筛一次
+                <span>用原条件再筛一次</span>
               </button>
             ) : null}
           </div>
@@ -840,7 +878,7 @@ export function ScreeningBuilder() {
                     >
                       {allowedOperators.map((operator) => (
                         <option key={operator} value={operator}>
-                          {operator}
+                          {operatorLabel(operator)}
                         </option>
                       ))}
                     </select>

@@ -47,6 +47,18 @@ export const UNIVERSE_LABELS: Record<string, string> = {
   a_share: "A 股（技术 + 财务 + 估值）",
 };
 
+/**
+ * 统计格子里用的**短**展示名。
+ *
+ * `UNIVERSE_LABELS` 那句话在股票池下拉框里是有意义的（用户在那里挑能力），
+ * 但塞进统计格子会折成三行，把整排数字的高低撑得参差不齐。
+ * 所以那里只留最必要的部分。
+ */
+export const UNIVERSE_SHORT_LABELS: Record<string, string> = {
+  mock: "模拟指标",
+  a_share: "A 股",
+};
+
 /** 注入用的 fetch 签名，测试可以传一个只记录调用的假实现。 */
 export type FetchLike = (input: string, init?: RequestInit) => Promise<Response>;
 
@@ -61,6 +73,18 @@ export type ScreeningFlowStatus =
   | "success"
   | "error";
 
+/**
+ * 这次执行用的是哪份规则。
+ *
+ * - `parse`：用户在 AI 理解区点「确认并筛选」，跑的就是解析出来的那份规则；
+ * - `editor`：用户在条件编辑器里改过条件再跑。
+ *
+ * 两者可以**不一致**（改完阈值再跑是正常操作）。页面必须能说出当前结果
+ * 是哪一份规则跑出来的，否则「AI 理解区写着 15%、结果却是按 12% 算的」
+ * 会变成一份自相矛盾的页面。
+ */
+export type RunSource = "parse" | "editor";
+
 export interface ScreeningFlowState {
   status: ScreeningFlowStatus;
   /** 输入框里的当前文本 */
@@ -69,6 +93,8 @@ export interface ScreeningFlowState {
   parsedText: string | null;
   parseResult: ScreeningParseResult | null;
   result: ScreeningRunResult | null;
+  /** 当前 `result` 是哪份规则跑出来的；没有结果时为 null */
+  runSource: RunSource | null;
   /** 面向用户的一句话错误，已经过 `describeParseError` / `describeRunError` 处理 */
   error: string | null;
   /** 错误明细（后端 message），可能为空 */
@@ -85,6 +111,7 @@ export const initialFlowState: ScreeningFlowState = {
   parsedText: null,
   parseResult: null,
   result: null,
+  runSource: null,
   error: null,
   errorDetail: null,
   errorCode: null,
@@ -97,7 +124,7 @@ export type ScreeningFlowAction =
   | { type: "parse_started" }
   | { type: "parse_succeeded"; text: string; result: ScreeningParseResult }
   | { type: "parse_failed"; text: string; title: string; detail: string; code: string | null }
-  | { type: "run_started" }
+  | { type: "run_started"; source: RunSource }
   | { type: "run_succeeded"; result: ScreeningRunResult }
   | { type: "run_failed"; title: string; detail: string; code: string | null; issues: ScreeningIssue[] }
   | { type: "dismiss_error" };
@@ -114,6 +141,10 @@ export type ScreeningFlowAction =
  *
  * 已经跑出来的 `result` 在改输入时**保留**：它对应的是上一次显式执行，
  * 不会因为用户又打了几个字就凭空消失。
+ *
+ * 3. **结果带着「它是哪份规则跑出来的」**（`runSource`）。AI 理解区和结果区
+ *    同时可见，如果用户改过条件再跑，两处显示的阈值本来就会不同 ——
+ *    页面得说得出这个差异，否则就是自相矛盾。
  */
 export function screeningFlowReducer(
   state: ScreeningFlowState,
@@ -181,6 +212,7 @@ export function screeningFlowReducer(
       return {
         ...state,
         status: "running",
+        runSource: action.source,
         error: null,
         errorDetail: null,
         errorCode: null,
@@ -203,6 +235,7 @@ export function screeningFlowReducer(
         ...state,
         status: "error",
         result: null,
+        runSource: null,
         error: action.title,
         errorDetail: action.detail,
         errorCode: action.code,
@@ -254,11 +287,16 @@ export function needsConfirmation(state: ScreeningFlowState): boolean {
   return state.status === "needs_confirmation" && canRun(state);
 }
 
-/** 阶段徽标文案。 */
+/**
+ * 阶段徽标文案。
+ *
+ * 刻意不用「解析中 / 待确认」这类实现口径的词 —— 徽标是用户在页面上
+ * 唯一一处「现在到哪一步了」的提示，说人话比说准确更重要。
+ */
 const STATUS_LABELS: Record<ScreeningFlowStatus, string> = {
   idle: "等待输入",
-  parsing: "解析中",
-  needs_confirmation: "待确认",
+  parsing: "正在理解你的条件",
+  needs_confirmation: "需要你确认",
   running: "筛选中",
   success: "已完成",
   error: "出错",
@@ -345,7 +383,7 @@ export function describeRunError(
     return { title: "筛选条件不合法，请检查后重试。", detail };
   }
   if (status === 0) {
-    return { title: "无法连接后端 API，请确认服务已启动。", detail: "" };
+    return { title: "暂时连不上筛选服务，请确认服务已启动后再试一次。", detail: "" };
   }
   return { title: "筛选执行失败，请稍后重试。", detail };
 }
@@ -418,7 +456,7 @@ export async function requestParse(
     return {
       kind: "error",
       text,
-      title: `无法连接后端 API（${options.baseUrl}），请确认服务已启动。`,
+      title: "暂时连不上筛选服务，请确认服务已启动后再试一次。",
       detail: "",
       code: null,
     };
@@ -457,7 +495,7 @@ export async function runRule(
   } catch {
     return {
       kind: "error",
-      title: `无法连接后端 API（${options.baseUrl}），请确认服务已启动。`,
+      title: "暂时连不上筛选服务，请确认服务已启动后再试一次。",
       detail: "",
       code: null,
       issues: [],
@@ -525,7 +563,28 @@ const ENUM_LABELS: Record<string, string> = {
   golden_cross: "金叉",
   death_cross: "死叉",
   none: "未交叉",
+  // 趋势字段的取值。结果表里出现的是后端算出的 `actual`，
+  // 直接展示 `rising` 等于把内部枚举丢给用户看。
+  rising: "上升",
+  falling: "下降",
+  stable: "稳定",
 };
+
+/**
+ * 比较符的展示形式。
+ *
+ * 只做「`>=` → `≥`」这一层等价替换，**不**把 `rising` 这类 operator 也映射成
+ * 中文词 —— 编辑器下拉框要靠 option 的取值区分选项，三个都显示成「处于」
+ * 就没人分得清哪个是哪个了。
+ */
+const COMPARISON_LABELS: Record<string, string> = {
+  ">=": "≥",
+  "<=": "≤",
+};
+
+export function operatorLabel(operator: string): string {
+  return COMPARISON_LABELS[operator] ?? operator;
+}
 
 const LOGIC_LABELS: Record<string, string> = {
   and: "且",
@@ -675,10 +734,21 @@ export function formatActual(actual: number | string | null): string {
   return String(actual);
 }
 
+/**
+ * 把后端给的条件标签里的比较符统一成数学符号。
+ *
+ * 后端 `format_condition_label` 产出的是 `净资产收益率 >= 15%`，
+ * 而页面上别处（AI 理解区）用的是 `≥`。同一屏出现两种写法读起来像两个条件，
+ * 所以这里只做**展示层**的符号统一，不改 `label` 本身携带的信息。
+ */
+export function displayConditionLabel(label: string): string {
+  return label.replace(/>=/g, "≥").replace(/<=/g, "≤");
+}
+
 /** 结果区顶部的统计口径。刻意把「没数据」与「不符合条件」分开。 */
 export function resultSummaryLines(result: ScreeningRunResult): { label: string; value: string }[] {
   return [
-    { label: "股票池", value: UNIVERSE_LABELS[result.universe] ?? result.universe },
+    { label: "股票池", value: UNIVERSE_SHORT_LABELS[result.universe] ?? result.universe },
     { label: "股票总数", value: String(result.universe_size) },
     { label: "参与计算", value: String(result.evaluated_count) },
     { label: "数据不足", value: String(result.skipped_count) },
