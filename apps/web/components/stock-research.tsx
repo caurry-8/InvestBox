@@ -148,7 +148,7 @@ export function StockResearch({ symbol }: { symbol: string }) {
             重试
           </button>
           <Link className={styles.link} href="/">
-            ← 返回股票搜索
+            ← 返回首页
           </Link>
         </div>
       </div>
@@ -381,7 +381,7 @@ export function StockResearch({ symbol }: { symbol: string }) {
 
       <footer className={styles.actions}>
         <Link className={styles.link} href="/">
-          ← 返回股票搜索
+          ← 返回首页
         </Link>
         <Link className={styles.link} href="/screening">
           前往智能选股 →

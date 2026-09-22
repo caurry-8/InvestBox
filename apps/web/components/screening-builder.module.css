@@ -544,6 +544,24 @@
   opacity: 0.8;
 }
 
+/* 当前是本地演示数据时贴在结果区上方的提示 —— 必须显眼，绝不能被「正常结果」混过去 */
+.demoNotice {
+  margin: 0;
+  padding: 10px 14px;
+  border-radius: 10px;
+  border: 1px solid color-mix(in srgb, #ef9f27 50%, transparent);
+  background: color-mix(in srgb, #ef9f27 10%, transparent);
+  color: color-mix(in srgb, currentColor 100%, transparent);
+  font-size: 13px;
+  line-height: 1.7;
+}
+
+.demoNotice strong {
+  color: #b76a13;
+  font-weight: 600;
+  margin-right: 4px;
+}
+
 /* ---------------------------------------------------------------- 统计 */
 
 .summaryGrid {

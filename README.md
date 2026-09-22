@@ -1,36 +1,100 @@
 # InvestBox
 
-AI 股票研究与智能选股平台。
+**A 股全市场智能选股工具。**
 
-- **当前阶段：Phase 4.2 — 智能选股核心体验（`/screening` 是产品主页面）。**
-- **当前市场：仅 A 股（CN）**，港股 / 美股为后续扩展预留（数据模型已支持）。
-- **核心方向**：智能选股（自然语言 → 结构化条件 → 确定性执行）。
+- 用一句话告诉它你想找什么样的股票，AI 只负责把话翻译成明确的筛选条件，
+- 你确认之后，由确定性引擎逐只计算 —— 哪只股票入选由规则说了算，不是模型说了算。
+- 条件可以直接改，改完点「重新筛选」就重新跑一遍，不再过一遍模型。
 
-> ⚠️ **数据源状态**
-> - 股票基础信息：真实数据源（Tushare）尚未连接，当前使用本地样本数据（56 只）。
-> - 日线行情：真实行情源尚未连接，当前使用**人工生成的样本行情**（5 只 × 30 个交易日）。
-> - 财务数据：真实财务源尚未连接，当前使用**人工编造的样本财务数据**（5 只，同一报告期）。
-> 估值数据：真实估值源尚未连接，当前使用**人工编造的样本估值数据**（5 只，同一交易日）。
-> - `universe=mock`：**人工编造的模拟数据**（16 只），既不是真实财务数据，也不是实时行情。
+> **V1 范围**：自然语言 → 解析 → 确认 → 执行 → 结果 → 改条件再筛。这条闭环是 V1 的全部。
+> **不做的事**：评分、排名、涨跌预测、买卖建议、回测、新闻、自选股、模拟交易、券商接口、
+> 单股研究新功能。每一项都明确写在「刻意不做」的边界里。
+> **支持的市场**：当前仅 A 股。港股 / 美股模型已预留，但本阶段不在 V1 范围内。
+
+## 当前能力
+
+`/screening` 一条自然语言（如「找 ROE 超过 15%、PE 小于 30 的股票」）就能跑出一份筛选结果，
+涵盖基本面、估值、行情、技术四类条件：
+
+| 分组 | 字段 |
+| --- | --- |
+| **财务** | 营收（`revenue`）、营收增速（`revenue_growth`）、净利润（`net_profit`）、净利润增速（`net_profit_growth`）、ROE（`roe`）、经营现金流（`operating_cash_flow`）、负债率（`debt_ratio`） |
+| **估值** | PE（`pe`）、PB（`pb`）、股息率（`dividend_yield`）、市值（`market_cap`） |
+| **行情** | 涨跌幅（`change_pct`）、换手率（`turnover_rate`）、量比（`volume_ratio`） |
+| **技术** | MA20、MA60、MA20 / MA60 趋势（`rising` / `falling` / `stable`）、MACD（DIF / DEA / Histogram）、MACD 金叉 / 死叉（`golden_cross` / `death_cross`）、RSI14、当日成交量（`volume`）、成交量均线（`volume_ma20`） |
+
+完整的当前可执行字段清单在 `GET /screening/fields`，`/screening/run` 响应里也有逐条说明。
+
+> **自然语言只是条件输入方式**。无论是手写的 JSON 规则，还是 AI 解析出来的规则，都走同一条
+> 确定性筛选引擎——计算结果完全一致。这条边界任何阶段都不动。
 >
-> 所有数据都会在接口响应里明确标记（`data_source.is_live` / `kind`），
-> 请勿用于任何投资决策。
->
-> `/screening/run` 现在有两个股票池（见下文「筛选股票池」）：
-> - `universe=mock`：有财务 / 估值模拟指标，**没有行情** → 技术条件会被明确拒绝
-> - `universe=a_share`：有行情算出的技术指标、真实财务数据与真实估值数据（三路能力）
->   → 财务 / 估值 / 技术三域条件都能正常执行；支撑位 / 压力位仍是 `UNSUPPORTED_CONDITION`
->
-> 技术指标**未做复权**（`price_basis = raw`）。
-> 两个股票池都没有的数据（支撑位 / 压力位）在校验阶段就被 `UNSUPPORTED_CONDITION` 拦下。
->
-> 单股研究页（`/stocks/{symbol}`）会同时呈现四类数据，并在页面底部**逐域**说明
-> 「哪些可用、哪些不可用、为什么」；缺数据的字段显示为「暂无数据」，
-> 不会用 0 顶替，也不会让整页打不开。
->
-> 自然语言解析默认走确定性词表（`SCREENING_PARSER=mock`，不调用任何大模型）；
-> 配置 `SCREENING_PARSER=llm` 后会调用 OpenAI 兼容的模型服务。
-> 无论哪种模式，**模型只产出筛选规则**，不参与筛选计算、不产生推荐或买卖建议。
+> 不做综合评分，不做趋势预测，不给买卖建议。某只股票入选，只因为你明确给出的条件
+> 它满足了，与涨跌预期无关。
+
+---
+
+## 数据来源与「无 Token 也能跑」
+
+V1 项目内置了一份**本地演示数据**（基础信息 56 只、行情 / 财务 / 估值 各 5 只），
+**没有 Tushare Token 也能立刻启动**：
+
+- `/screening` 首页能正常打开，例子可以直接点；
+- 自然语言 → 解析 → 确认 → 筛选 → 结果的整条闭环都可以走通；
+- 结果区上方会有**醒目的橙色提示**「当前为本地演示数据，仅用于功能体验」；
+- 接口响应的 `data_source.is_live` 全部为 `false`，`data_source.message` 里写明数据来源。
+
+> **重要**：本地演示数据是**人工编造的样本**，**只用于体验功能**。结果数量有限，
+> 不是完整、权威的股票筛选，不能作为投资依据。投资决策请使用真实数据。
+
+要切换到真实数据，只需要：
+
+```bash
+# services/analysis/.env
+STOCK_PROVIDER=tushare
+QUOTE_PROVIDER=tushare
+FINANCIAL_PROVIDER=tushare
+VALUATION_PROVIDER=tushare
+MARKET_PROVIDER=tushare
+TUSHARE_TOKEN=你的token
+```
+
+Token 只放在 `.env`（`.gitignore` 已覆盖），**不要提交到 git**。
+
+## 5 分钟跑起来
+
+```bash
+# 1. 装 Node 侧依赖（会自动构建 packages/shared）
+npm install
+
+# 2. 复制环境变量（全部用默认值即可，没有 Tushare Token 也能跑）
+cp .env.example .env
+cp apps/api/.env.example apps/api/.env
+cp apps/web/.env.example apps/web/.env
+cp services/analysis/.env.example services/analysis/.env
+
+# 3. 装 Python 依赖
+cd services/analysis
+python -m venv .venv
+# Windows (Git Bash)：source .venv/Scripts/activate
+# macOS / Linux：    source .venv/bin/activate
+pip install -r requirements-dev.txt
+cd ../..
+
+# 4. 分别在三个终端启动三个服务
+npm run dev:web                            # 前端        :3000
+npm run dev:api                            # API         :4000
+cd services/analysis && source .venv/Scripts/activate \
+  && uvicorn app.main:app --port 8000      # 分析服务    :8000
+```
+
+打开 <http://localhost:3000> 就能看到首页，**核心入口是「开始智能选股」** → <http://localhost:3000/screening>。
+
+> 前端依赖 API 服务，API 依赖分析服务。三个都起来才能执行筛选。
+> 没有 Tushare Token 时，`/screening/run` 会跑通整条闭环，但结果上方会**始终**
+> 显示橙色提示「当前为本地演示数据」—— 页面不会用 0 顶替，也不会把样本数据
+> 伪装成真实数据。
+
+详细命令、错误码、目录结构见下面各章节。
 
 ## 第一原则
 
@@ -41,14 +105,13 @@ AI 负责理解  →  把自然语言变成结构化筛选规则
 
 大模型**永远不参与**「某只股票是否进入结果」的判断。
 
-Phase 3.1 起自然语言解析可以走真实 LLM（`SCREENING_PARSER=llm`），
-但**边界没有任何松动**：模型只输出 Screening DSL，
-输出结果与用户手写规则走**同一个** `ScreeningValidator`，
+自然语言解析可以走真实 LLM（`SCREENING_PARSER=llm`），但**边界没有任何松动**：
+模型只输出 Screening DSL，输出结果与用户手写规则走**同一个** `ScreeningValidator`，
 执行仍然完全由确定性引擎完成。模型接触不到股票池、行情、财务或估值数据。
 
-Phase 3.2 补上另一条同样重要的边界：**解析 ≠ 执行**。
+另一条同样重要的边界：**解析 ≠ 执行**。
 解析成功只是把「我理解成了什么」摆给用户看，
-真正调用 `/screening/run` 必须由用户点「确认并执行」触发。
+真正调用 `/screening/run` 必须由用户点「确认并筛选」触发。
 
 技术指标同样如此：全部由确定性算法算出，不含任何模型成分。
 
@@ -375,16 +438,13 @@ InvestBox/
 
 ## 环境要求
 
-| 依赖 | 版本要求 | 本机状态 |
+| 依赖 | 版本要求 | 本机已验证 |
 | --- | --- | --- |
 | Node.js | >= 20.9 | ✅ v22.22.2 |
 | npm | >= 10 | ✅ 10.9.7 |
 | Python | >= 3.11 | ✅ 3.13.12 |
 | Git | 任意较新版本 | ✅ 2.55.0 |
-| Docker | 可选，仅用于起 PostgreSQL | ❌ 未安装 |
-| PostgreSQL / psql | 可选，尚未使用 | ❌ 未安装 |
-
-Docker 与 PostgreSQL 未安装**不影响**当前阶段运行，三个服务均可正常启动。
+| Tushare Token | 可选；**无 Token 时跑本地演示数据** | — |
 
 ---
 
@@ -1571,6 +1631,7 @@ group     := { logic: "and" | "or" | "not", conditions: [rule, ...] }
 | --- | --- | --- |
 | 财务 | `revenue` `revenue_growth` `net_profit` `net_profit_growth` `roe` `operating_cash_flow` `debt_ratio` | ✅ |
 | 估值 | `pe` `pb` `dividend_yield` `market_cap` | ✅ |
+| 行情 | `change_pct` `turnover_rate` `volume_ratio` | ✅ |
 | 财务趋势 | `revenue_trend` `net_profit_trend` `roe_trend` | ❌ 财务历史序列尚未落库 |
 | 技术（数值） | `ma20` `ma60` `macd_dif` `macd_dea` `macd` `rsi` `volume` `volume_ma20` | ✅ |
 | 技术（状态） | `ma20_trend` `ma60_trend` `macd_signal` | ✅ |
@@ -2130,6 +2191,8 @@ GET /stocks/{symbol}/research?days=120
 | 503 `SCREENING_DATA_UNAVAILABLE` | 股票池、行情源或财务源整体不可用（**不降级**） |
 | 503 `QUOTE_PROVIDER_NOT_CONFIGURED` | 行情源未配置（例如缺 `TUSHARE_TOKEN`） |
 | 503 `FINANCIAL_PROVIDER_NOT_CONFIGURED` | 财务源未配置（例如缺 `TUSHARE_TOKEN`） |
+| 503 `MARKET_PROVIDER_NOT_CONFIGURED` | 当日行情指标源未配置（涨跌幅 / 换手率 / 量比） |
+| 503 `VALUATION_PROVIDER_NOT_CONFIGURED` | 估值源未配置 |
 
 `POST /screening/parse` 的失败出口（仅 llm 模式会产生前两行）：
 

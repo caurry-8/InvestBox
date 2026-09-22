@@ -65,7 +65,7 @@ const nextId = createIdFactory();
 const fetchImpl = (input: string, init?: RequestInit): Promise<Response> => fetch(input, init);
 
 /**
- * 选股页（Phase 4.2 起是 InvestBox 的核心产品页）。
+ * 选股页 —— InvestBox 的核心产品页。
  *
  * 一句话概括这个页面在做什么：
  *
@@ -82,13 +82,9 @@ const fetchImpl = (input: string, init?: RequestInit): Promise<Response> => fetc
  * 安全约束一个字都没动：`canRun` 仍然是「不确认就不执行」的唯一保证，
  * 「确认并筛选」直接复用 `parseResult.rule`，**不会**再问一次模型。
  *
- * Phase 4.3 的验收只动了「说给用户听的那一层」：把实现口径的词
- * （解析器 / 后端 / universe 标识）换成用户话、把三种结果状态在视觉上真正分开、
- * 让「当前结果用的是哪份规则」说得清楚。判定逻辑与请求路径没有变化。
- *
- * Phase 5.1 起，AI 理解区里的数值条件**可以直接改**：改的是
- * `activeRule` 里那一个叶子（`parseResult` 一动不动），改完不自动跑，
- * 点了「重新筛选」才发一次 `/screening/run` —— 连着改几个条件也只跑一次。
+ * AI 理解区里的数值条件**可以直接改**：改的是 `activeRule` 里那一个叶子
+ * （`parseResult` 一动不动），改完不自动跑，点了「重新筛选」才发一次
+ * `/screening/run` —— 连着改几个条件也只跑一次。
  */
 export function ScreeningBuilder() {
   const [meta, setMeta] = useState<ScreeningFieldsResponse | null>(null);
@@ -421,7 +417,7 @@ export function ScreeningBuilder() {
   const groups = useMemo(() => conditionGroups(description), [description]);
 
   /**
-   * 本地 path 与后端实际执行的 path 的交叉校验（Phase 5.1 的安全网）。
+   * 本地 path 与后端实际执行的 path 的交叉校验（编辑安全网）。
    *
    * 「用户改的叶子 == 后端执行的叶子」这句话不能只靠约定自证：
    * `/screening/run` 会把每个叶子条件的 path 原样带回来，比一次就知道
@@ -859,6 +855,17 @@ export function ScreeningBuilder() {
           {flow.status === "running" ? (
             <p className={styles.runningNote} data-testid="screening-result-stale">
               正在按新条件重新筛选，下面是上一次的结果…
+            </p>
+          ) : null}
+
+          {dataSource && dataSource.is_live === false ? (
+            <p
+              className={styles.demoNotice}
+              data-testid="screening-demo-notice"
+              role="note"
+            >
+              <strong>当前为本地演示数据</strong>
+              ，仅用于功能体验。结果数量有限，不能作为投资依据。
             </p>
           ) : null}
 

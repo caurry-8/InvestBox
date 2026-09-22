@@ -129,9 +129,9 @@ async def list_screening_fields() -> dict[str, object]:
         "note": (
             "字段能否执行以 executable 为准，executable_kinds 列出当前可执行的 kind；"
             f"当前不可执行的字段：{unimplemented}（校验时返回 UNSUPPORTED_CONDITION）。"
-            "股票池的数据能力见 universes：universe=a_share 提供技术指标（由日线行情计算）"
-            "与真实财务数据，但没有估值数据；universe=mock 提供财务 / 估值模拟指标，"
-            "但没有行情。"
+            "股票池的数据能力见 universes：universe=a_share 提供技术 / 财务 / 估值 / 当日行情"
+            "（涨跌幅 / 换手率 / 量比）四路数据；universe=mock 提供财务 / 估值模拟指标，"
+            "没有行情与技术指标。"
             "用某个股票池不支持的字段筛选时，会在执行前返回 UNSUPPORTED_DATA_CAPABILITY，"
             "而不是静默把所有标的判定为不符合条件。"
         ),
