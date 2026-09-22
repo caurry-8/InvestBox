@@ -14,8 +14,13 @@ import {
   draftsFromRule,
   NO_VALUE_OPERATORS,
   partialDraftsFromRule,
+  toValue,
   type DraftCondition,
 } from "@/lib/screening-rule";
+import {
+  replaceLeaf,
+  verifyRunAgainstRule,
+} from "@/lib/screening-path";
 import {
   canRun,
   confirmAndRun,
@@ -37,6 +42,7 @@ import {
   type RunOutcome,
 } from "@/lib/screening-flow";
 import {
+  assumptionEditorRows,
   conditionGroups,
   DATA_STATUS_LABELS,
   describeResultState,
@@ -79,6 +85,10 @@ const fetchImpl = (input: string, init?: RequestInit): Promise<Response> => fetc
  * Phase 4.3 的验收只动了「说给用户听的那一层」：把实现口径的词
  * （解析器 / 后端 / universe 标识）换成用户话、把三种结果状态在视觉上真正分开、
  * 让「当前结果用的是哪份规则」说得清楚。判定逻辑与请求路径没有变化。
+ *
+ * Phase 5.1 起，AI 理解区里的数值条件**可以直接改**：改的是
+ * `activeRule` 里那一个叶子（`parseResult` 一动不动），改完不自动跑，
+ * 点了「重新筛选」才发一次 `/screening/run` —— 连着改几个条件也只跑一次。
  */
 export function ScreeningBuilder() {
   const [meta, setMeta] = useState<ScreeningFieldsResponse | null>(null);
@@ -93,6 +103,16 @@ export function ScreeningBuilder() {
   const [drafts, setDrafts] = useState<DraftCondition[]>([]);
   const [editorNotice, setEditorNotice] = useState<string | null>(null);
   const [editorOpen, setEditorOpen] = useState(false);
+
+  /**
+   * AI 理解区里「正在输入但还没成为合法数字」的文本。
+   *
+   * 正常路径上输入框直接反映 `activeRule` 的值；只有用户敲了「12.」这种
+   * 中间态（或者干脆敲了字母）时才需要临时存一下 —— 否则受控输入会
+   * 把用户正在打的字吃掉。这类内容**不会**进 `activeRule`，
+   * 而且会禁用「重新筛选」，避免拿着旧值跑出和他的输入无关的结果。
+   */
+  const [valueDrafts, setValueDrafts] = useState<Record<string, string>>({});
 
   const editorRef = useRef<HTMLElement | null>(null);
   const resultRef = useRef<HTMLElement | null>(null);
@@ -197,6 +217,8 @@ export function ScreeningBuilder() {
 
     // 上一次「修改条件」留下的提示是针对上一份规则的，重新理解之后就不成立了
     setEditorNotice(null);
+    // 上一份规则上的输入草稿同理
+    setValueDrafts({});
     dispatch({ type: "parse_started" });
 
     // 用 mock 词表还是真实 LLM 完全由服务端的 SCREENING_PARSER 决定，
@@ -218,9 +240,10 @@ export function ScreeningBuilder() {
   }, [flow.text]);
 
   /**
-   * 「确认并筛选」—— 唯一一条从 AI 解析结果走到执行的通路。
+   * 「确认并筛选 / 重新筛选」—— 唯一一条从 AI 理解结果走到执行的通路。
    *
-   * 直接复用解析出来的那份 `rule`，**不会**再调一次解析：
+   * 执行的是 `flow.activeRule`：默认就是解析出来的那份，
+   * 用户直接改过阈值时是改动后的版本。两种情况都**不会**再调一次解析 ——
    * 同一句话重复过模型可能得到不同规则，「我确认的到底是哪条」必须唯一。
    */
   const handleConfirmRun = useCallback(async () => {
@@ -229,19 +252,61 @@ export function ScreeningBuilder() {
 
     try {
       // 先进入 running：按钮变「筛选中…」并被 `busy` 禁用
-      dispatch({ type: "run_started", source: "parse" });
+      // 来源决定结果区怎么解释「这次跑的是哪一份」
+      dispatch({ type: "run_started", source: flow.ruleEdited ? "assumption" : "parse" });
       applyRunOutcome(await confirmAndRun(fetchImpl, flow, { baseUrl: API_BASE_URL, universe }));
     } finally {
       inFlight.current = false;
     }
   }, [applyRunOutcome, flow, universe]);
 
-  /** 打开条件编辑器并把解析结果填进去，方便在此基础上微调。 */
+  /**
+   * 直接改「AI 理解出的那个阈值」。
+   *
+   * 只做一件事：把 `activeRule` 里那一个叶子换掉（`replaceLeaf` 是纯函数，
+   * 原规则不动）。**不请求任何接口** —— 连续改几个条件也只在点「重新筛选」时
+   * 跑一次 `/screening/run`，更不会再去问一次模型。
+   *
+   * 输入不是合法数字时（还在打「1.」、或者填了字母）只留在本地草稿里，
+   * 不写进 `activeRule`，并让「重新筛选」暂时不可点。
+   */
+  const handleAssumptionChange = useCallback(
+    (path: string, key: string, raw: string) => {
+      setValueDrafts((current) => ({ ...current, [key]: raw }));
+
+      const parsed = toValue(raw);
+      if (typeof parsed !== "number" || !Number.isFinite(parsed)) return;
+
+      const next = replaceLeaf(flow.activeRule, path, { value: parsed });
+      if (!next) return;
+
+      dispatch({ type: "rule_replaced", rule: next });
+    },
+    [flow.activeRule],
+  );
+
+  /** 输入框失焦且内容不合法时，把草稿丢掉，让输入框回到真正会被执行的值。 */
+  const handleAssumptionBlur = useCallback(
+    (key: string, raw: string) => {
+      const parsed = toValue(raw);
+      if (typeof parsed === "number" && Number.isFinite(parsed)) return;
+      setValueDrafts((current) => {
+        const next = { ...current };
+        delete next[key];
+        return next;
+      });
+    },
+    [],
+  );
+
+  /** 打开条件编辑器并把**当前要执行的那份规则**填进去，方便在此基础上微调。 */
   const handleEditConditions = useCallback(() => {
     setEditorOpen(true);
 
-    // 先按展示用的形态折叠掉没意义的单层嵌套，再尝试填入
-    const rule = simplifyRule(flow.parseResult?.rule ?? null);
+    // 先按展示用的形态折叠掉没意义的单层嵌套，再尝试填入。
+    // 用 activeRule 而不是 parseResult.rule：用户在上面改过阈值的话，
+    // 编辑器里应当看到他改后的值，而不是 AI 最初的理解。
+    const rule = simplifyRule(flow.activeRule);
 
     const exact = draftsFromRule(rule, nextId);
     if (exact) {
@@ -269,7 +334,7 @@ export function ScreeningBuilder() {
     requestAnimationFrame(() => {
       editorRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
     });
-  }, [flow.parseResult]);
+  }, [flow.activeRule]);
 
   /* ------------------------------------------------------------ 手动编辑 */
 
@@ -337,16 +402,57 @@ export function ScreeningBuilder() {
   /* ------------------------------------------------------------ 派生展示 */
 
   const parsed = flow.parseResult;
+  const result: ScreeningRunResult | null = flow.result;
+
   /**
    * 展示用的规则：把「逻辑相同的单层嵌套」折叠掉（`AND(AND(x))` → `AND(x)`）。
-   * 纯粹为了少一层没意义的缩进。**执行时用的始终是 `parsed.rule` 原文**
-   * （见 `handleConfirmRun` 走的 `confirmAndRun`），所以不存在「看到的和跑的不一致」。
+   * 纯粹为了少一层没意义的缩进。
+   *
+   * **它来自 `activeRule`（要执行的那份），不是 `parseResult.rule`** ——
+   * 用户在上面把 15 改成 12 之后，条件区显示的必须是将要执行的值，
+   * 否则又回到「看到的和跑的不是一回事」。AI 的原始理解由解读行的
+   * 「原 15」对照保留，不靠这份展示。
+   *
+   * 注意这里只做**渲染**：任何 path / 节点定位都走 `activeRule` 原文
+   * （`simplifyRule` 会折叠层级、改变 index，拿它算 path 会定位错节点）。
    */
-  const displayRule = useMemo(() => simplifyRule(parsed?.rule ?? null), [parsed]);
+  const displayRule = useMemo(() => simplifyRule(flow.activeRule), [flow.activeRule]);
   const description = useMemo(() => describeRule(displayRule, fields), [displayRule, fields]);
   const groups = useMemo(() => conditionGroups(description), [description]);
 
-  const result: ScreeningRunResult | null = flow.result;
+  /**
+   * 本地 path 与后端实际执行的 path 的交叉校验（Phase 5.1 的安全网）。
+   *
+   * 「用户改的叶子 == 后端执行的叶子」这句话不能只靠约定自证：
+   * `/screening/run` 会把每个叶子条件的 path 原样带回来，比一次就知道
+   * 本地定位可不可信。对不上就整体关掉编辑，绝不让人对着错的定位改数字。
+   *
+   * 只在「当场这份结果确实出自当前 activeRule」时才校验 —— 判断逻辑
+   * 与「为什么不该用上一句话的 path 去校验」都写在 `verifyRunAgainstRule` 里。
+   */
+  const pathCheck = verifyRunAgainstRule(flow.activeRule, flow.lastRunRule, result);
+  const editingEnabled = pathCheck?.ok ?? true;
+
+  /** AI 理解区的可编辑阈值行 */
+  const assumptionRows = useMemo(
+    () =>
+      assumptionEditorRows({
+        interpretations: parsed?.interpretations ?? [],
+        activeRule: flow.activeRule,
+        originalRule: parsed?.rule ?? null,
+        fields,
+        editingEnabled,
+      }),
+    [parsed, flow.activeRule, fields, editingEnabled],
+  );
+
+  /** 有输入框里还不是合法数字 —— 此时不允许发起筛选 */
+  const hasInvalidDraft = Object.entries(valueDrafts).some(([, raw]) => {
+    const value = toValue(raw);
+    return typeof value !== "number" || !Number.isFinite(value);
+  });
+  const editedCount = assumptionRows.filter((row) => row.edited).length;
+
   const table = useMemo(() => (result ? matchedTable(result) : null), [result]);
   const resultState = useMemo(() => (result ? describeResultState(result) : null), [result]);
   const insufficient = useMemo(() => (result ? insufficientStocks(result) : []), [result]);
@@ -358,10 +464,11 @@ export function ScreeningBuilder() {
   const nextStep = resultState ? resultNextStep(resultState.kind) : null;
 
   /**
-   * 结果算出来了，但用的不是上面那份 AI 理解 —— 用户在编辑器里改过条件。
-   * 此时两处的阈值本来就不一样，必须说出来。
+   * 结果算出来了，但用的不是上面那份 AI 理解 —— 用户在编辑器里改过条件，
+   * 或者直接改过阈值。此时两处的阈值本来就不一样，必须说出来。
    */
-  const editedBeforeRun = flow.runSource === "editor" && parsed !== null && result !== null;
+  const editedBeforeRun =
+    result !== null && parsed !== null && (flow.runSource === "editor" || flow.runSource === "assumption");
 
   const dataSource: ScreeningDataSourceInfo | null =
     result?.data_source ?? meta?.data_source ?? null;
@@ -556,23 +663,102 @@ export function ScreeningBuilder() {
             </div>
           )}
 
-          {parsed.interpretations.length > 0 ? (
-            <ul className={styles.interpretations}>
-              {parsed.interpretations.map((item) => (
-                <li key={`${item.phrase}-${item.applied_as}`} className={styles.interpretation}>
-                  <div className={styles.interpretationHead}>
-                    <span>你说的是「{item.phrase}」</span>
-                    <span>→ {displayConditionLabel(item.applied_as)}</span>
-                    <span
-                      className={item.requires_confirmation ? styles.badgeConfirm : styles.badgeLiteral}
+          {assumptionRows.length > 0 ? (
+            <>
+              <h3 className={styles.sectionLabel}>可以直接改数值</h3>
+              <ul className={styles.interpretations} data-testid="screening-interpretations">
+                {assumptionRows.map((row) => {
+                  const draft = valueDrafts[row.key];
+                  const shown = draft ?? row.valueText;
+                  const invalid =
+                    draft !== undefined &&
+                    (() => {
+                      const value = toValue(draft);
+                      return typeof value !== "number" || !Number.isFinite(value);
+                    })();
+
+                  return (
+                    <li
+                      key={row.key}
+                      className={`${styles.interpretation} ${row.edited ? styles.interpretationEdited : ""}`}
+                      data-testid="screening-interpretation"
                     >
-                      {item.requires_confirmation ? "默认假设 · 请确认" : "字面理解"}
-                    </span>
-                  </div>
-                  {item.note ? <div className={styles.interpretationNote}>{item.note}</div> : null}
-                </li>
-              ))}
-            </ul>
+                      <div className={styles.interpretationHead}>
+                        <span>你说的是「{row.phrase}」</span>
+
+                        {row.editable && row.path ? (
+                          /* 可编辑：直接在原地把数值改掉。改的是 activeRule 里那一个叶子 */
+                          <span className={styles.interpretationEdit}>
+                            <span aria-hidden="true">→</span>
+                            <span className={styles.interpretationField}>{row.fieldLabel}</span>
+                            <span className={styles.groupCardOp}>{row.operatorText}</span>
+                            <input
+                              className={`${styles.input} ${styles.assumptionInput} ${
+                                invalid ? styles.assumptionInputInvalid : ""
+                              }`}
+                              value={shown}
+                              inputMode="decimal"
+                              aria-label={`${row.fieldLabel} ${row.operatorText} 的数值`}
+                              data-testid={`screening-assumption-input-${row.path}`}
+                              onChange={(event) =>
+                                handleAssumptionChange(row.path!, row.key, event.target.value)
+                              }
+                              onBlur={(event) => handleAssumptionBlur(row.key, event.target.value)}
+                              onKeyDown={(event) => {
+                                if (event.key === "Enter") {
+                                  // 回车只是收尾输入 —— **不**触发筛选，
+                                  // 跑不跑由「重新筛选」决定
+                                  event.currentTarget.blur();
+                                }
+                              }}
+                            />
+                            {row.unit ? (
+                              <span className={styles.interpretationUnit}>{row.unit}</span>
+                            ) : null}
+                          </span>
+                        ) : (
+                          <span>→ {row.appliedAsText}</span>
+                        )}
+
+                        <span
+                          className={
+                            row.requiresConfirmation ? styles.badgeConfirm : styles.badgeLiteral
+                          }
+                        >
+                          {row.requiresConfirmation ? "默认假设 · 请确认" : "字面理解"}
+                        </span>
+                      </div>
+
+                      {row.edited ? (
+                        <div
+                          className={styles.interpretationChanged}
+                          data-testid={`screening-assumption-edited-${row.path ?? row.key}`}
+                        >
+                          已改为 {row.valueText}
+                          {row.unit}
+                          <span className={styles.interpretationWas}>
+                            （AI 最初理解：{row.originalValueText}
+                            {row.unit}）
+                          </span>
+                        </div>
+                      ) : null}
+
+                      {invalid ? (
+                        <div className={styles.assumptionInvalidHint}>请填一个数字。</div>
+                      ) : null}
+
+                      {row.reason ? (
+                        <div className={styles.interpretationNote} data-testid="screening-readonly-reason">
+                          {row.reason}
+                        </div>
+                      ) : null}
+
+                      {row.note ? <div className={styles.interpretationNote}>{row.note}</div> : null}
+                    </li>
+                  );
+                })}
+              </ul>
+            </>
           ) : null}
 
           {description
@@ -585,17 +771,42 @@ export function ScreeningBuilder() {
 
           {description ? (
             <>
+              {/* 本地 path 与后端执行的 path 对不上 —— 关掉编辑并说明白 */}
+              {pathCheck && !pathCheck.ok ? (
+                <p className={styles.error} role="alert" data-testid="screening-path-mismatch">
+                  {pathCheck.message}
+                </p>
+              ) : null}
+
               {editedBeforeRun ? (
                 <p className={styles.notice} data-testid="screening-edited-notice">
-                  你在下面的条件编辑器里改过条件，这次结果用的是<strong>修改后</strong>的条件
-                  （见结果表表头）；上面这份是这句话最初被理解成的样子。
+                  结果用的是<strong>修改后</strong>的条件（见结果表表头）。
+                  {flow.runSource === "editor"
+                    ? "你在下面的条件编辑器里改过条件。"
+                    : "上面改过的阈值已经生效。"}
+                  这条理解仍保留 AI 最初读到的样子。
+                </p>
+              ) : null}
+
+              {editedCount > 0 ? (
+                <p className={styles.editedHint} data-testid="screening-conditions-edited">
+                  已修改 {editedCount} 处条件 —— 改完不会自动筛选，点「重新筛选」才会按新条件算一遍。
                 </p>
               ) : null}
 
               {needsConfirmation(flow) ? (
                 <p className={styles.confirmHint} data-testid="screening-confirm-hint">
                   以上是 AI 对这句话的理解，<strong>还没有执行任何筛选</strong>。
-                  如果少了你想说的条件，点「修改条件」手动补上；确认无误再点「确认并筛选」。
+                  {assumptionRows.some((row) => row.editable)
+                    ? "可以直接改上面的数值；"
+                    : ""}
+                  如果少了你想说的条件，点「修改条件」手动补上。
+                </p>
+              ) : null}
+
+              {hasInvalidDraft ? (
+                <p className={styles.error} role="alert" data-testid="screening-draft-invalid">
+                  有一个条件填的不是数字，改好之后才能筛选。
                 </p>
               ) : null}
 
@@ -604,10 +815,16 @@ export function ScreeningBuilder() {
                   type="button"
                   className={`${styles.button} ${styles.primary}`}
                   onClick={() => void handleConfirmRun()}
-                  disabled={!canRun(flow) || busy}
+                  disabled={!canRun(flow) || busy || hasInvalidDraft}
                   data-testid="screening-confirm-run"
                 >
-                  <span>{flow.status === "running" ? "筛选中…" : "确认并筛选"}</span>
+                  <span>
+                    {flow.status === "running"
+                      ? "筛选中…"
+                      : flow.ruleEdited
+                        ? "重新筛选"
+                        : "确认并筛选"}
+                  </span>
                 </button>
                 <button
                   type="button"

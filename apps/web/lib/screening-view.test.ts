@@ -25,7 +25,9 @@ import type {
 } from "@investbox/shared";
 
 import { describeRule, formatActual, isGroupNode } from "./screening-flow";
+import { replaceLeaf } from "./screening-path";
 import {
+  assumptionEditorRows,
   buildResultTable,
   CATEGORY_LABELS,
   CATEGORY_ORDER,
@@ -792,5 +794,253 @@ describe("resultNextStep", () => {
 
   it("两种「没有结果」给出的下一步是相反的，不能混", () => {
     assert.notEqual(resultNextStep("empty"), resultNextStep("degraded"));
+  });
+});
+
+/* ============================================== 可编辑阈值（Phase 5.1） */
+
+/**
+ * 「哪条 AI 理解可以就地改阈值」这件事只有两个正确答案：
+ *
+ * - 能**确定**对应到单个数值叶子 → 开放；
+ * - 其余一律只读，并说清原因。
+ *
+ * 猜错的后果不是「少个功能」，而是「用户改了一个数，跑的却是另一个条件」。
+ * 所以这里的每一条断言都在守「宁可不开，也不要开错」。
+ */
+describe("assumptionEditorRows", () => {
+  function interpretation(
+    phrase: string,
+    appliedAs: string,
+    kind: "literal" | "assumption" = "assumption",
+  ) {
+    return {
+      phrase,
+      applied_as: appliedAs,
+      note: "",
+      kind,
+      requires_confirmation: kind === "assumption",
+    };
+  }
+
+  /** 页面上第一条示例「找 ROE 高、估值合理的股票」的真实 rule 与 interpretations。 */
+  const NESTED_RULE: ScreeningGroupNode = {
+    logic: "and",
+    conditions: [
+      { logic: "and", conditions: [{ field: "roe", operator: ">=", value: 15 }] },
+      {
+        logic: "or",
+        conditions: [
+          { field: "pe", operator: "<=", value: 30 },
+          { field: "pb", operator: "<=", value: 4 },
+        ],
+      },
+    ],
+  };
+
+  function rows(
+    rule: ScreeningGroupNode | null,
+    interpretations: ReturnType<typeof interpretation>[],
+    options: { activeRule?: ScreeningGroupNode | null; editingEnabled?: boolean } = {},
+  ) {
+    return assumptionEditorRows({
+      interpretations,
+      activeRule: options.activeRule ?? rule,
+      originalRule: rule,
+      fields: FIELDS,
+      editingEnabled: options.editingEnabled ?? true,
+    });
+  }
+
+  const ROE_LEAF = "conditions[0].conditions[0]";
+
+  it("单个数值叶子：可以就地改（并带上字段名、比较符、单位与当前值）", () => {
+    const [row] = rows(NESTED_RULE, [interpretation("roe高", "净资产收益率 >= 15%")]);
+
+    assert.equal(row.editable, true);
+    assert.equal(row.reason, null);
+    assert.equal(row.path, ROE_LEAF);
+    assert.equal(row.fieldLabel, "净资产收益率");
+    assert.equal(row.operatorText, "≥");
+    assert.equal(row.unit, "%");
+    assert.equal(row.valueText, "15");
+    assert.equal(row.originalValueText, "15");
+    assert.equal(row.edited, false);
+  });
+
+  it("输入框里显示的是「将要执行的值」，不是 AI 最初的值", () => {
+    const edited = replaceLeaf(NESTED_RULE, ROE_LEAF, { value: 12 });
+    assert.ok(edited);
+
+    const [row] = rows(NESTED_RULE, [interpretation("roe高", "净资产收益率 >= 15%")], {
+      activeRule: edited,
+    });
+
+    assert.equal(row.valueText, "12");
+    assert.equal(row.originalValueText, "15");
+    assert.equal(row.edited, true);
+  });
+
+  it("改过之后还能继续改 —— 匹配锚在原始树上，不锚在改后的树上", () => {
+    const edited = replaceLeaf(NESTED_RULE, ROE_LEAF, { value: 12 });
+    assert.ok(edited);
+
+    const [again] = rows(NESTED_RULE, [interpretation("roe高", "净资产收益率 >= 15%")], {
+      activeRule: edited,
+    });
+
+    assert.equal(again.editable, true);
+    assert.equal(again.path, ROE_LEAF);
+  });
+
+  it("含「或」的分组（一条描述对应多个条件）：不开放", () => {
+    const [row] = rows(NESTED_RULE, [
+      interpretation("估值合理", "(市盈率 <= 30倍 或 市净率 <= 4倍)"),
+    ]);
+
+    assert.equal(row.editable, false);
+    assert.match(row.reason ?? "", /包含多个筛选条件/);
+    assert.equal(row.path, null);
+  });
+
+  it("没有对应条件的推断（market = CN）：不开放", () => {
+    const [row] = rows(NESTED_RULE, [interpretation("A 股 / 沪深", "market = CN", "literal")]);
+
+    assert.equal(row.editable, false);
+    assert.match(row.reason ?? "", /包含多个筛选条件/);
+  });
+
+  it("「或」组里的叶子：即使能匹配上也不开放（改一个阈值会改变整组的意思）", () => {
+    const leaves = rows(NESTED_RULE, [
+      interpretation("roe高", "净资产收益率 >= 15%"),
+      interpretation("pe 低于 30", "市盈率 <= 30倍", "literal"),
+      interpretation("pb 低于 4", "市净率 <= 4倍", "literal"),
+    ]);
+
+    // 顶层都是 and 的那条照常开放
+    assert.equal(leaves[0].editable, true);
+    assert.equal(leaves[0].path, ROE_LEAF);
+
+    // 位于 or 组里的两条只读
+    assert.equal(leaves[1].editable, false);
+    assert.match(leaves[1].reason ?? "", /或 \/ 非/);
+    assert.equal(leaves[2].editable, false);
+    assert.match(leaves[2].reason ?? "", /或 \/ 非/);
+  });
+
+  it("「非」组里的叶子：不开放", () => {
+    const notRule: ScreeningGroupNode = {
+      logic: "and",
+      conditions: [
+        { field: "roe", operator: ">=", value: 15 },
+        { logic: "not", conditions: [{ field: "pb", operator: ">", value: 4 }] },
+      ],
+    };
+
+    const [row] = rows(notRule, [interpretation("排除高市净率", "市净率 > 4倍")]);
+
+    assert.equal(row.editable, false);
+    assert.match(row.reason ?? "", /或 \/ 非/);
+  });
+
+  it("区间条件（between）：只读", () => {
+    const rule: ScreeningGroupNode = {
+      logic: "and",
+      conditions: [{ field: "pe", operator: "between", value: [10, 20] }],
+    };
+
+    const [row] = rows(rule, [interpretation("pe 介于 10 到 20", "市盈率 介于 10 与 20 之间")]);
+
+    assert.equal(row.editable, false);
+    // 区间在页面上写作「10 ~ 20倍」、后端写作「介于 10 与 20 之间」，
+    // 两边文案不同 → 严格相等匹配不上 → 落到通用原因。方向是安全的（只读）。
+    assert.ok((row.reason ?? "").length > 0);
+    assert.equal(row.path, null);
+  });
+
+  it("字段间比较（MA20 > MA60）：只读 —— 没有可以单独修改的数值", () => {
+    const rule: ScreeningGroupNode = {
+      logic: "and",
+      conditions: [{ field: "ma20", operator: ">", value: { field_ref: "ma60" } }],
+    };
+
+    const [row] = rows(rule, [interpretation("ma20 高于 ma60", "MA20 > MA60")]);
+
+    assert.equal(row.editable, false);
+    assert.match(row.reason ?? "", /两个指标之间/);
+  });
+
+  it("枚举 / 状态取值：只读", () => {
+    const rule: ScreeningGroupNode = {
+      logic: "and",
+      conditions: [{ field: "ma20_trend", operator: "=", value: "rising" }],
+    };
+
+    const [row] = rows(rule, [interpretation("趋势向上", "MA20 趋势 = rising")]);
+
+    assert.equal(row.editable, false);
+    // 页面上把枚举本地化成了「上升」，后端文案是 `rising` —— 两边不一致，
+    // 匹配不上就只读。取值类条件本来也没有「一个数值」可改。
+    assert.ok((row.reason ?? "").length > 0);
+  });
+
+  it("同一个条件只由一条描述负责（避免两行改同一个叶子）", () => {
+    const leaves = rows(NESTED_RULE, [
+      interpretation("roe高", "净资产收益率 >= 15%"),
+      interpretation("roe 较高", "净资产收益率 >= 15%"),
+    ]);
+
+    assert.equal(leaves[0].editable, true);
+    assert.equal(leaves[1].editable, false);
+    assert.match(leaves[1].reason ?? "", /已经由上面那条/);
+  });
+
+  it("路径自检没通过时整体关闭，逐条不再重复给原因（全局已经说明）", () => {
+    const leaves = rows(NESTED_RULE, [interpretation("roe高", "净资产收益率 >= 15%")], {
+      editingEnabled: false,
+    });
+
+    assert.equal(leaves[0].editable, false);
+    assert.equal(leaves[0].reason, null);
+  });
+
+  it("没有 interpretations 时返回空数组", () => {
+    assert.deepEqual(rows(NESTED_RULE, []), []);
+  });
+
+  it("字段没登记时只读（不假装能改）", () => {
+    const rule: ScreeningGroupNode = {
+      logic: "and",
+      conditions: [{ field: "unknown_field", operator: ">=", value: 10 }],
+    };
+
+    const [row] = rows(rule, [interpretation("未知字段", "unknown_field >= 10")]);
+
+    assert.equal(row.editable, false);
+    assert.match(row.reason ?? "", /不在当前支持的清单/);
+  });
+
+  it("字段当前不可执行时只读", () => {
+    const fields = FIELDS.map((item) =>
+      item.name === "roe" ? { ...item, executable: false, unsupported_reason: "暂不支持" } : item,
+    );
+
+    const [row] = assumptionEditorRows({
+      interpretations: [interpretation("roe高", "净资产收益率 >= 15%")],
+      activeRule: NESTED_RULE,
+      originalRule: NESTED_RULE,
+      fields,
+    });
+
+    assert.equal(row.editable, false);
+    assert.match(row.reason ?? "", /还不能参与筛选/);
+  });
+
+  it("展示层不会改 rule —— 输入完全没被写过", () => {
+    const snapshot = JSON.stringify(NESTED_RULE);
+
+    rows(NESTED_RULE, [interpretation("roe高", "净资产收益率 >= 15%")]);
+
+    assert.equal(JSON.stringify(NESTED_RULE), snapshot);
   });
 });

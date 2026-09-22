@@ -1,13 +1,14 @@
 /**
- * 选股页的**展示派生**逻辑（Phase 4.2）。
+ * 选股页的**展示派生**逻辑（Phase 4.2 起）。
  *
  * 与 `screening-flow.ts` 的分工：
  *
  * | 模块 | 管什么 |
  * | --- | --- |
  * | `screening-rule.ts` | 编辑器行 ↔ Screening DSL |
+ * | `screening-path.ts` | 规则树的节点定位（path / leafPaths / replaceLeaf） |
  * | `screening-flow.ts` | 工作流状态机 + 请求（「不确认就不执行」的守卫在这里） |
- * | `screening-view.ts` | **只读的展示派生**：条件卡片、结果表、空结果文案 |
+ * | `screening-view.ts` | **展示派生**：条件卡片、结果表、空结果文案、可编辑阈值行 |
  *
  * 单独分出来，是为了让工作流那一层保持冻结 —— 这一层全是「把已有数据换个排法」，
  * 改它不该有任何机会碰到「什么时候允许发请求」。
@@ -15,24 +16,32 @@
  * 关键约束：**一切数值都来自后端返回的 `actual`，前端不重算任何指标。**
  * 结果表里的列就是 `run` 返回的逐条条件判定，因此「为什么这只股票被筛出来」
  * 天生可见，不需要前端再拼一遍。
+ *
+ * Phase 5.1 起这一层还负责判断「哪条 AI 理解出的条件可以就地改阈值」
+ * （`assumptionEditorRows`）。**它只产出 view model**，不碰 rule ——
+ * 真正的替换由 `screening-path.replaceLeaf` 完成，请求由 `screening-flow` 发。
  */
 
 import type {
   ScreeningConditionOutcome,
   ScreeningDataStatus,
   ScreeningFieldCategory,
+  ScreeningFieldDefinition,
   ScreeningGroupNode,
+  ScreeningInterpretation,
   ScreeningRunResult,
   ScreeningStockEvaluation,
 } from "@investbox/shared";
 
 import {
   displayConditionLabel,
+  describeRule,
   formatActual,
   isGroupNode,
   type RuleDescription,
   type RuleRow,
 } from "./screening-flow";
+import { leafPaths, type LeafEntry } from "./screening-path";
 
 /* ------------------------------------------------------------------ 输入区 */
 
@@ -373,5 +382,226 @@ export type ResultNextStep = "edit" | "retry";
 export function resultNextStep(kind: ResultStateKind): ResultNextStep | null {
   if (kind === "empty") return "edit";
   if (kind === "degraded") return "retry";
+  return null;
+}
+
+/* ================================================================== 可编辑阈值 */
+/*
+ * Phase 5.1：让用户直接改「AI 理解出来的那个数值」。
+ *
+ * 整件事只有一个难点，而且是个诚实性问题：
+ *
+ * > **这句话理解出来的那条解释，到底对应规则树里的哪一个叶子？**
+ *
+ * 后端**没有**给这个关联。`interpretations` 与 `rule` 是两条独立的信息：
+ *
+ * - `applied_as` 是自由文本（可能是 `净资产收益率 >= 15%`，也可能是
+ *   `(市盈率 <= 30倍 或 市净率 <= 4倍)`，甚至 `market = CN`）；
+ * - 一条解释可能对应 0 个、1 个、或 N 个叶子。
+ *
+ * 所以这里**只在能确定的时候开放**，确定不了就只读并说明原因。允许的锚点只有一个：
+ *
+ * > `applied_as` 与**执行树上某个叶子的条件文案逐字相等**，且**只与一个**叶子相等。
+ *
+ * 这不是「解析字符串」：不做正则、不做中文分词、不猜数组位置、不看对象身份 ——
+ * 就是一次严格相等比较。它的成立有依据：两个解析器在「一条解释恰好对应一个条件」
+ * 时，写入 `applied_as` 的都是同一套 `format_condition_label` 结果
+ * （mock 的明确条件与单条件词表映射、llm 的 literal 解释都是这么来的）。
+ * 一旦两边对不上（比如一条解释展开成了 OR 分组、或者是 `market = CN` 这种
+ * 根本没有叶子的推断），相等就不成立，于是**自动落到只读** —— 失败方向是安全的。
+ *
+ * 这条「宁可不开」还有一层体现：页面上把区间写作 `10 ~ 20倍`、把状态取值
+ * 本地化成「上升」，而后端那版文案是 `介于 10 与 20 之间` / `rising`。
+ * 两边文案不一样 → 匹配不上 → 这两类条件自然停在只读。
+ * 它们本来也没有「一个数值」可改，正好一致。
+ *
+ * 最后还有一道客观防线：`screening-path.verifyPaths` 会拿 `/screening/run`
+ * 返回的 path 与本地算出的 path 比对，对不上就整体关闭编辑（见组件）。
+ */
+
+/** 可以直接改数值的比较符。`above` / `below` 是 `>` / `<` 的别名。 */
+const NUMERIC_OPERATORS: ReadonlySet<string> = new Set([
+  ">",
+  ">=",
+  "<",
+  "<=",
+  "=",
+  "above",
+  "below",
+]);
+
+/** 状态类 operator：没有「一个数值」可以改。 */
+const STATE_OPERATORS: ReadonlySet<string> = new Set(["rising", "falling", "stable"]);
+
+const REASON_NO_UNIQUE_MATCH =
+  "这条描述包含多个筛选条件，或者没有对应到某一条数值条件，暂时无法单独调整。";
+const REASON_MULTIPLE_MATCH = "这条描述与多个条件完全一样，无法确定要改哪一个，暂时无法单独调整。";
+const REASON_ALREADY_CLAIMED = "同一个条件已经由上面那条描述负责修改，这里不再重复开放。";
+const REASON_IN_LOGIC_GROUP =
+  "这条条件位于「或 / 非」组合里，单独改它的阈值会改变整组的意思，请用「修改条件」。";
+const REASON_UNKNOWN_FIELD = "这个指标不在当前支持的清单里。";
+const REASON_NOT_EXECUTABLE = "这个指标在当前阶段还不能参与筛选。";
+const REASON_BETWEEN = "区间条件（介于）请用「修改条件」调整。";
+const REASON_STATE = "状态类条件（趋势 / 交叉事件）没有单独的数值，请用「修改条件」调整。";
+const REASON_FIELD_REF = "这是两个指标之间的比较，没有可以单独修改的数值。";
+const REASON_NOT_NUMERIC = "这条条件不是「一个数值」，请用「修改条件」调整。";
+const REASON_MISSING_VALUE = "这条条件还没有填数值，请用「修改条件」补上。";
+
+export interface AssumptionEditorRow {
+  /** React key，也是组件里「正在输入的值」的键 */
+  key: string;
+  phrase: string;
+  kind: "literal" | "assumption";
+  requiresConfirmation: boolean;
+  note: string;
+  /** 后端给出的解释文案（符号已本地化），只读行直接显示它 */
+  appliedAsText: string;
+  /** 能否在这里直接改数值 */
+  editable: boolean;
+  /** 不可编辑时的原因；可编辑或全局被禁用时为 null */
+  reason: string | null;
+  /** 目标叶子在执行树里的位置；不可编辑时为 null */
+  path: string | null;
+  fieldName: string | null;
+  fieldLabel: string | null;
+  /** 展示用的比较符（`≥` 而不是 `>=`） */
+  operatorText: string;
+  rawOperator: string | null;
+  /** 输入框里当前应显示的值（改过就是改后的值） */
+  valueText: string;
+  /** AI 最初理解出来的原值，用于「已修改 · 原 15」这类对照 */
+  originalValueText: string;
+  unit: string;
+  /** 这条条件是否已经被改过 */
+  edited: boolean;
+}
+
+export interface AssumptionEditorOptions {
+  interpretations: readonly ScreeningInterpretation[];
+  /** 要执行的那份规则（可能已经被改过） */
+  activeRule: ScreeningGroupNode | null;
+  /** AI 最初理解的那份规则，**匹配必须用它** */
+  originalRule: ScreeningGroupNode | null;
+  fields: readonly ScreeningFieldDefinition[];
+  /** 路径自检未通过时整体关闭编辑（见 `screening-path.verifyPaths`） */
+  editingEnabled?: boolean;
+}
+
+/** 后端那一版条件文案，例如 `净资产收益率 >= 15%`。 */
+function backendLabel(row: RuleRow): string {
+  return `${row.label} ${row.rawOperator} ${row.value}`.trim();
+}
+
+function numberOrNull(value: unknown): number | null {
+  return typeof value === "number" && Number.isFinite(value) ? value : null;
+}
+
+/**
+ * 把「解析出的解释」变成可编辑的行。
+ *
+ * 匹配锚在 **`originalRule`（执行树）** 上：`applied_as` 是解析那一刻写下的，
+ * 而用户改过阈值之后 `activeRule` 里那条条件的文案已经变了，拿改后的树去匹配会
+ * 匹配不上 —— 那样用户改完一次，第二次就改不动了。展示的值则反过来取
+ * `activeRule`，保证输入框里永远是「将要执行的那个数」。
+ */
+export function assumptionEditorRows(options: AssumptionEditorOptions): AssumptionEditorRow[] {
+  const { interpretations, activeRule, originalRule, fields, editingEnabled = true } = options;
+
+  const originalLeaves = leafPaths(originalRule);
+  const rowsByPath = new Map(
+    (describeRule(originalRule, fields)?.rows ?? []).map((row) => [row.path, row]),
+  );
+  const activeByPath = new Map(leafPaths(activeRule).map((leaf) => [leaf.path, leaf.node]));
+
+  /** 一个叶子只能由一条解释负责 —— 避免两行同时改同一个条件 */
+  const claimed = new Set<string>();
+
+  return interpretations.map((item, index) => {
+    const base: AssumptionEditorRow = {
+      key: `interp-${index}`,
+      phrase: item.phrase,
+      kind: item.kind,
+      requiresConfirmation: item.requires_confirmation,
+      note: item.note,
+      appliedAsText: displayConditionLabel(item.applied_as),
+      editable: false,
+      reason: null,
+      path: null,
+      fieldName: null,
+      fieldLabel: null,
+      operatorText: "",
+      rawOperator: null,
+      valueText: "",
+      originalValueText: "",
+      unit: "",
+      edited: false,
+    };
+
+    if (!editingEnabled) {
+      // 全局已经给了原因，这里不再逐条重复
+      return base;
+    }
+
+    // 唯一的锚点：`applied_as` 与某个叶子的条件文案**逐字相等**
+    const matched = originalLeaves.filter((leaf) => {
+      const row = rowsByPath.get(leaf.path);
+      return row !== undefined && backendLabel(row) === item.applied_as;
+    });
+
+    if (matched.length === 0) return { ...base, reason: REASON_NO_UNIQUE_MATCH };
+    if (matched.length > 1) return { ...base, reason: REASON_MULTIPLE_MATCH };
+
+    const leaf: LeafEntry = matched[0];
+    const row = rowsByPath.get(leaf.path);
+    const definition = fields.find((field) => field.name === leaf.node.field) ?? null;
+
+    const originalNumber = numberOrNull(leaf.node.value);
+    const activeNumber = numberOrNull(activeByPath.get(leaf.path)?.value) ?? originalNumber;
+
+    const view: AssumptionEditorRow = {
+      ...base,
+      key: leaf.path,
+      path: leaf.path,
+      fieldName: leaf.node.field,
+      fieldLabel: definition?.label ?? leaf.node.field,
+      operatorText: row?.operator ?? leaf.node.operator,
+      rawOperator: leaf.node.operator,
+      unit: definition?.unit ?? "",
+      valueText: activeNumber === null ? "" : String(activeNumber),
+      originalValueText: originalNumber === null ? "" : String(originalNumber),
+      edited: originalNumber !== null && activeNumber !== null && activeNumber !== originalNumber,
+    };
+
+    const reason = readOnlyReason(leaf, definition, claimed.has(leaf.path));
+    if (reason) return { ...view, editable: false, reason };
+
+    claimed.add(leaf.path);
+    return { ...view, editable: true, reason: null };
+  });
+}
+
+/** 唯一匹配上了，还要看这条条件本身适不适合「就地改一个数」。 */
+function readOnlyReason(
+  leaf: LeafEntry,
+  definition: ScreeningFieldDefinition | null,
+  alreadyClaimed: boolean,
+): string | null {
+  if (alreadyClaimed) return REASON_ALREADY_CLAIMED;
+
+  // 「或 / 非」里改一个阈值，改的是整组的意思 —— 交给「修改条件」
+  if (leaf.ancestorLogics.some((logic) => logic !== "and")) return REASON_IN_LOGIC_GROUP;
+
+  if (!definition) return REASON_UNKNOWN_FIELD;
+  if (!definition.executable) return REASON_NOT_EXECUTABLE;
+
+  if (leaf.node.operator === "between") return REASON_BETWEEN;
+  if (STATE_OPERATORS.has(leaf.node.operator)) return REASON_STATE;
+  if (!NUMERIC_OPERATORS.has(leaf.node.operator)) return REASON_STATE;
+
+  const raw = leaf.node.value;
+  if (raw === undefined || raw === null) return REASON_MISSING_VALUE;
+  if (typeof raw === "string") return REASON_NOT_NUMERIC;
+  if (typeof raw !== "number" || !Number.isFinite(raw)) return REASON_FIELD_REF;
+
   return null;
 }

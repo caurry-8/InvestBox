@@ -22,6 +22,7 @@ import type {
   ScreeningRunResult,
 } from "@investbox/shared";
 
+import { leafAtPath, replaceLeaf } from "./screening-path";
 import {
   canRun,
   confirmAndRun,
@@ -1260,5 +1261,355 @@ describe("runSource（结果用的是哪份规则）", () => {
       },
     );
     assert.equal(state.runSource, null);
+  });
+
+  it("改输入时来源被清掉 —— 旧结果还在，但它不再属于当前这句话", () => {
+    const done = apply(
+      initialFlowState,
+      { type: "text_changed", text: "A" },
+      { type: "run_started", source: "assumption" },
+      { type: "run_succeeded", result: runResult() },
+    );
+
+    const retyped = apply(done, { type: "text_changed", text: "B" });
+
+    assert.equal(retyped.runSource, null);
+    assert.notEqual(retyped.result, null, "结果本身仍然保留");
+  });
+
+  it("重新解析时来源被清掉", () => {
+    const done = apply(
+      initialFlowState,
+      { type: "text_changed", text: "A" },
+      { type: "run_started", source: "assumption" },
+      { type: "run_succeeded", result: runResult() },
+    );
+
+    const reparsing = apply(done, { type: "parse_started" });
+
+    assert.equal(reparsing.runSource, null);
+  });
+});
+
+/* ============================================== 直接改阈值（Phase 5.1） */
+
+/**
+ * 这一组测试守的是本阶段最容易悄悄坏掉的两件事：
+ *
+ * 1. **改阈值不能变成自动执行。** 用户连改三个条件，`/screening/run` 的
+ *    调用次数必须仍然是 0 —— 这条只能靠数请求来断言，看按钮灰不灰没有意义。
+ * 2. **AI 的原始理解不能被改写。** `parseResult` 是「AI 读到了什么」的原始记录，
+ *    改的是 `activeRule`。两者一旦混在一起，页面就再也说不清「原值是多少」。
+ */
+describe("直接改 AI 理解出的阈值", () => {
+  /** 页面上第一条示例（「找 ROE 高、估值合理的股票」）的真实结构。 */
+  const NESTED_RULE: ScreeningGroupNode = {
+    logic: "and",
+    conditions: [
+      { logic: "and", conditions: [{ field: "roe", operator: ">=", value: 15 }] },
+      {
+        logic: "or",
+        conditions: [
+          { field: "pe", operator: "<=", value: 30 },
+          { field: "pb", operator: "<=", value: 4 },
+        ],
+      },
+    ],
+  };
+
+  function apiWith(rule: ScreeningGroupNode = NESTED_RULE): FakeApi {
+    return new FakeApi({
+      parse: () => ({ body: parseOk(rule) }),
+      run: () => ({ body: runResult() }),
+    });
+  }
+
+  it("解析成功：activeRule 就是 AI 理解的那份规则", async () => {
+    const api = apiWith();
+    const { state } = await driveParse(api, "找 ROE 高、估值合理的股票");
+
+    assert.equal(state.activeRule, state.parseResult?.rule);
+    assert.equal(state.ruleEdited, false);
+    assert.equal(canRun(state), true);
+  });
+
+  it("解析成功不会顺手执行一次筛选", async () => {
+    const api = apiWith();
+    await driveParse(api, "找 ROE 高、估值合理的股票");
+
+    assert.equal(api.callsTo("/screening/run").length, 0);
+    assert.equal(api.callsTo("/screening/parse").length, 1);
+  });
+
+  it("改一个叶子：只换 activeRule，parseResult 保持不变，也不发请求", async () => {
+    const api = apiWith();
+    const parsed = await driveParse(api, "找 ROE 高、估值合理的股票");
+
+    const next = replaceLeaf(parsed.state.activeRule, "conditions[0].conditions[0]", { value: 12 });
+    assert.ok(next);
+
+    const edited = apply(parsed.state, { type: "rule_replaced", rule: next });
+
+    assert.equal(edited.ruleEdited, true);
+    // 原始理解一个字节都没动
+    assert.equal(edited.parseResult, parsed.state.parseResult);
+    assert.equal(leafAtPath(edited.parseResult?.rule ?? null, "conditions[0].conditions[0]")?.value, 15);
+    // 要执行的那份已经变成 12
+    assert.equal(leafAtPath(edited.activeRule, "conditions[0].conditions[0]")?.value, 12);
+    // 一个请求都没发
+    assert.equal(api.callsTo("/screening/run").length, 0);
+    assert.equal(api.calls.length, 1);
+  });
+
+  it("连着改两个条件，过程中依然一次请求都不发", async () => {
+    const api = apiWith();
+    const parsed = await driveParse(api, "找 ROE 高、估值合理的股票");
+
+    const first = replaceLeaf(parsed.state.activeRule, "conditions[0].conditions[0]", { value: 12 });
+    assert.ok(first);
+    const afterFirst = apply(parsed.state, { type: "rule_replaced", rule: first });
+
+    const second = replaceLeaf(afterFirst.activeRule, "conditions[1].conditions[1]", { value: 9 });
+    assert.ok(second);
+    const afterSecond = apply(afterFirst, { type: "rule_replaced", rule: second });
+
+    assert.equal(api.callsTo("/screening/run").length, 0);
+    assert.equal(afterSecond.ruleEdited, true);
+    assert.equal(leafAtPath(afterSecond.activeRule, "conditions[1].conditions[1]")?.value, 9);
+    // OR 分组还在，没被改成一串 AND
+    assert.equal((afterSecond.activeRule?.conditions[1] as ScreeningGroupNode).logic, "or");
+  });
+
+  it("点「重新筛选」：发且只发一次 run，带上的是改后的规则", async () => {
+    const api = apiWith();
+    const parsed = await driveParse(api, "找 ROE 高、估值合理的股票");
+
+    const next = replaceLeaf(parsed.state.activeRule, "conditions[0].conditions[0]", { value: 12 });
+    assert.ok(next);
+
+    const edited = apply(parsed.state, { type: "rule_replaced", rule: next });
+
+    const { outcome } = await driveConfirm(api, edited);
+
+    assert.equal(outcome.kind, "ok");
+    const runs = api.callsTo("/screening/run");
+    assert.equal(runs.length, 1);
+    // 发出去的就是改后的那棵树（嵌套结构原样保留）
+    assert.deepEqual(runs[0].body.conditions, [
+      { logic: "and", conditions: [{ field: "roe", operator: ">=", value: 12 }] },
+      {
+        logic: "or",
+        conditions: [
+          { field: "pe", operator: "<=", value: 30 },
+          { field: "pb", operator: "<=", value: 4 },
+        ],
+      },
+    ]);
+    // 也**没有**再解析一次
+    assert.equal(api.callsTo("/screening/parse").length, 1);
+  });
+
+  it("执行的是 activeRule，不是 parseResult.rule", async () => {
+    const api = apiWith();
+    const parsed = await driveParse(api, "找 ROE 高、估值合理的股票");
+
+    const next = replaceLeaf(parsed.state.activeRule, "conditions[1].conditions[0]", { value: 40 });
+    assert.ok(next);
+
+    const edited = apply(parsed.state, { type: "rule_replaced", rule: next });
+
+    await driveConfirm(api, edited);
+
+    const body = api.callsTo("/screening/run")[0].body;
+    const sent = JSON.stringify(body);
+    assert.match(sent, /"value":40/);
+    assert.doesNotMatch(sent, /"value":30/);
+  });
+
+  it("改成 0 这种「假值」也是有效修改（0 不是「没填」）", async () => {
+    const api = apiWith();
+    const parsed = await driveParse(api, "找 ROE 高、估值合理的股票");
+
+    const next = replaceLeaf(parsed.state.activeRule, "conditions[0].conditions[0]", { value: 0 });
+    assert.ok(next);
+
+    const edited = apply(parsed.state, { type: "rule_replaced", rule: next });
+
+    assert.equal(leafAtPath(edited.activeRule, "conditions[0].conditions[0]")?.value, 0);
+    assert.equal(edited.ruleEdited, true);
+  });
+
+  it("改输入：parseResult 与 activeRule 一起清空", async () => {
+    const api = apiWith();
+    const parsed = await driveParse(api, "找 ROE 高、估值合理的股票");
+
+    const next = replaceLeaf(parsed.state.activeRule, "conditions[0].conditions[0]", { value: 12 });
+    assert.ok(next);
+
+    const edited = apply(parsed.state, { type: "rule_replaced", rule: next });
+    const retyped = apply(edited, { type: "text_changed", text: "换一句话" });
+
+    assert.equal(retyped.parseResult, null);
+    assert.equal(retyped.activeRule, null);
+    assert.equal(retyped.parsedText, null);
+    assert.equal(retyped.ruleEdited, false);
+    assert.equal(canRun(retyped), false);
+  });
+
+  it("改输入之后，改过的旧规则再也执行不了（一个请求都不发）", async () => {
+    const api = apiWith();
+    const parsed = await driveParse(api, "找 ROE 高、估值合理的股票");
+
+    const next = replaceLeaf(parsed.state.activeRule, "conditions[0].conditions[0]", { value: 12 });
+    assert.ok(next);
+
+    const edited = apply(parsed.state, { type: "rule_replaced", rule: next });
+    const retyped = apply(edited, { type: "text_changed", text: "换一句话" });
+
+    const { outcome } = await driveConfirm(api, retyped);
+
+    assert.equal(outcome.kind, "blocked");
+    assert.equal(api.callsTo("/screening/run").length, 0);
+  });
+
+  it("重新解析会把「已修改」状态归零，activeRule 换回新规则的原文", async () => {
+    const api = apiWith();
+    const parsed = await driveParse(api, "找 ROE 高、估值合理的股票");
+
+    const next = replaceLeaf(parsed.state.activeRule, "conditions[0].conditions[0]", { value: 12 });
+    assert.ok(next);
+
+    const edited = apply(parsed.state, { type: "rule_replaced", rule: next });
+
+    const reparsed = await driveParse(api, "找 ROE 高、估值合理的股票", edited);
+
+    assert.equal(reparsed.state.ruleEdited, false);
+    assert.equal(reparsed.state.activeRule, reparsed.state.parseResult?.rule);
+    assert.equal(
+      leafAtPath(reparsed.state.activeRule, "conditions[0].conditions[0]")?.value,
+      15,
+      "重新理解之后应当回到 AI 这次给的值",
+    );
+  });
+
+  it("没有识别出条件时 activeRule 为 null，不能执行", async () => {
+    const api = new FakeApi({ parse: () => ({ body: parseOk(null) }) });
+    const { state } = await driveParse(api, "帮我找只好股票");
+
+    assert.equal(state.activeRule, null);
+    assert.equal(canRun(state), false);
+
+    const { outcome } = await driveConfirm(api, state);
+    assert.equal(outcome.kind, "blocked");
+    assert.equal(api.callsTo("/screening/run").length, 0);
+  });
+
+  it("运行来源标记为 assumption —— 结果区才能说出「跑的是改后的条件」", async () => {
+    const api = apiWith();
+    const parsed = await driveParse(api, "找 ROE 高、估值合理的股票");
+
+    const next = replaceLeaf(parsed.state.activeRule, "conditions[0].conditions[0]", { value: 12 });
+    assert.ok(next);
+
+    const edited = apply(parsed.state, { type: "rule_replaced", rule: next });
+    const running = apply(edited, { type: "run_started", source: "assumption" });
+
+    assert.equal(running.runSource, "assumption");
+  });
+});
+
+/**
+ * `lastRunRule` 是路径自检的「这份结果出自哪份规则」凭据。
+ *
+ * 它存在的唯一原因是踩过一次真坑：改输入之后旧结果会被保留，
+ * 如果自检不去分辨「这份结果是谁跑出来的」，就会拿上一句话的 path
+ * 去校验新规则 —— 结果是把**本该可用**的编辑能力误关掉。
+ */
+describe("lastRunRule：结果出自哪份规则", () => {
+  const RULE: ScreeningGroupNode = {
+    logic: "and",
+    conditions: [{ field: "roe", operator: ">=", value: 15 }],
+  };
+
+  function parsedState(): ScreeningFlowState {
+    return apply(
+      initialFlowState,
+      { type: "text_changed", text: "ROE 大于 15" },
+      { type: "parse_succeeded", text: "ROE 大于 15", result: parseOk(RULE) },
+    );
+  }
+
+  it("解析之后还没有结果，也就没有「出自哪份规则」", () => {
+    assert.equal(parsedState().lastRunRule, null);
+  });
+
+  it("确认执行 → 记下要跑的那份规则（就是 activeRule）", () => {
+    const state = apply(parsedState(), { type: "run_started", source: "parse" });
+
+    assert.equal(state.lastRunRule, state.activeRule);
+  });
+
+  it("改过阈值再跑 → 记下的是改动后的那份", () => {
+    const parsed = parsedState();
+    const next = replaceLeaf(parsed.activeRule, "conditions[0]", { value: 12 });
+    assert.ok(next);
+
+    const edited = apply(parsed, { type: "rule_replaced", rule: next });
+    const running = apply(edited, { type: "run_started", source: "assumption" });
+
+    assert.equal(running.lastRunRule, next);
+    assert.notEqual(running.lastRunRule, parsed.parseResult?.rule);
+  });
+
+  it("编辑器那条路径与 activeRule 无关 → 记 null（宁可不校验也不乱校验）", () => {
+    const state = apply(parsedState(), { type: "run_started", source: "editor" });
+
+    assert.equal(state.lastRunRule, null);
+  });
+
+  it("改输入 → 凭据清空（旧结果还留着，但不能再拿来校验新规则）", () => {
+    const done = apply(
+      parsedState(),
+      { type: "run_started", source: "parse" },
+      { type: "run_succeeded", result: runResult() },
+    );
+
+    const retyped = apply(done, { type: "text_changed", text: "换一句话" });
+
+    assert.equal(retyped.lastRunRule, null);
+    assert.notEqual(retyped.result, null, "旧结果本身仍然保留");
+  });
+
+  it("重新解析：新 activeRule 与旧凭据不是同一个对象 —— 这正是自检要分辨的", () => {
+    const first = apply(
+      parsedState(),
+      { type: "run_started", source: "parse" },
+      { type: "run_succeeded", result: runResult() },
+    );
+
+    // 真实链路上每次 parse 都会拿到一份全新的规则对象（JSON 反序列化）
+    const reparsed = apply(
+      first,
+      { type: "text_changed", text: "ROE 大于 15" },
+      { type: "parse_started" },
+      {
+        type: "parse_succeeded",
+        text: "ROE 大于 15",
+        result: parseOk({ logic: "and", conditions: [{ field: "roe", operator: ">=", value: 15 }] }),
+      },
+    );
+
+    assert.equal(reparsed.lastRunRule, null);
+    assert.notEqual(reparsed.activeRule, first.activeRule);
+  });
+
+  it("执行失败 → 结果没了，凭据也清空", () => {
+    const state = apply(
+      parsedState(),
+      { type: "run_started", source: "parse" },
+      { type: "run_failed", title: "x", detail: "", code: null, issues: [] },
+    );
+
+    assert.equal(state.lastRunRule, null);
   });
 });

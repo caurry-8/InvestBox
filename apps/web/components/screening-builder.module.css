@@ -348,6 +348,72 @@
   opacity: 0.6;
 }
 
+/* ---------------------------------------------- 解读行里的可编辑阈值（5.1） */
+
+/*
+ * 改过的解读行整体加一道绿色左描边：用户连改了几处之后，
+ * 得能一眼看出「哪几条已经不是我最初看到的了」。
+ */
+.interpretationEdited {
+  border-color: color-mix(in srgb, #1a9d5f 55%, transparent);
+}
+
+.interpretationEdit {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  flex-wrap: wrap;
+}
+
+.interpretationField {
+  font-weight: 500;
+}
+
+/* 数值输入框：窄、跟正文同高，不喧宾夺主 */
+.assumptionInput {
+  width: 84px;
+  padding: 4px 8px;
+  font-size: 13.5px;
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+}
+
+.assumptionInputInvalid {
+  border-color: #e24b4a;
+  color: #e24b4a;
+}
+
+.interpretationUnit {
+  font-size: 13px;
+  opacity: 0.7;
+}
+
+.interpretationChanged {
+  font-size: 12.5px;
+  color: #1a9d5f;
+}
+
+.interpretationWas {
+  margin-left: 6px;
+  opacity: 0.6;
+}
+
+.assumptionInvalidHint {
+  font-size: 12px;
+  color: #e24b4a;
+}
+
+/* 「已修改 N 处」的总提示：比普通说明重一点，但不抢主按钮 */
+.editedHint {
+  margin: 0;
+  padding: 9px 14px;
+  border-radius: 10px;
+  border: 1px solid color-mix(in srgb, #1a9d5f 55%, transparent);
+  background: color-mix(in srgb, #1a9d5f 8%, transparent);
+  font-size: 12.5px;
+  line-height: 1.7;
+}
+
 /* ---------------------------------------------------------------- 提示 */
 
 .note {

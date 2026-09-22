@@ -26,6 +26,8 @@ import type {
   ScreeningRunResult,
 } from "@investbox/shared";
 
+import { childPath } from "./screening-path";
+
 /* ------------------------------------------------------------------ 常量 */
 
 /**
@@ -77,13 +79,14 @@ export type ScreeningFlowStatus =
  * 这次执行用的是哪份规则。
  *
  * - `parse`：用户在 AI 理解区点「确认并筛选」，跑的就是解析出来的那份规则；
+ * - `assumption`：用户**直接改了 AI 理解出的阈值**再跑（Phase 5.1）；
  * - `editor`：用户在条件编辑器里改过条件再跑。
  *
- * 两者可以**不一致**（改完阈值再跑是正常操作）。页面必须能说出当前结果
+ * 三者可以**不一致**（改完阈值再跑是正常操作）。页面必须能说出当前结果
  * 是哪一份规则跑出来的，否则「AI 理解区写着 15%、结果却是按 12% 算的」
  * 会变成一份自相矛盾的页面。
  */
-export type RunSource = "parse" | "editor";
+export type RunSource = "parse" | "assumption" | "editor";
 
 export interface ScreeningFlowState {
   status: ScreeningFlowStatus;
@@ -91,10 +94,48 @@ export interface ScreeningFlowState {
   text: string;
   /** 产生 `parseResult` 的那次输入原文 */
   parsedText: string | null;
+  /**
+   * AI 最初理解的规则，**永不改写**。
+   *
+   * 它是「AI 理解成了什么」的原始记录：用户改过阈值之后，这份仍然保留，
+   * 页面才能继续显示原值供对照。执行时**不**用它。
+   */
   parseResult: ScreeningParseResult | null;
+  /**
+   * 当前真正准备执行的规则（Phase 5.1）。
+   *
+   * 解析成功时等于 `parseResult.rule`；用户直接改某个叶子的阈值时，
+   * 只有它被替换，`parseResult` 一动不动。执行（`confirmAndRun`）用的是它。
+   *
+   * 为什么不合并成一个：两者会分叉，而分叉正是本阶段要表达的东西 ——
+   * 「AI 一开始理解成 15%，你改成了 12%，这次按 12% 跑」。
+   */
+  activeRule: ScreeningGroupNode | null;
+  /** `activeRule` 是否已经偏离 `parseResult.rule`（用户改过阈值） */
+  ruleEdited: boolean;
   result: ScreeningRunResult | null;
-  /** 当前 `result` 是哪份规则跑出来的；没有结果时为 null */
+  /**
+   * 当前 `result` 是哪份规则跑出来的；没有结果、或**输入已经变了**时为 null。
+   *
+   * 「输入一变就清空」是有意的：结果会被保留（Phase 4.3 的行为），但那时它
+   * 已经属于上一句话，再拿它去解释「这次结果用的是改过的条件」就是误导 ——
+   * 页面上的「AI 理解」早已换成新的一句话了。
+   */
   runSource: RunSource | null;
+  /**
+   * 产生当前 `result` 的那份规则**对象**（Phase 5.1 的路径自检用）。
+   *
+   * 只用来回答一个问题：*屏幕上这份结果，是不是就是当前 `activeRule` 跑出来的？*
+   * —— 只有是，`/screening/run` 带回来的叶子 path 才能用来校验本地定位。
+   *
+   * 这不是「靠对象身份定位叶子」（那种做法早被排除）。它只比较
+   * 「是不是同一份规则」，而每次替换叶子都会产生新对象，所以
+   * 「换过规则」与「同一份规则」被区分得干净利落。
+   *
+   * 编辑器那条路径发的是 `buildRule(drafts)`，与 `activeRule` 无关，
+   * 因此记成 null —— 宁可不校验，也不拿无关的 path 去校验。
+   */
+  lastRunRule: ScreeningGroupNode | null;
   /** 面向用户的一句话错误，已经过 `describeParseError` / `describeRunError` 处理 */
   error: string | null;
   /** 错误明细（后端 message），可能为空 */
@@ -110,8 +151,11 @@ export const initialFlowState: ScreeningFlowState = {
   text: "",
   parsedText: null,
   parseResult: null,
+  activeRule: null,
+  ruleEdited: false,
   result: null,
   runSource: null,
+  lastRunRule: null,
   error: null,
   errorDetail: null,
   errorCode: null,
@@ -124,6 +168,13 @@ export type ScreeningFlowAction =
   | { type: "parse_started" }
   | { type: "parse_succeeded"; text: string; result: ScreeningParseResult }
   | { type: "parse_failed"; text: string; title: string; detail: string; code: string | null }
+  /**
+   * 用户直接改了「AI 理解出的某个阈值」。
+   *
+   * 只替换 `activeRule` 里那一个叶子，**不动 `parseResult`**、不触发任何请求 ——
+   * 连续改几个条件也只会在用户点「重新筛选」时发一次 run。
+   */
+  | { type: "rule_replaced"; rule: ScreeningGroupNode }
   | { type: "run_started"; source: RunSource }
   | { type: "run_succeeded"; result: ScreeningRunResult }
   | { type: "run_failed"; title: string; detail: string; code: string | null; issues: ScreeningIssue[] }
@@ -145,6 +196,10 @@ export type ScreeningFlowAction =
  * 3. **结果带着「它是哪份规则跑出来的」**（`runSource`）。AI 理解区和结果区
  *    同时可见，如果用户改过条件再跑，两处显示的阈值本来就会不同 ——
  *    页面得说得出这个差异，否则就是自相矛盾。
+ * 4. **`parseResult` 与 `activeRule` 分开存**（Phase 5.1）。前者是 AI 的原始
+ *    理解、只读；后者是要执行的那份，用户直接改阈值时只换它。
+ *    `text_changed` / `parse_started` 会把两者**一起**清掉 —— 它们永远属于
+ *    同一句话，绝不能出现「输入已经是 B、手里还攥着 A 的改动版规则」。
  */
 export function screeningFlowReducer(
   state: ScreeningFlowState,
@@ -157,10 +212,15 @@ export function screeningFlowReducer(
       return {
         ...state,
         text: action.text,
-        // 解析结果与确认状态立刻失效
+        // 解析结果、待执行的规则与确认状态立刻失效
         status: "idle",
         parsedText: null,
         parseResult: null,
+        activeRule: null,
+        ruleEdited: false,
+        lastRunRule: null,
+        // 旧结果仍然留着，但它不再属于「当前这句话」了
+        runSource: null,
         error: null,
         errorDetail: null,
         errorCode: null,
@@ -174,6 +234,11 @@ export function screeningFlowReducer(
         status: "parsing",
         parsedText: null,
         parseResult: null,
+        activeRule: null,
+        ruleEdited: false,
+        lastRunRule: null,
+        // 旧结果仍然留着，但它不再属于「当前这句话」了
+        runSource: null,
         error: null,
         errorDetail: null,
         errorCode: null,
@@ -188,6 +253,9 @@ export function screeningFlowReducer(
         status: "needs_confirmation",
         parsedText: action.text,
         parseResult: action.result,
+        // 刚解析出来时，要执行的就是 AI 理解的那一份
+        activeRule: action.result.rule,
+        ruleEdited: false,
         error: null,
         errorDetail: null,
         errorCode: null,
@@ -201,10 +269,21 @@ export function screeningFlowReducer(
         status: "error",
         parsedText: null,
         parseResult: null,
+        activeRule: null,
+        ruleEdited: false,
         error: action.title,
         errorDetail: action.detail,
         errorCode: action.code,
         issues: [],
+      };
+
+    case "rule_replaced":
+      // 只换待执行的规则。**不发请求、不动 parseResult** ——
+      // 用户连着改三个阈值，也只会在点「重新筛选」时跑一次。
+      return {
+        ...state,
+        activeRule: action.rule,
+        ruleEdited: true,
       };
 
     case "run_started":
@@ -213,6 +292,8 @@ export function screeningFlowReducer(
         ...state,
         status: "running",
         runSource: action.source,
+        // 记下这份结果将出自哪份规则（编辑器路径与 activeRule 无关，记 null）
+        lastRunRule: action.source === "editor" ? null : state.activeRule,
         error: null,
         errorDetail: null,
         errorCode: null,
@@ -236,6 +317,7 @@ export function screeningFlowReducer(
         status: "error",
         result: null,
         runSource: null,
+        lastRunRule: null,
         error: action.title,
         errorDetail: action.detail,
         errorCode: action.code,
@@ -260,21 +342,22 @@ export function screeningFlowReducer(
  * 是否允许执行筛选。
  *
  * 两个条件缺一不可：
- * 1. 有一份解析结果，且其中确实有可执行的规则（`recognized=false` 的不算）；
+ * 1. 手里有一份**要执行的规则**（`activeRule`，它可能是解析出来的原文，
+ *    也可能是用户改过阈值的版本；`recognized=false` 时它本来就是 null）；
  * 2. 这份规则对应的输入**就是当前输入**（改过输入就作废）。
  *
  * 这是「不确认就不执行」唯一的技术保证 —— UI 上的按钮禁用只是它的表象。
+ *
+ * 注意判断的是 `activeRule` 而不是 `parseResult.rule`：用户改了阈值之后，
+ * 要执行的是改后的那份。改输入会把两者一起清掉，所以这里仍然能挡住
+ * 「拿着 A 的规则去跑 B」。
  *
  * 刻意**不**把 `parsing` / `running` 算进来：那是「忙不忙」，属于 UI 的关注点
  * （见 `isBusy`）。混在一起会让调用顺序变得微妙 —— 组件必须在 dispatch
  * `run_started` **之前**取状态，否则守卫会把自己挡掉。
  */
 export function canRun(state: ScreeningFlowState): boolean {
-  return (
-    state.parseResult?.rule != null &&
-    state.parsedText !== null &&
-    state.parsedText === state.text
-  );
+  return state.activeRule != null && state.parsedText !== null && state.parsedText === state.text;
 }
 
 /** 是否正在处理（解析中或执行中）。UI 用它禁用按钮，防止重复提交。 */
@@ -517,7 +600,8 @@ export async function runRule(
  * 唯一一条从 AI 解析结果走到执行的通路，并且**必须**先过 `canRun`：
  * 没解析、没确认、或者输入已经改过，都直接返回 `blocked` 并且**一个请求都不发**。
  *
- * 执行时直接复用 `state.parseResult.rule`，**不会**再调一次解析 ——
+ * 执行时用的是 `state.activeRule` —— 它默认就是 `parseResult.rule`，
+ * 用户直接改过阈值时是改动后的版本。两种情况都**不会**再调一次解析：
  * 同一句话重复过模型可能得到不同规则，那会让「我确认的到底是哪条」变得无法回答。
  */
 export async function confirmAndRun(
@@ -525,7 +609,7 @@ export async function confirmAndRun(
   state: ScreeningFlowState,
   options: RequestOptions,
 ): Promise<RunOutcome> {
-  const rule = state.parseResult?.rule;
+  const rule = state.activeRule;
   if (!rule || !canRun(state)) {
     return {
       kind: "blocked",
@@ -613,6 +697,16 @@ export interface RuleRow {
   fieldName: string | null;
   /** 叶子条件所属的业务分类；字段未登记或分组行为 null。 */
   category: ScreeningFieldCategory | null;
+  /**
+   * 该行在规则树里的位置（后端同一套写法，见 `screening-path.ts`）。
+   *
+   * 叶子行是叶子的 path；分组行是分组自己的 path。**它由同一次遍历产出**，
+   * 所以「展示出来的是哪一行」与「要改的是哪个节点」永远指向同一个地方 ——
+   * 不会出现「另一套遍历算出来的 path 与展示行对不上」。
+   */
+  path: string;
+  /** 未经本地化的原始比较符（`>=` 而不是 `≥`）。用于拼出后端那一版条件文案。 */
+  rawOperator: string;
 }
 
 export interface RuleDescription {
@@ -629,19 +723,19 @@ function logicOf(rule: ScreeningGroupNode | null): string {
   return rule?.logic ?? "and";
 }
 
-function fieldLabel(name: string, fields: ScreeningFieldDefinition[]): string {
+function fieldLabel(name: string, fields: readonly ScreeningFieldDefinition[]): string {
   return fields.find((field) => field.name === name)?.label ?? name;
 }
 
 /** 字段的业务分类；未登记的字段返回 null（不猜）。 */
 function fieldCategory(
   name: string,
-  fields: ScreeningFieldDefinition[],
+  fields: readonly ScreeningFieldDefinition[],
 ): ScreeningFieldCategory | null {
   return fields.find((field) => field.name === name)?.category ?? null;
 }
 
-function formatValue(node: ScreeningConditionNode, fields: ScreeningFieldDefinition[]): string {
+function formatValue(node: ScreeningConditionNode, fields: readonly ScreeningFieldDefinition[]): string {
   const definition = fields.find((field) => field.name === node.field);
   const unit = definition?.unit ?? "";
 
@@ -675,13 +769,18 @@ function formatValue(node: ScreeningConditionNode, fields: ScreeningFieldDefinit
  */
 export function describeRule(
   rule: ScreeningGroupNode | null,
-  fields: ScreeningFieldDefinition[],
+  fields: readonly ScreeningFieldDefinition[],
 ): RuleDescription | null {
   if (!rule) return null;
 
   const rows: RuleRow[] = [];
 
-  const walk = (node: ScreeningRuleNode, depth: number, connector: string): void => {
+  const walk = (
+    node: ScreeningRuleNode,
+    depth: number,
+    connector: string,
+    path: string,
+  ): void => {
     if (isGroupNode(node)) {
       // DSL 里 `logic` 是可选的（缺省为 and），统一走 logicOf 归一化
       const logic = logicOf(node);
@@ -695,11 +794,13 @@ export function describeRule(
         isGroup: true,
         fieldName: null,
         category: null,
+        path,
+        rawOperator: "",
       });
 
       const inner = LOGIC_LABELS[logic] ?? "且";
       node.conditions.forEach((child, index) => {
-        walk(child, depth + 1, index === 0 ? "" : inner);
+        walk(child, depth + 1, index === 0 ? "" : inner, childPath(path, index));
       });
       return;
     }
@@ -713,13 +814,15 @@ export function describeRule(
       isGroup: false,
       fieldName: node.field,
       category: fieldCategory(node.field, fields),
+      path,
+      rawOperator: node.operator,
     });
   };
 
   const rootLogic = logicOf(rule);
   const rootConnector = LOGIC_LABELS[rootLogic] ?? "且";
   rule.conditions.forEach((child, index) => {
-    walk(child, 0, index === 0 ? "" : rootConnector);
+    walk(child, 0, index === 0 ? "" : rootConnector, childPath("", index));
   });
 
   if (rows.length === 0) return null;
