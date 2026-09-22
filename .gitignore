@@ -51,3 +51,8 @@ coverage/
 .probe-*
 .tmp-*
 .tmp-*/
+
+# ---------- 本地数据库（investbox.db 由 sync CLI 生成，含用户落地的真实数据） ----------
+database/*.db
+database/*.db-shm
+database/*.db-wal

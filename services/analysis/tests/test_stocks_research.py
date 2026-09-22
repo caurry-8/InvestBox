@@ -480,7 +480,7 @@ class TestExistingEndpointsUnchanged:
         注意 Phase 4.2 只改前端，所以断言的是「后端阶段标识已同步，
         但研究接口本身一个字没动」，下面几条用例才是真正的不变式。
         """
-        assert SERVICE_PHASE == "phase-4.2"
+        assert SERVICE_PHASE == "phase-real-data-v1"
 
     def test_root_lists_the_research_endpoint(self, client: TestClient) -> None:
         endpoints = client.get("/").json()["endpoints"]

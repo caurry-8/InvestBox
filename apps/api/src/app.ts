@@ -5,6 +5,7 @@ import express from "express";
 import type { ErrorRequestHandler, RequestHandler } from "express";
 
 import { config, SERVICE_VERSION } from "./config.js";
+import { dataRouter } from "./routes/data.js";
 import { healthRouter } from "./routes/health.js";
 import { screeningRouter } from "./routes/screening.js";
 import { stocksRouter } from "./routes/stocks.js";
@@ -41,6 +42,7 @@ export function createApp(): express.Express {
   app.use(express.json({ limit: "1mb" }));
 
   app.use(healthRouter);
+  app.use(dataRouter);
   app.use(stocksRouter);
   app.use(screeningRouter);
 

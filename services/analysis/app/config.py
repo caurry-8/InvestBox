@@ -40,13 +40,18 @@ class Settings(BaseSettings):
         return [item.strip() for item in self.analysis_cors_origin.split(",") if item.strip()]
 
     # ---------------------------------------------------------- 股票数据源
-    #: 首选数据源：local（本地样本）| tushare（真实在线）
+    #: 首选数据源：
+    #:   - `local`（默认）：本地样本（开发 / 单测用）
+    #:   - `sqlite`：本地 SQLite（推荐生产配置；需先跑 sync 服务）
+    #:   - `tushare`：**已废弃**，仅保留兼容；筛选时直接调 Tushare 接口
     stock_provider: StockProviderName = "local"
 
     #: 首选数据源失败时，是否降级到本地样本数据
+    #: （仅 `stock_provider=tushare` 时生效；`sqlite` 模式永远不会降级）
     stock_enable_fallback: bool = True
 
-    #: Tushare Token。仅在 STOCK_PROVIDER=tushare 时需要，留空表示未连接。
+    #: Tushare Token。仅在 STOCK_PROVIDER=tushare 或同步 Tushare 数据时需要，
+    #: 留空表示未连接。
     tushare_token: str = ""
 
     #: 数据源请求超时（秒）
@@ -54,6 +59,10 @@ class Settings(BaseSettings):
 
     #: 搜索返回条数上限
     stock_search_limit: int = 20
+
+    #: SQLite 数据库文件路径。留空 → 使用 `INVESTBOX_DB_PATH` 环境变量或
+    #: `<仓库根>/database/investbox.db`。**仅 `stock_provider=sqlite` 时生效**。
+    sqlite_path: str = ""
 
     # ---------------------------------------------------------- 日线行情
     # 行情数据源**跟随 `stock_provider`**，不再单独配置：
@@ -133,8 +142,17 @@ class Settings(BaseSettings):
 
     @property
     def fallback_provider(self) -> StockProviderName | None:
-        """降级数据源；首选已是 local 时无需再降级。"""
-        if not self.stock_enable_fallback or self.stock_provider == "local":
+        """降级数据源；首选已是 local / sqlite 时无需再降级。
+
+        - `local` → 无降级（已经是本地）
+        - `sqlite` → 无降级（SQLite 是缓存，没有"降级到缓存"的概念）
+        - `tushare` → 在 Tushare 拉取失败时降级到 local（保持旧版本行为）
+        """
+        if self.stock_provider == "local":
+            return None
+        if self.stock_provider == "sqlite":
+            return None
+        if not self.stock_enable_fallback:
             return None
         return "local"
 

@@ -22,6 +22,13 @@ Phase 4.1：单股研究页 —— `GET /stocks/{symbol}/research` 把已有的
 Phase 4.2：把 `/screening` 做成核心产品页（前端展示层改造）。
 后端**未做任何改动** —— 本阶段只把已有的 parse / run 结果重新组织成
 「条件卡片 + 命中表 + 数据覆盖情况」，并补齐空结果等状态。
+Phase Real Data V1：全 A 股真实数据底座。
+- 新增 `app.storage`（SQLite schema / 连接 / Repository）与 `app.sync`（orchestrator
+  + 6 类同步 + CLI），由 `python -m app.sync.cli bootstrap` 把 Tushare 真实数据
+  落到本地 SQLite；
+- 新增 `app.datasource.sqlite`（5 个 SQLite-backed Provider），生产配置
+  `STOCK_PROVIDER=sqlite` 时筛选引擎直接读 SQLite，**不再实时调 Tushare**；
+- 新增 `GET /data/status` 暴露本地同步状态，前端展示在首页 / /screening 顶部。
 
 不包含：复权处理、股票评分、买卖建议、AI 研究结论等后续阶段能力。
 """
@@ -53,11 +60,11 @@ from app.deps import (
 )
 from app.errors import register_error_handlers
 from app.repository import StockRepository
-from app.routers import health, screening, stocks
+from app.routers import data, health, screening, stocks
 from app.screening.parser.base import ScreeningParser
 
 SERVICE_VERSION = "0.1.0"
-SERVICE_PHASE = "phase-4.2"
+SERVICE_PHASE = "phase-real-data-v1"
 
 
 def create_app(
@@ -137,6 +144,7 @@ def create_app(
     app.include_router(health.router)
     app.include_router(stocks.router)
     app.include_router(screening.router)
+    app.include_router(data.router)
 
     @app.get("/", tags=["meta"], summary="服务信息")
     async def root() -> dict[str, object]:
@@ -147,6 +155,7 @@ def create_app(
             "version": SERVICE_VERSION,
             "endpoints": [
                 "/health",
+                "/data/status",
                 "/stocks/search",
                 "/stocks/{symbol}",
                 "/stocks/{symbol}/daily",

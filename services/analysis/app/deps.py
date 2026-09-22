@@ -2,9 +2,23 @@
 
 根据配置创建数据源 Provider 与仓库，并向路由层暴露取用入口。
 所有依赖都通过这里集中构造，便于在测试中替换成假数据源。
+
+`stock_provider` 三种取值对应的 Provider：
+
+| `stock_provider` | 筛选引擎读取 | 说明 |
+| --- | --- | --- |
+| `local`（默认） | `LocalSeedProvider` + `LocalSeed*` 系列 | 本地样本，开发 / 单测 |
+| `sqlite`（推荐生产） | `SqliteStockProvider` + `Sqlite*` 系列 | 本地 SQLite 缓存 |
+| `tushare`（已废弃） | `TushareProvider` + `Tushare*` 系列 | 旧版本行为，保留兼容 |
+
+新增 `data_source="sqlite"` 后，**筛选请求不再直接依赖 Tushare 网络请求**，
+Tushare 仅在 `app.sync` 子系统中作为数据来源被使用。
 """
 
 from __future__ import annotations
+
+import os
+from pathlib import Path
 
 from fastapi import Request
 
@@ -18,6 +32,13 @@ from app.datasource.local_quotes import LocalSeedQuoteProvider
 from app.datasource.local_valuations import LocalSeedValuationProvider
 from app.datasource.market_provider import MarketProvider
 from app.datasource.quote_provider import QuoteProvider
+from app.datasource.sqlite import (
+    SqliteFinancialProvider,
+    SqliteMarketProvider,
+    SqliteQuoteProvider,
+    SqliteStockProvider,
+    SqliteValuationProvider,
+)
 from app.datasource.tushare import TushareProvider
 from app.datasource.tushare_financials import TushareFinancialProvider
 from app.datasource.tushare_market import TushareMarketProvider
@@ -29,6 +50,7 @@ from app.screening.parser.base import ScreeningParser
 from app.screening.parser.llm import LLMScreeningParser
 from app.screening.parser.llm_transport import OpenAICompatibleTransport
 from app.screening.parser.mock import MockScreeningParser
+from app.storage.connection import Database
 
 REPOSITORY_STATE_KEY = "stock_repository"
 SCREENING_PARSER_STATE_KEY = "screening_parser"
@@ -63,8 +85,25 @@ def create_screening_parser(settings: Settings) -> ScreeningParser:
     return MockScreeningParser()
 
 
+def _resolve_database(settings: Settings) -> Database:
+    """根据 `settings.sqlite_path` 或环境变量构造 `Database`。"""
+    if settings.sqlite_path:
+        return Database(path=Path(settings.sqlite_path).expanduser().resolve())
+    env = os.environ.get("INVESTBOX_DB_PATH", "").strip()
+    if env:
+        return Database(path=Path(env).expanduser().resolve())
+    return Database()
+
+
 def create_provider(name: StockProviderName, settings: Settings) -> StockProvider:
-    """按名称创建股票基础信息数据源。"""
+    """按名称创建股票基础信息数据源。
+
+    - `local` → 本地样本
+    - `sqlite` → 本地 SQLite（**生产推荐**，需先跑 sync）
+    - `tushare` → 已废弃；保留用于单测 Tushare 直连场景
+    """
+    if name == "sqlite":
+        return SqliteStockProvider(_resolve_database(settings))
     if name == "tushare":
         return TushareProvider(
             settings.tushare_token,
@@ -74,7 +113,11 @@ def create_provider(name: StockProviderName, settings: Settings) -> StockProvide
 
 
 def create_repository(settings: Settings) -> StockRepository:
-    """按配置创建股票仓库，包含可选的降级数据源。"""
+    """按配置创建股票仓库，包含可选的降级数据源。
+
+    `sqlite` 模式下**不装配降级** —— SQLite 是缓存，"降级到缓存"没有意义；
+    `tushare` 模式下保留旧的 local 降级行为（向后兼容旧测试 / 旧配置）。
+    """
     provider = create_provider(settings.stock_provider, settings)
     fallback_name = settings.fallback_provider
     fallback = create_provider(fallback_name, settings) if fallback_name else None
@@ -84,12 +127,15 @@ def create_repository(settings: Settings) -> StockRepository:
 def create_quote_provider(settings: Settings) -> QuoteProvider:
     """按配置创建日线行情数据源。
 
-    行情数据源跟随 `stock_provider`，避免出现「股票列表来自 Tushare、
-    行情来自本地样本」这种半真半假的组合。
+    行情数据源**严格跟随 `stock_provider`**：
+    - `local` → 本地样本行情（开发 / 单测）
+    - `sqlite` → 本地 SQLite 行情（生产推荐）
+    - `tushare` → Tushare 直连（已废弃）
 
-    与 `create_repository` 不同，这里**不装配降级数据源**：
-    真实行情不可用时返回 503，绝不回落到样本行情（那等于伪造行情）。
+    三种模式都不做"行情源额外降级" —— 真实行情不可用时返回 503，绝不回落到样本。
     """
+    if settings.stock_provider == "sqlite":
+        return SqliteQuoteProvider(_resolve_database(settings))
     if settings.stock_provider == "tushare":
         return TushareDailyQuoteProvider(
             settings.tushare_token,
@@ -99,13 +145,9 @@ def create_quote_provider(settings: Settings) -> QuoteProvider:
 
 
 def create_financial_provider(settings: Settings) -> FinancialProvider:
-    """按配置创建财务数据源。
-
-    与行情一致，数据源跟随 `stock_provider`，避免出现
-    「股票列表来自 Tushare、财务来自本地样本」这种半真半假的组合；
-    同样**不装配降级数据源** —— 真实财务拿不到时宁可 503，
-    也不回落到样本报表。
-    """
+    """按配置创建财务数据源。"""
+    if settings.stock_provider == "sqlite":
+        return SqliteFinancialProvider(_resolve_database(settings))
     if settings.stock_provider == "tushare":
         return TushareFinancialProvider(
             settings.tushare_token,
@@ -115,13 +157,9 @@ def create_financial_provider(settings: Settings) -> FinancialProvider:
 
 
 def create_valuation_provider(settings: Settings) -> ValuationProvider:
-    """按配置创建估值数据源。
-
-    与行情 / 财务一致，数据源跟随 `stock_provider`：
-    避免出现「股票列表来自 Tushare、估值来自本地样本」这种半真半假的组合。
-    同样**不装配降级数据源** —— 真实估值拿不到时宁可 503，
-    也不回落到样本估值。
-    """
+    """按配置创建估值数据源。"""
+    if settings.stock_provider == "sqlite":
+        return SqliteValuationProvider(_resolve_database(settings))
     if settings.stock_provider == "tushare":
         return TushareValuationProvider(
             settings.tushare_token,
@@ -131,13 +169,9 @@ def create_valuation_provider(settings: Settings) -> ValuationProvider:
 
 
 def create_market_provider(settings: Settings) -> MarketProvider:
-    """按配置创建当日行情指标数据源（涨跌幅 / 换手率 / 量比）。
-
-    与行情 / 财务 / 估值一致，数据源跟随 `stock_provider`：
-    避免出现「股票列表来自 Tushare、行情指标来自本地样本」这种半真半假的组合。
-    同样**不装配降级数据源** —— 真实行情指标拿不到时宁可 503，
-    也不回落到样本数据。
-    """
+    """按配置创建当日行情指标数据源（涨跌幅 / 换手率 / 量比）。"""
+    if settings.stock_provider == "sqlite":
+        return SqliteMarketProvider(_resolve_database(settings))
     if settings.stock_provider == "tushare":
         return TushareMarketProvider(
             settings.tushare_token,

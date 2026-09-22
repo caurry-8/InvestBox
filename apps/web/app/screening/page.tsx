@@ -1,6 +1,7 @@
 import type { Metadata } from "next";
 import Link from "next/link";
 
+import { DataStatusBadge } from "@/components/data-status-badge";
 import { ScreeningBuilder } from "@/components/screening-builder";
 
 import styles from "../page.module.css";
@@ -33,6 +34,8 @@ export default function ScreeningPage() {
             你确认之后才开始计算 —— 哪只股票入选由固定规则算出，不是模型说了算。
           </p>
         </header>
+
+        <DataStatusBadge />
 
         <ScreeningBuilder />
 

@@ -35,30 +35,36 @@
 
 ## 数据来源与「无 Token 也能跑」
 
-V1 项目内置了一份**本地演示数据**（基础信息 56 只、行情 / 财务 / 估值 各 5 只），
-**没有 Tushare Token 也能立刻启动**：
+V1 项目仍然内置了一份**本地演示数据**（基础信息 56 只、行情 / 财务 / 估值 各 5 只），
+**没有 Tushare Token 也能立刻启动 `STOCK_PROVIDER=local` 模式**。
 
-- `/screening` 首页能正常打开，例子可以直接点；
-- 自然语言 → 解析 → 确认 → 筛选 → 结果的整条闭环都可以走通；
-- 结果区上方会有**醒目的橙色提示**「当前为本地演示数据，仅用于功能体验」；
-- 接口响应的 `data_source.is_live` 全部为 `false`，`data_source.message` 里写明数据来源。
+Phase Real Data V1 起，推荐配置是 **`STOCK_PROVIDER=sqlite`**：
+筛选引擎从本地 SQLite 读取，由 `python -m app.sync.cli bootstrap`
+从 Tushare 落地数据；本机没有 Tushare Token 时，明确报
+`STOCK_PROVIDER_NOT_CONFIGURED`，不再悄悄回落到 56 只 demo 股票。
 
-> **重要**：本地演示数据是**人工编造的样本**，**只用于体验功能**。结果数量有限，
-> 不是完整、权威的股票筛选，不能作为投资依据。投资决策请使用真实数据。
-
-要切换到真实数据，只需要：
+要切换到真实数据，按以下顺序操作：
 
 ```bash
 # services/analysis/.env
-STOCK_PROVIDER=tushare
-QUOTE_PROVIDER=tushare
-FINANCIAL_PROVIDER=tushare
-VALUATION_PROVIDER=tushare
-MARKET_PROVIDER=tushare
+STOCK_PROVIDER=sqlite
 TUSHARE_TOKEN=你的token
+
+# 首次：初始化（拉全 A 股 + 200 自然日历史 + 财务 + 估值 + 技术指标）
+cd services/analysis && source .venv/Scripts/activate
+python -m app.sync.cli bootstrap
+
+# 之后：每个交易日盘后增量同步
+python -m app.sync.cli sync                # 跑全链路（universe → 行情 → 财务 → 估值 → 技术）
+python -m app.sync.cli sync --type=daily_quote   # 只补今日行情
+python -m app.sync.cli status              # 看当前数据底座状态
+python -m app.sync.cli verify              # 校验一致性
 ```
 
 Token 只放在 `.env`（`.gitignore` 已覆盖），**不要提交到 git**。
+
+数据落地后所有筛选请求都从本地 SQLite 读，**不再实时调 Tushare**——
+满足"筛选请求不得直接依赖 Tushare 网络请求"。
 
 ## 5 分钟跑起来
 
@@ -66,7 +72,7 @@ Token 只放在 `.env`（`.gitignore` 已覆盖），**不要提交到 git**。
 # 1. 装 Node 侧依赖（会自动构建 packages/shared）
 npm install
 
-# 2. 复制环境变量（全部用默认值即可，没有 Tushare Token 也能跑）
+# 2. 复制环境变量（全部用默认值即可，没有 Tushare Token 也能跑——见 STOCK_PROVIDER）
 cp .env.example .env
 cp apps/api/.env.example apps/api/.env
 cp apps/web/.env.example apps/web/.env
@@ -80,7 +86,12 @@ python -m venv .venv
 pip install -r requirements-dev.txt
 cd ../..
 
-# 4. 分别在三个终端启动三个服务
+# 4. （可选）连接真实数据：先一次性 bootstrap，之后每天盘后增量 sync
+cd services/analysis && source .venv/Scripts/activate
+python -m app.sync.cli bootstrap           # 首次：拉全 A 股 + 历史 + 财务 + 估值 + 技术
+python -m app.sync.cli status             # 检查数据底座是否就绪
+
+# 5. 分别在三个终端启动三个服务
 npm run dev:web                            # 前端        :3000
 npm run dev:api                            # API         :4000
 cd services/analysis && source .venv/Scripts/activate \
@@ -88,11 +99,29 @@ cd services/analysis && source .venv/Scripts/activate \
 ```
 
 打开 <http://localhost:3000> 就能看到首页，**核心入口是「开始智能选股」** → <http://localhost:3000/screening>。
+首页与 /screening 顶部会显示「A 股股票池 / 数据日期 / 同步时间 / 状态」徽标
+（来自 `GET /data/status`）。
 
 > 前端依赖 API 服务，API 依赖分析服务。三个都起来才能执行筛选。
-> 没有 Tushare Token 时，`/screening/run` 会跑通整条闭环，但结果上方会**始终**
-> 显示橙色提示「当前为本地演示数据」—— 页面不会用 0 顶替，也不会把样本数据
-> 伪装成真实数据。
+>
+> **数据模式**（`services/analysis/.env` 的 `STOCK_PROVIDER`）：
+> - `local` —— 内置样本数据，开发 / 单测；
+> - `sqlite`（推荐生产）—— 本地 SQLite，由 `python -m app.sync.cli` 从 Tushare 写入；
+> - `tushare` —— 已废弃，仅保留兼容。
+>
+> 没有 Tushare Token 时：`local` 模式可跑；`sqlite` / `tushare` 模式报 `*_PROVIDER_NOT_CONFIGURED`，
+> 页面顶部徽标给出明确原因 —— 不再悄悄回落到 56 只 demo 股票。
+
+### Windows 任务计划程序（盘后多次同步）
+
+`python -m app.sync.cli sync` 幂等可重复执行；
+建议在交易日 **16:00 / 17:00 / 18:00 / 19:00** 各跑一次（数据源通常分批发布），
+当天已同步则秒级返回。
+
+在 `tasks/sync-data.ps1` 准备好脚本，然后用「任务计划程序」配置触发器：
+任务 → 新建 → 触发器 → 每天 16:00 起每 1 小时 → 操作 → 启动程序 →
+`C:\...\services\analysis\.venv\Scripts\python.exe` `-m app.sync.cli sync`。
+无需 Windows 服务或 Docker。
 
 详细命令、错误码、目录结构见下面各章节。
 
@@ -330,7 +359,7 @@ Node API 48 条、pytest 1318 条均未变 —— 后端确实没动。
 | API | Node.js + Express + TypeScript | Node 22 / Express 5.2.1 |
 | 分析引擎 | Python + FastAPI + Uvicorn | Python 3.13 / FastAPI 0.141.1 |
 | 拼音 | pypinyin | 0.55.0 |
-| 数据库 | PostgreSQL（仅配置，尚未承载数据） | 17（Docker 镜像） |
+| 数据库 | SQLite（WAL；推荐生产） | 标准库自带，无需安装 |
 | 包管理 | npm workspaces（Node 部分） | npm 10.x |
 
 ---
@@ -423,14 +452,37 @@ InvestBox/
 │     │  │  ├─ engine.py           # ScreeningEngine（执行 + 逐条解释）
 │     │  │  ├─ universe.py         # 模拟股票池数据文件加载
 │     │  │  └─ codes.py            # 错误码 / 提示码
-│     │  └─ routers/{health,stocks,screening}.py
+│     │  ├─ datasource/
+│     │  │  ├─ sqlite/             # ★ Phase Real Data V1：5 个 SQLite-backed Provider
+│     │  │  └─ ... (local_*/tushare_* 不变)
+│     │  ├─ storage/                # ★ Phase Real Data V1：SQLite 持久化层
+│     │  │  ├─ schema.py            # DDL + schema_version
+│     │  │  ├─ connection.py        # Database / DatabaseConnection（WAL + busy_timeout）
+│     │  │  └─ repository.py       # 7 张事实表 + sync_records + sync_state 的 Repository
+│     │  ├─ sync/                   # ★ Phase Real Data V1：Tushare → SQLite 同步
+│     │  │  ├─ orchestrator.py      # SyncOrchestrator（bootstrap / incremental / sync_one）
+│     │  │  ├─ sync_universe.py     # stock_basic → stocks
+│     │  │  ├─ sync_quotes.py       # daily → daily_quotes（按 trade_date 批量）
+│     │  │  ├─ sync_basic.py        # daily_basic → daily_basic
+│     │  │  ├─ sync_financials.py    # fina_indicator → financial_metrics
+│     │  │  ├─ sync_valuations.py    # daily_basic 派生 + dividend → valuation_metrics
+│     │  │  ├─ sync_technical.py     # compute_technical_metrics(daily_quotes) → technical_metrics
+│     │  │  ├─ sync_state.py        # DataStatus / build_data_status（前端 + CLI 共用）
+│     │  │  ├─ datasource.py        # TushareBulkClient（按 trade_date / period 批量拉取）
+│     │  │  ├─ base.py              # SyncOutcome / SyncReport / assert_not_future / chunked
+│     │  │  └─ cli.py               # `python -m app.sync.cli {bootstrap,sync,status,verify}`
+│     │  └─ routers/{health,stocks,screening,data}.py   # ★ data.py 新增
 │     ├─ tests/                     # pytest 测试
+│     │  ├─ test_storage.py         # ★ 17 个 SQLite 落库测试
+│     │  ├─ test_sqlite_providers.py# ★ 9 个 SQLite-backed Provider 测试
+│     │  ├─ test_sync.py            # ★ 11 个 sync / MockTransport 测试
 │     │  └─ fixtures/               # 指标测试用的确定性行情 fixture（非真实行情）
 │     ├─ requirements.txt / requirements-dev.txt
 │     └─ pyproject.toml             # ruff / pytest 配置
 ├─ packages/shared/                 # 跨服务共享类型与常量
-├─ database/                        # PostgreSQL 配置与迁移脚本
-├─ docker-compose.yml               # 本地 PostgreSQL（可选）
+├─ database/                        # ★ Phase Real Data V1 改为 SQLite 落库位置
+│                                     （默认 <仓库根>/database/investbox.db；
+│                                     INVESTBOX_DB_PATH 可覆盖）
 └─ package.json                     # npm workspaces 根
 ```
 
@@ -444,7 +496,7 @@ InvestBox/
 | npm | >= 10 | ✅ 10.9.7 |
 | Python | >= 3.11 | ✅ 3.13.12 |
 | Git | 任意较新版本 | ✅ 2.55.0 |
-| Tushare Token | 可选；**无 Token 时跑本地演示数据** | — |
+| Tushare Token | 可选；`STOCK_PROVIDER=sqlite/local` 不需要；`sqlite+tushare` 模式必须 | — |
 
 ---
 
@@ -492,6 +544,70 @@ cd services/analysis && source .venv/Scripts/activate \
 
 > 前端依赖 **API 服务**，API 又依赖 **分析服务**。
 > 三个都启动后才能搜到结果 / 执行筛选；分析服务未启动时，API 会返回 503 而不是崩溃。
+
+## 数据同步架构（Phase Real Data V1）
+
+```text
+                ┌──────────────────────────────────────────────┐
+                │  Tushare (api.tushare.pro)                    │
+                │  stock_basic / daily / daily_basic /         │
+                │  fina_indicator / dividend / trade_cal       │
+                └──────────────┬───────────────────────────────┘
+                               │  批量：按 trade_date 取全 A 股
+                               │  按 report_period 取全 A 股财报
+                               ▼
+   ┌─────────────────────────────────────────────────────────────┐
+   │  services/analysis/app/sync/  (Python, 仅 sync 路径)         │
+   │  UniverseSync → DailyQuoteSync → DailyBasicSync →           │
+   │  FinancialSync → ValuationSync → TechnicalSync              │
+   │                                                             │
+   │  · 增量边界：local latest_trade_date + 1（用 trade_cal 算） │
+   │  · 幂等：INSERT ... ON CONFLICT DO UPDATE                  │
+   │  · 审计：sync_records 表（status / records_count /          │
+   │    error_code / metadata）                                  │
+   │  · 状态：sync_state 表（每类数据 latest / last_synced）       │
+   │  · 校验：assert_not_future 拒绝未来日期                     │
+   └────────────────────────┬────────────────────────────────────┘
+                            ▼
+               ┌────────────────────────────┐
+               │  database/investbox.db     │
+               │  7 张表 + WAL 模式          │
+               └─────────────┬──────────────┘
+                             │  每次筛选从本地读
+                             ▼
+   ┌─────────────────────────────────────────────────────────────┐
+   │  services/analysis/app/datasource/sqlite/                    │
+   │  SqliteStockProvider / SqliteQuoteProvider /                 │
+   │  SqliteFinancialProvider / SqliteValuationProvider /         │
+   │  SqliteMarketProvider                                        │
+   │                                                             │
+   │  实现 StockProvider / QuoteProvider /                       │
+   │  FinancialProvider / ValuationProvider / MarketProvider       │
+   │  与原 LocalSeed*/Tushare* Provider 同一接口                   │
+   └────────────────────────┬────────────────────────────────────┘
+                            ▼
+                ┌───────────────────────────┐
+                │  ScreeningUniverseProvider│
+                │  （按需取数 / 熔断 / 缺失值）│
+                └───────────────────────────┘
+                            │
+                            ▼
+                ┌───────────────────────────┐
+                │  GET /screening/run       │
+                │  5000+ 只标的逐一判断     │
+                └───────────────────────────┘
+```
+
+**关键约定**：
+
+- `STOCK_PROVIDER=sqlite` 时筛选请求**绝不**触发网络请求 —— 数据全在本地；
+- Tushare 仅在 `app.sync` 子系统中作为数据来源被使用；
+- 同步失败（任意一类）**不**让其它类停止；`sync_records.status` 与
+  `sync_state.sync_status` 分别记录每类同步的状态；
+- 当天的 `trade_date` 必须由数据源实际返回才能推进 `latest_trade_date`，
+  不会"假设今天是交易日"就硬推进；
+- 单只标的 `None` 字段**不**用 `0` 顶替 —— 引擎层的"符合 / 不符合 /
+  数据不足 / 数据不可用"四分类语义完全保持。
 
 ---
 
@@ -571,15 +687,23 @@ Phase 4.2 把展示派生拆到 `lib/screening-view.ts`，是为了让上面那�
 | Provider | 说明 | `is_live` |
 | --- | --- | --- |
 | `local-seed` | 本地样本数据（`seed_a_share.json`，56 只） | `false` |
-| `tushare` | Tushare `stock_basic` 接口，只取股票基础信息 | 成功拉取后为 `true` |
+| `tushare` | Tushare `stock_basic` 接口，只取股票基础信息（**已废弃**，仅保留兼容） | 成功拉取后为 `true` |
+| `sqlite`（推荐生产） | 本地 SQLite（`database/investbox.db`） | 数据库非空为 `true` |
 
 通过 `.env` 切换：
 
 ```bash
-STOCK_PROVIDER=local      # 默认，无需任何凭据
+STOCK_PROVIDER=local          # 默认，无需任何凭据
 STOCK_ENABLE_FALLBACK=true
 
-# 使用真实数据源时（Token 只放 .env，绝不入库）
+# 推荐生产：本地 SQLite 缓存，由 sync 服务从 Tushare 写入
+STOCK_PROVIDER=sqlite
+TUSHARE_TOKEN=你的token        # 用于 sync，**不**用于运行时筛选
+# 首次：
+cd services/analysis && source .venv/Scripts/activate
+python -m app.sync.cli bootstrap
+
+# 旧版直连 Tushare（已废弃，仅保留兼容）
 STOCK_PROVIDER=tushare
 TUSHARE_TOKEN=你的token
 
@@ -588,10 +712,12 @@ QUOTE_DEFAULT_DAYS=120    # 未指定时间窗时默认返回多少个交易日
 QUOTE_MAX_DAYS=1000       # 单次请求的交易日上限
 ```
 
-降级行为（**仅作用于股票基础信息**）：
+降级行为（**仅作用于股票基础信息；`sqlite` 模式永远不降级**）：
 
 - `tushare` 未配置 Token / 请求失败 → 自动降级到本地样本数据，
   响应的 `data_source.message` 会说明降级原因，`is_live` 为 `false`。
+- `sqlite` 模式下数据库为空 → 抛 `STOCK_PROVIDER_NOT_CONFIGURED`（或
+  `STOCK_DATA_UNAVAILABLE`），**不**回落到本地样本。
 - 所有数据源都不可用 → `/stocks/*` 返回 **503**（`STOCK_DATA_UNAVAILABLE`），
   进程与 `/health` 不受影响。
 

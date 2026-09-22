@@ -1,6 +1,7 @@
 import { APP_NAME } from "@investbox/shared";
 import Link from "next/link";
 
+import { DataStatusBadge } from "@/components/data-status-badge";
 import { StockSearch } from "@/components/stock-search";
 
 import styles from "./page.module.css";
@@ -25,6 +26,8 @@ export default function Home() {
           <h1 className={styles.title}>{APP_NAME}</h1>
           <p className={styles.subtitle}>A 股全市场智能选股工具 · 用一句话描述你想找什么样的股票</p>
         </header>
+
+        <DataStatusBadge />
 
         <nav className={styles.hero}>
           <h2 className={styles.heroTitle}>你想找什么样的股票？</h2>

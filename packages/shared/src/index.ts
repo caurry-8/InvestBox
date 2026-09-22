@@ -10,7 +10,7 @@
 export const APP_NAME = "InvestBox";
 
 /** 当前开发阶段标识，便于前端与接口返回中直观看到进度。 */
-export const PHASE = "phase-4.2";
+export const PHASE = "phase-real-data-v1";
 
 /**
  * 市场标识。
@@ -670,3 +670,67 @@ export const SCREENING_UNIVERSES = ["mock", "a_share"] as const;
 
 /** 单次筛选最多返回多少只入选股票（与 Python 侧校验保持一致）。 */
 export const SCREENING_RUN_LIMIT_MAX = 200;
+
+/* ---------------------------------------------------------------------------
+ * 数据底座状态契约（Phase Real Data V1）
+ * ---------------------------------------------------------------------------
+ * 描述本地 SQLite 的同步状态，由 services/analysis 的 `GET /data/status` 返回。
+ * 前端用它在首页 / /screening 顶部展示「现在这份数据是什么状态」。
+ */
+
+/** sync_state 表里 sync_status 的合法取值。 */
+export type DataSyncStatus =
+  | "pending"
+  | "running"
+  | "success"
+  | "failed"
+  | "waiting_for_source";
+
+/** 单类数据的同步状态条目。 */
+export interface DataSyncState {
+  /** 数据类型：universe / daily_quote / daily_basic / financial / valuation / technical */
+  data_type: string;
+  /** 该数据源的最新交易日（YYYY-MM-DD），可能为 null */
+  latest_trade_date: string | null;
+  /** 最近一次同步时间（ISO 8601），可能为 null */
+  last_synced_at: string | null;
+  sync_status: DataSyncStatus;
+  records_synced: number;
+  notes: string | null;
+}
+
+/** 同步记录审计日志条目。 */
+export interface DataSyncRecord {
+  id: number;
+  sync_type: string;
+  trade_date: string | null;
+  started_at: string;
+  finished_at: string | null;
+  status: "running" | "success" | "failed" | "partial";
+  records_count: number;
+  error_code: string | null;
+  error_message: string | null;
+  source: string | null;
+}
+
+/** `GET /data/status` 响应。 */
+export interface DataStatusReport {
+  /** 数据库文件绝对路径 */
+  database_path: string;
+  /** 底座是否已经同步到至少一笔 universe + daily_quotes + daily_basic */
+  is_ready: boolean;
+  /** 当 `is_ready=false` 时给出原因；成功时为 null */
+  reason: string | null;
+  /** 股票池中的标的数 */
+  stock_count: number;
+  /** 数据库里所有行情表里最新的那个交易日 */
+  latest_trade_date: string | null;
+  /** 各表的当前记录数 */
+  counts: Record<string, number>;
+  /** 每类数据源的同步状态 */
+  sync_states: DataSyncState[];
+  /** 最近 10 条同步记录（审计日志） */
+  recent_sync_records: DataSyncRecord[];
+  /** 前端直接拿来展示的提示语 */
+  hint: string;
+}
