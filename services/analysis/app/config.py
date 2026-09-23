@@ -12,7 +12,15 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 from app.screening.parser.llm_transport import DEFAULT_LLM_BASE_URL, DEFAULT_LLM_MODEL
 
 #: 支持的股票数据源
-StockProviderName = Literal["local", "tushare"]
+#:
+#: - `local`：本地样本（默认；开发 / 单测）
+#: - `sqlite`：本地 SQLite 缓存（**推荐生产**；由 `app.sync` 从 Tushare 落地）
+#: - `tushare`：**已废弃**，仅保留兼容；筛选时直接调 Tushare 接口
+#:
+#: 三个取值都在 `app.deps.create_provider` / `create_*_provider` 里有对应实现。
+#: 漏掉 `sqlite` 会让 `STOCK_PROVIDER=sqlite` 在 `Settings()` 构造时直接
+#: `ValidationError` —— 所以这里必须与 deps 的实现保持同步。
+StockProviderName = Literal["local", "sqlite", "tushare"]
 
 #: 自然语言解析器实现
 ScreeningParserName = Literal["mock", "llm"]

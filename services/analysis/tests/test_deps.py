@@ -7,6 +7,7 @@
 
 from __future__ import annotations
 
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -15,15 +16,28 @@ from pydantic import ValidationError
 from app.config import Settings
 from app.datasource.base import StockProvider
 from app.datasource.local import LocalSeedProvider
+from app.datasource.local_financials import LocalSeedFinancialProvider
+from app.datasource.local_market import LocalSeedMarketProvider
 from app.datasource.local_quotes import LocalSeedQuoteProvider
+from app.datasource.local_valuations import LocalSeedValuationProvider
 from app.datasource.quote_provider import QuoteProvider, QuoteProviderNotConfiguredError
+from app.datasource.sqlite import (
+    SqliteFinancialProvider,
+    SqliteMarketProvider,
+    SqliteQuoteProvider,
+    SqliteStockProvider,
+    SqliteValuationProvider,
+)
 from app.datasource.tushare import TushareProvider
 from app.datasource.tushare_quotes import TushareDailyQuoteProvider
 from app.deps import (
+    create_financial_provider,
+    create_market_provider,
     create_provider,
     create_quote_provider,
     create_repository,
     create_screening_parser,
+    create_valuation_provider,
     get_quote_provider,
     get_repository,
 )
@@ -225,6 +239,107 @@ class TestSettingsDefaults:
         # 数据源名称是枚举型，拼错时应当立刻报错而不是静默回落到本地
         with pytest.raises(ValidationError):
             make_settings(stock_provider="nonexistent")
+
+
+class TestSqliteProviderConfig:
+    """`STOCK_PROVIDER=sqlite`（生产推荐配置）的回归测试。
+
+    背景：`StockProviderName` 一度只声明了 `local` / `tushare`，
+    而 `deps.create_*_provider` 已经实现了 `sqlite` 分支 ——
+    结果是 `STOCK_PROVIDER=sqlite` 在 `Settings()` 构造时直接 `ValidationError`，
+    所谓「生产模式」根本启动不了。这组用例把「配置声明」与
+    「factory 实现」锁在一起，防止再次脱节。
+    """
+
+    def test_sqlite_is_accepted_by_settings(self) -> None:
+        """配置层必须承认 `sqlite` —— 这是启动 `STOCK_PROVIDER=sqlite` 的前提。"""
+        settings = make_settings(stock_provider="sqlite")
+        assert settings.stock_provider == "sqlite"
+
+    def test_sqlite_stock_provider_is_sqlite_backed(self, tmp_dir: Path) -> None:
+        """工厂必须返回真正读 SQLite 的 Provider，而不是样本 / Tushare。"""
+        settings = make_settings(stock_provider="sqlite", sqlite_path=str(tmp_dir / "inv.db"))
+        provider = create_provider("sqlite", settings)
+
+        assert isinstance(provider, SqliteStockProvider)
+        assert provider.name == "sqlite-stocks"
+        # sqlite 里的数据由 sync 从 Tushare 落地，属于「真实数据」范畴
+        assert provider.is_live is True
+
+    def test_sqlite_mode_never_falls_back_to_demo(self, tmp_dir: Path) -> None:
+        """`STOCK_ENABLE_FALLBACK=true` 也不能让 sqlite 模式挂上样本降级。
+
+        这是需求里的硬约束：生产数据缺失时必须明确失败，
+        绝不能静默用 56 只演示股票顶替真实全 A 股。
+        """
+        settings = make_settings(
+            stock_provider="sqlite",
+            stock_enable_fallback=True,
+            sqlite_path=str(tmp_dir / "inv.db"),
+        )
+
+        assert settings.fallback_provider is None
+        repository = create_repository(settings)
+        # 私有属性断言：这里就是要确认「没有挂 fallback」，行为本身不可从外部观察
+        assert repository._fallback is None  # noqa: SLF001
+
+    def test_empty_sqlite_db_yields_no_demo_stocks(self, tmp_path: Path) -> None:
+        """空 SQLite 库 → 索引为空，**不是**回落到 56 只样本。
+
+        用 pytest 的 `tmp_path`（保留策略为 `all`）而不是 `tmp_dir`：
+        `Database` 会持有种子连接，Windows 下会锁住 .db 文件，
+        自管理目录在退出时删除会拿到 WinError 32。
+        """
+        settings = make_settings(
+            stock_provider="sqlite",
+            stock_enable_fallback=True,
+            sqlite_path=str(tmp_path / "empty.db"),
+        )
+        repository = create_repository(settings)
+        run_async(repository.load())
+
+        # 明确「没有数据」，而不是「有 56 只演示数据」
+        assert repository.size == 0
+        assert repository.is_ready is False
+        assert repository.info.provider == "sqlite-stocks"
+        assert repository.info.is_live is False
+        # 说明里要给出可操作的指引（去跑 sync），而不是假装数据是好的
+        assert "sync" in repository.info.message
+
+    def test_quote_provider_follows_sqlite(self, tmp_dir: Path) -> None:
+        settings = make_settings(stock_provider="sqlite", sqlite_path=str(tmp_dir / "inv.db"))
+        provider = create_quote_provider(settings)
+
+        assert isinstance(provider, SqliteQuoteProvider)
+        assert not isinstance(provider, LocalSeedQuoteProvider)
+
+    def test_financial_provider_follows_sqlite(self, tmp_dir: Path) -> None:
+        settings = make_settings(stock_provider="sqlite", sqlite_path=str(tmp_dir / "inv.db"))
+        provider = create_financial_provider(settings)
+
+        assert isinstance(provider, SqliteFinancialProvider)
+        assert not isinstance(provider, LocalSeedFinancialProvider)
+
+    def test_valuation_provider_follows_sqlite(self, tmp_dir: Path) -> None:
+        settings = make_settings(stock_provider="sqlite", sqlite_path=str(tmp_dir / "inv.db"))
+        provider = create_valuation_provider(settings)
+
+        assert isinstance(provider, SqliteValuationProvider)
+        assert not isinstance(provider, LocalSeedValuationProvider)
+
+    def test_market_provider_follows_sqlite(self, tmp_dir: Path) -> None:
+        settings = make_settings(stock_provider="sqlite", sqlite_path=str(tmp_dir / "inv.db"))
+        provider = create_market_provider(settings)
+
+        assert isinstance(provider, SqliteMarketProvider)
+        assert not isinstance(provider, LocalSeedMarketProvider)
+
+    def test_local_and_tushare_behaviour_unchanged(self) -> None:
+        """新增 sqlite 不能改变 local / tushare 的既有行为。"""
+        assert isinstance(create_provider("local", make_settings()), LocalSeedProvider)
+        # tushare 仍保留旧的 local 降级
+        tushare_settings = make_settings(stock_provider="tushare", stock_enable_fallback=True)
+        assert tushare_settings.fallback_provider == "local"
 
 
 class TestProviderContract:

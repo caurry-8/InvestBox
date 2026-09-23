@@ -35,13 +35,30 @@
 
 ## 数据来源与「无 Token 也能跑」
 
+`STOCK_PROVIDER` **只接受三个取值**，配置层（`app/config.py` 的 `StockProviderName`）
+与工厂层（`app/deps.py` 的 `create_provider` / `create_*_provider`）必须一致：
+
+| 取值 | 筛选时读哪里 | 用途 |
+| --- | --- | --- |
+| `local` | 本地样本（56 只） | 默认；开发 / 单测，无需任何凭据 |
+| `sqlite` | 本地 SQLite 缓存 | **推荐生产**；由 `app.sync` 从 Tushare 落地 |
+| `tushare` | Tushare 实时接口 | 已废弃，仅保留兼容 |
+
+> ⚠️ 新增取值时必须**同时**改 `StockProviderName` 与对应 factory ——
+> 只改一边会让 `STOCK_PROVIDER=<新值>` 在 `Settings()` 构造时直接
+> `ValidationError`，服务根本起不来（`sqlite` 就踩过这个坑）。
+> `tests/test_deps.py::TestSqliteProviderConfig` 与
+> `tests/test_sync_cli_config.py` 把这两层锁在一起。
+
 V1 项目仍然内置了一份**本地演示数据**（基础信息 56 只、行情 / 财务 / 估值 各 5 只），
 **没有 Tushare Token 也能立刻启动 `STOCK_PROVIDER=local` 模式**。
 
 Phase Real Data V1 起，推荐配置是 **`STOCK_PROVIDER=sqlite`**：
 筛选引擎从本地 SQLite 读取，由 `python -m app.sync.cli bootstrap`
-从 Tushare 落地数据；本机没有 Tushare Token 时，明确报
-`STOCK_PROVIDER_NOT_CONFIGURED`，不再悄悄回落到 56 只 demo 股票。
+从 Tushare 落地数据；SQLite 库为空时明确报
+`STOCK_PROVIDER_NOT_CONFIGURED` / `STOCK_DATA_UNAVAILABLE`，
+**即使 `STOCK_ENABLE_FALLBACK=true` 也不会**回落到 56 只 demo 股票
+（该开关只对 `tushare` 生效）。
 
 要切换到真实数据，按以下顺序操作：
 
@@ -49,6 +66,8 @@ Phase Real Data V1 起，推荐配置是 **`STOCK_PROVIDER=sqlite`**：
 # services/analysis/.env
 STOCK_PROVIDER=sqlite
 TUSHARE_TOKEN=你的token
+# 可选：SQLITE_PATH 指定库文件；留空则用 INVESTBOX_DB_PATH 或 database/investbox.db。
+# sync CLI 与服务端读的是同一个文件，两边配置必须一致。
 
 # 首次：初始化（拉全 A 股 + 200 自然日历史 + 财务 + 估值 + 技术指标）
 cd services/analysis && source .venv/Scripts/activate
@@ -2444,9 +2463,9 @@ Node API 层原样透传这些状态码与错误码（`apps/api/src/services/ana
 15. **财务数据**（Phase 2B-4A）：
     - 新增财务源实现 `FinancialProvider` 并在 `deps.create_financial_provider` 注册，
       **不要**绕开抽象直接调 HTTP。
-    - 财务数据源**跟随 `stock_provider`**：`STOCK_PROVIDER=local` 用本地样本，
-      `STOCK_PROVIDER=tushare` 用 Tushare —— 不允许「股票列表来自 Tushare、财务来自本地样本」
-      这种半真半假的组合。
+    - 财务数据源**跟随 `stock_provider`**：`local` 用本地样本、`sqlite` 读本地
+      SQLite（生产）、`tushare` 走 Tushare —— 不允许「股票列表来自 Tushare、
+      财务来自本地样本」这种半真半假的组合。
     - **报告期选择是 Provider 的职责**：一份 `FinancialMetrics` 里的所有非空字段都必须同属
       一个报告期；适配层不做报告期选择、不做年化、不做同比推算、不做行业对比。
     - **缺失值严格 `None`**：不允许用 `0` 顶替，也不允许从上一个报告期借值；

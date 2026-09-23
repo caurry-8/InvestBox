@@ -19,7 +19,7 @@ import logging
 import sys
 from pathlib import Path
 
-from app.config import get_settings
+from app.config import Settings, get_settings
 from app.storage.connection import Database
 from app.sync.orchestrator import VALID_SYNC_NAMES, SyncOrchestrator
 from app.sync.sync_state import build_data_status
@@ -72,7 +72,7 @@ def _build_parser() -> argparse.ArgumentParser:
 
 async def _run(args: argparse.Namespace) -> int:
     settings = get_settings()
-    database = Database(path=_resolve_db_path(args.db_path))
+    database = Database(path=_resolve_db_path(args.db_path, settings))
     orchestrator = SyncOrchestrator.from_settings(settings=settings, database=database)
 
     cmd = args.command
@@ -130,9 +130,19 @@ def _verify(database: Database) -> int:
     return 0
 
 
-def _resolve_db_path(arg: str | None) -> Path | None:
+def _resolve_db_path(arg: str | None, settings: Settings) -> Path | None:
+    """决定同步写哪个 SQLite 文件。
+
+    优先级：`--db-path` > `SQLITE_PATH`（settings）> 默认路径
+    （`INVESTBOX_DB_PATH`，否则 `<仓库根>/database/investbox.db`）。
+
+    `SQLITE_PATH` 必须与 `app.deps._resolve_database`（服务端读库）保持一致，
+    否则会出现「sync 确实同步成功，但筛选时读的是另一个空库」这种极难排查的问题。
+    """
     if arg:
         return Path(arg).expanduser().resolve()
+    if settings.sqlite_path:
+        return Path(settings.sqlite_path).expanduser().resolve()
     return None
 
 
