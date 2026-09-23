@@ -24,13 +24,21 @@
 另一个重要约定：**限频 / 数据未发布都不算数据源故障** ——
 `SyncReport.ok` 只被真正的 `failed` 影响（见 `app.sync.base`）。
 
-关于「无权限接口不反复请求」：
+关于「不要每次都请求」：
 
-- 进程内：`TushareBulkClient` 撞到一次 40203-无权限后就登记，
-  之后同一进程内一个请求都不再发（`app.sync.errors.UNAUTHORIZED_APIS`）；
-- 跨进程：`_run_sequence` 会先看 `sync_records` 里该类型的上一次结论，
-  如果上次就是 `TUSHARE_NO_PERMISSION`，本轮直接跳过并发一条审计记录，
-  连一次请求都不发（可用 `SYNC_SKIP_KNOWN_DENIED=false` 关掉）。
+- **universe**：`stock_basic` 在 121 积分下限制 **1 次/小时**。
+  本地 `stocks` 非空时，普通 `sync` 直接跳过（记 `skipped` + `success`），
+  只有 `bootstrap`、显式 `sync --type=universe`、
+  或 `SYNC_UNIVERSE_REFRESH=true` 才真的请求。
+  曾经每次 sync 都请求，导致第二次必然撞 40203 并把完好的股票池标成 failed。
+- **无权限接口**：
+  - 进程内 —— `TushareBulkClient` 撞到一次 40203-无权限后就登记，
+    之后同一进程内一个请求都不再发（`app.sync.errors.UNAUTHORIZED_APIS`）；
+  - 跨进程 —— `_run_sequence` 先看 `sync_records` 里该类型的上一次结论，
+    若为 `TUSHARE_NO_PERMISSION`，本轮直接跳过并发一条审计记录，连一次请求都不发
+    （可用 `SYNC_SKIP_KNOWN_DENIED=false` 关掉）；
+    `bootstrap` 的上一次结论为无权限时，同样直接跳过。
+    显式 `sync --type=X` 不受这条约束（人为意图优先）。
 """
 
 from __future__ import annotations
@@ -169,17 +177,26 @@ class SyncOrchestrator:
         return report
 
     async def sync_one(self, name: str) -> SyncOutcome:
-        """单类同步（显式指定 → 不受「已知无权限」跳过规则约束）。"""
+        """单类同步。
+
+        显式指定 → 不受两条「自动跳过」规则约束：
+
+        - 不查「上次已确认无权限」（人为意图优先，可能刚买了权限）；
+        - universe 会**强制**请求 `stock_basic`（显式刷新股票池）。
+          注意进程内已知无权限的接口仍会被 `TushareBulkClient` 短路。
+        """
         if name not in VALID_SYNC_NAMES:
             raise ValueError(f"未知 sync 类型：{name!r}；可选：{', '.join(VALID_SYNC_NAMES)}")
-        return await self._build_sync(name)()
+        return await self._build_sync(name, universe_force=True)()
 
     # ------------------------------------------------------------- 内部
 
-    def _build_sync(self, name: str) -> Any:
+    def _build_sync(self, name: str, *, universe_force: bool = False) -> Any:
+        """返回一个零参数的异步可调用对象。"""
         settings = self.settings
         if name == "universe":
-            return UniverseSync(self.database, self.tushare_provider).sync
+            sync = UniverseSync(self.database, self.tushare_provider)
+            return lambda: sync.sync(force=universe_force)
         if name == "daily_quote":
             return DailyQuoteSync(
                 self.database,
@@ -209,13 +226,19 @@ class SyncOrchestrator:
     async def _run_sequence(self, mode: str) -> list[SyncOutcome]:
         """通用同步序列：universe → quotes → basic → financials → valuation → technical。
 
-        `mode` 当前只用于日志，逻辑上无差异（每类模块自己判断要同步哪些天）。
+        `mode` 只影响一件事：**universe 要不要真的请求 `stock_basic`**。
+
+        - `bootstrap`：要（首次必须拿到股票池）；
+        - `incremental`：本地已有股票池就不要 —— `stock_basic` 限 1 次/小时，
+          每次 sync 都请求必然撞 40203，还会把完好的股票池标成 failed；
+          想强制刷新就设 `SYNC_UNIVERSE_REFRESH=true`。
         """
+        universe_force = mode == "bootstrap" or self.settings.sync_universe_refresh
         outcomes: list[SyncOutcome] = []
 
-        logger.info("同步序列开始 (mode=%s)", mode)
+        logger.info("同步序列开始 (mode=%s, universe_force=%s)", mode, universe_force)
         for name in VALID_SYNC_NAMES:
-            outcomes.append(await self._run_one_guarded(name))
+            outcomes.append(await self._run_one_guarded(name, universe_force=universe_force))
         logger.info(
             "同步序列完成 (mode=%s, total=%d, 限频累计等待 %.1fs)",
             mode,
@@ -224,13 +247,13 @@ class SyncOrchestrator:
         )
         return outcomes
 
-    async def _run_one_guarded(self, name: str) -> SyncOutcome:
+    async def _run_one_guarded(self, name: str, *, universe_force: bool = False) -> SyncOutcome:
         """带「已知无权限则跳过」判断地跑一类同步。"""
         reason = self._known_denial(name)
         if reason is not None:
             logger.info("跳过 %s：上次已确认无权限（不再请求）", name)
             return self._record_skip(name, reason)
-        return await self._build_sync(name)()
+        return await self._build_sync(name, universe_force=universe_force)()
 
     def _known_denial(self, name: str) -> str | None:
         """查 `sync_records` 里该类型上一次的结论，判断是否永久不可用。"""

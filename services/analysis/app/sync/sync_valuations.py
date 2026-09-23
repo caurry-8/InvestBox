@@ -43,6 +43,7 @@ from app.storage.repository import (
 from app.sync.base import (
     SyncOutcome,
     SyncStatus,
+    next_day_iso,
     record_status_for,
     state_status_for,
     window_start_iso,
@@ -89,10 +90,13 @@ class ValuationSync:
 
     async def sync(self) -> SyncOutcome:
         started_at = datetime.utcnow().strftime("%Y-%m-%dT%H:%M:%S")
-        start_iso = window_start_iso(self._bootstrap_lookback_days)
+        local_latest = await asyncio.to_thread(self._read_local_latest)
+        # 与 daily_basic 同一口径：本地落后太多时把窗口起点前移，保证缺口可达
+        start_iso = window_start_iso(
+            self._bootstrap_lookback_days, resume_from=next_day_iso(local_latest)
+        )
         end_iso = date.today().isoformat()
 
-        local_latest = await asyncio.to_thread(self._read_local_latest)
         window_dates = await fetch_window_trade_dates(self._bulk, start=start_iso, end=end_iso)
         present = await asyncio.to_thread(self._read_present_dates, start_iso)
 
@@ -102,6 +106,7 @@ class ValuationSync:
             window_dates=window_dates,
             limit=self._max_dates_per_run,
             local_latest=local_latest,
+            window_start=start_iso,
         )
         run = DateSyncRun(plan=plan)
 

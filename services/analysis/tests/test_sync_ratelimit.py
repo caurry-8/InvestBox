@@ -86,8 +86,18 @@ def _biz_error(code: int, msg: str, *, http_status: int = 200) -> httpx.Response
 
 #: Tushare 官方两种 40203 的真实文案（注意两条都含「权限」）
 RATE_LIMIT_MSG = "抱歉，您每分钟最多访问该接口1次，权限的具体详情访问：https://tushare.pro/document/1?doc_id=108。"
+#: `stock_basic` 在 121 积分下的真实配额文案
+RATE_LIMIT_HOURLY_MSG = "抱歉，您每小时最多访问该接口1次，权限的具体详情访问：https://tushare.pro/document/1?doc_id=108。"
 NO_PERMISSION_MSG = (
     "抱歉，您没有访问该接口的权限，权限的具体详情访问：https://tushare.pro/document/1?doc_id=108。"
+)
+#: **真实遇到过**的无权限措辞：`没有接口(xxx)访问权限`。
+#: 它与上面那条 `没有访问该接口的权限` 是**两条不同模板** ——
+#: 关键词表只收一种就会漏判，无权限于是被归到 40203 的兜底分支、记成
+#: `TUSHARE_RATE_LIMITED`（这正是要修的那个 bug）。
+NO_PERMISSION_INTERFACE_MSG = (
+    "抱歉，您没有接口(fina_indicator)访问权限，权限的具体详情访问："
+    "https://tushare.pro/document/1?doc_id=108。"
 )
 
 
@@ -202,6 +212,39 @@ class TestErrorClassification:
             message=f"Tushare 返回错误码 {RATE_LIMIT_CODE}：{NO_PERMISSION_MSG}",
         )
         assert kind is TushareErrorKind.NO_PERMISSION
+
+    def test_interface_permission_message_is_no_permission(self) -> None:
+        """真实文案 `您没有接口(fina_indicator)访问权限` 必须归为无权限。
+
+        回归：旧关键词表只收了「没有访问该接口的权限」，漏了这条模板，
+        于是它落到 40203 兜底分支被记成 `TUSHARE_RATE_LIMITED`。
+        """
+        kind = classify_tushare_error(
+            code=RATE_LIMIT_CODE,
+            message=f"Tushare 返回错误码 {RATE_LIMIT_CODE}：{NO_PERMISSION_INTERFACE_MSG}",
+        )
+        assert kind is TushareErrorKind.NO_PERMISSION
+
+    def test_hourly_rate_limit_is_rate_limited(self) -> None:
+        """`stock_basic` 的「每小时 1 次」必须归为限频（可等），不是无权限。
+
+        与上面那条互为反向保护：无权限措辞收宽之后，不能把限频吞成无权限。
+        """
+        kind = classify_tushare_error(
+            code=RATE_LIMIT_CODE,
+            message=f"Tushare 返回错误码 {RATE_LIMIT_CODE}：{RATE_LIMIT_HOURLY_MSG}",
+        )
+        assert kind is TushareErrorKind.RATE_LIMITED
+
+    def test_permission_templates_are_both_recognised(self) -> None:
+        """两条无权限模板都要命中 —— 只认一条是这次 bug 的根因。"""
+        from app.sync.errors import looks_like_permission_denied
+
+        assert looks_like_permission_denied(NO_PERMISSION_MSG)
+        assert looks_like_permission_denied(NO_PERMISSION_INTERFACE_MSG)
+        # 两条限频模板都不能被误判成无权限
+        assert not looks_like_permission_denied(RATE_LIMIT_MSG)
+        assert not looks_like_permission_denied(RATE_LIMIT_HOURLY_MSG)
 
     def test_http_402_is_rate_limited(self) -> None:
         assert (

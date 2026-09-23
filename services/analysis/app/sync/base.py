@@ -261,15 +261,38 @@ def resolve_incremental_start(
     return start.isoformat(), False
 
 
-def window_start_iso(lookback_days: int, *, today: date | None = None) -> str:
+def window_start_iso(
+    lookback_days: int,
+    *,
+    today: date | None = None,
+    resume_from: str | None = None,
+) -> str:
     """日期驱动同步的固定回看窗口起点。
 
     始终回看固定天数（而不是「本地最新 + 1」），是为了让**缺口**可被补齐：
     bootstrap 被限频打断时，本地会出现「9-18 有、9-19 缺、9-20 有」这种分布，
     如果只从 `MAX+1` 往后拉，9-19 永远不会被同步。
+
+    `resume_from` 是**兜底**：窗口会随今天一起往前滑，如果本地落后得太多
+    （落后量 > `lookback_days`），老缺口会被滑出窗口、永远补不上。
+    传入「本地最新 + 1」后，窗口起点取两者中更早的那个，保证缺口始终可达。
+    例：`lookback_days=200`、本地停在 2026-03-09、今天是 2026-12-01 时，
+    窗口起点是 2026-03-10 而不是 2026-05-15。
     """
     anchor = today or date.today()
-    return (anchor - timedelta(days=max(1, lookback_days))).isoformat()
+    start = anchor - timedelta(days=max(1, lookback_days))
+    resumed = parse_iso_date(resume_from) if resume_from else None
+    if resumed is not None and resumed < start:
+        return resumed.isoformat()
+    return start.isoformat()
+
+
+def next_day_iso(value: str | None) -> str | None:
+    """`YYYY-MM-DD` 的次日；无法解析时返回 None。"""
+    parsed = parse_iso_date(value)
+    if parsed is None:
+        return None
+    return (parsed + timedelta(days=1)).isoformat()
 
 
 def pending_trade_dates(

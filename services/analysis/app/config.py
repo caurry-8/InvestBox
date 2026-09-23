@@ -109,6 +109,12 @@ class Settings(BaseSettings):
     #: `sync --type=financial` 仍然会尝试（人为意图优先）。
     sync_skip_known_denied: bool = True
 
+    #: 普通增量 sync 是否强制刷新股票列表（`stock_basic`）。
+    #: 默认 False：本地 `stocks` 已有数据时不再请求 —— `stock_basic` 在
+    #: 121 积分下限制 1 次/小时，每次 sync 都请求必然撞 40203。
+    #: `bootstrap` 与显式 `sync --type=universe` 不受本开关影响，总会请求。
+    sync_universe_refresh: bool = False
+
     # ---------------------------------------------------------- 日线行情
     # 行情数据源**跟随 `stock_provider`**，不再单独配置：
     # 同一套配置下不应该出现「股票列表来自 Tushare、行情来自本地样本」

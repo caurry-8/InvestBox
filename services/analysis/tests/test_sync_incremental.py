@@ -25,10 +25,11 @@ from app.config import Settings
 from app.storage.connection import Database
 from app.storage.repository import (
     DailyQuoteRepository,
+    StockTableRepository,
     SyncRecordRepository,
     SyncStateRepository,
 )
-from app.sync.base import SyncStatus
+from app.sync.base import SyncStatus, next_day_iso, window_start_iso
 from app.sync.datasource import TushareBulkClient
 from app.sync.errors import RATE_LIMIT_CODE, UNAUTHORIZED_APIS, TushareErrorKind, error_code_for
 from app.sync.orchestrator import SyncOrchestrator
@@ -429,6 +430,96 @@ class TestThrottledIsNotAFault:
 
 
 # ===================================================================== 无权限
+
+
+class TestWindowStart:
+    def test_fixed_lookback_when_local_is_recent(self) -> None:
+        start = window_start_iso(200, today=date(2026, 9, 24), resume_from="2026-09-23")
+        assert start == "2026-03-08", "本地只落后一天时用固定回看窗口"
+
+    def test_resume_from_wins_when_local_lags_far_behind(self) -> None:
+        """本地落后超过回看窗口时，窗口起点前移 —— 否则老缺口会被滑出窗口、永远补不上。
+
+        现实场景：`daily_basic` 停在 2026-03-09，而今天已经是 12-01；
+        若窗口只回看 200 天（起点 05-15），03-10 之后的缺口就再也补不回来了。
+        """
+        start = window_start_iso(200, today=date(2026, 12, 1), resume_from="2026-03-10")
+        assert start == "2026-03-10"
+
+    def test_no_resume_from_keeps_fixed_window(self) -> None:
+        start = window_start_iso(200, today=date(2026, 12, 1), resume_from=None)
+        assert start == "2026-05-15"
+
+    def test_next_day_iso(self) -> None:
+        assert next_day_iso("2026-03-09") == "2026-03-10"
+        assert next_day_iso("2026-12-31") == "2027-01-01"
+        assert next_day_iso(None) is None
+        assert next_day_iso("not-a-date") is None
+
+
+class TestPermissionSkipAcrossRuns:
+    """跨两轮真实编排：无权限第一次撞到，第二次不再请求。"""
+
+    def _settings(self) -> Settings:
+        return Settings(_env_file=None, tushare_token="t", sync_lookback_days=10)
+
+    def test_second_run_does_not_request_fina_indicator(self, tmp_path: Path) -> None:
+        database = _database(tmp_path)
+        # 有股票池 → universe 会跳过，不会因 stock_basic 干扰计数
+        with database.connect() as conn:
+            StockTableRepository(conn).upsert(
+                [
+                    {
+                        "ts_code": "600519.SH",
+                        "symbol": "600519",
+                        "name": "贵州茅台",
+                        "exchange": "SSE",
+                        "market": "CN",
+                        "list_status": "listed",
+                    }
+                ]
+            )
+
+        calls = {"fina_indicator": 0, "stock_basic": 0}
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            api = str(json.loads(request.content).get("api_name"))
+            if api == "stock_basic":
+                calls["stock_basic"] += 1
+                raise AssertionError("增量 sync 不该请求 stock_basic")
+            if api == "fina_indicator":
+                calls["fina_indicator"] += 1
+                return httpx.Response(
+                    200,
+                    text=json.dumps({"code": 40203, "msg": NO_PERMISSION_MSG, "data": None}),
+                )
+            if api == "trade_cal":
+                return _ok(["cal_date", "is_open"], [])
+            return _ok([], [])
+
+        def run() -> object:
+            orchestrator = SyncOrchestrator.from_settings(
+                settings=self._settings(),
+                database=database,
+                transport=httpx.MockTransport(handler),
+            )
+            return asyncio.run(orchestrator.incremental_sync())
+
+        first = run()
+        assert calls["fina_indicator"] == 1, "第一次应当真的去试一次"
+        financial = next(o for o in first.outcomes if o.sync_type == "financial")  # type: ignore[attr-defined]
+        assert financial.status == SyncStatus.UNAVAILABLE
+        assert financial.error_code == "TUSHARE_NO_PERMISSION"
+        # 无权限不该让整份报告变成失败
+        assert first.ok is True  # type: ignore[attr-defined]
+
+        second = run()
+        assert calls["fina_indicator"] == 1, (
+            "第二次必须跳过（同一进程内已登记 + 跨进程读 sync_records）"
+        )
+        skipped = next(o for o in second.outcomes if o.sync_type == "financial")  # type: ignore[attr-defined]
+        assert skipped.status == SyncStatus.UNAVAILABLE
+        assert "跳过" in (skipped.notes or "")
 
 
 class TestNoPermissionIsNotRepeated:

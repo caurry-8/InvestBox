@@ -104,14 +104,17 @@ def build_plan(
     limit: int = 0,
     today: date | None = None,
     local_latest: str | None = None,
+    window_start: str | None = None,
 ) -> TradeDatePlan:
     """组装取数计划。
 
     `local_latest` 用于对外汇报水位；不传时退化为「窗口内已有日期的最大值」。
+    `window_start` 由调用方算好（可能因为「本地落后太多」而早于固定回看窗口），
+    不传则按 `lookback_days` 推导。
     """
     anchor = today or date.today()
     end = anchor.isoformat()
-    start = window_start_iso(lookback_days, today=anchor)
+    start = window_start or window_start_iso(lookback_days, today=anchor)
     if local_latest is None:
         local_latest = max(present) if present else None
     pending, deferred = pending_trade_dates(

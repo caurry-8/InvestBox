@@ -30,6 +30,7 @@ from app.storage.repository import (
 from app.sync.base import (
     SyncOutcome,
     assert_not_future,
+    next_day_iso,
     record_status_for,
     state_status_for,
     window_start_iso,
@@ -73,10 +74,14 @@ class DailyBasicSync:
 
     async def sync(self) -> SyncOutcome:
         started_at = datetime.utcnow().strftime("%Y-%m-%dT%H:%M:%S")
-        start_iso = window_start_iso(self._bootstrap_lookback_days)
+        local_latest = await asyncio.to_thread(self._read_local_latest)
+        # 窗口起点：固定回看；本地落后太多时前移到「本地最新 + 1」，
+        # 这样「daily_basic 停在很久以前」的老缺口也能被逐轮补齐。
+        start_iso = window_start_iso(
+            self._bootstrap_lookback_days, resume_from=next_day_iso(local_latest)
+        )
         end_iso = date.today().isoformat()
 
-        local_latest = await asyncio.to_thread(self._read_local_latest)
         window_dates = await fetch_window_trade_dates(self._bulk, start=start_iso, end=end_iso)
         present = await asyncio.to_thread(self._read_present_dates, start_iso)
 
@@ -86,6 +91,7 @@ class DailyBasicSync:
             window_dates=window_dates,
             limit=self._max_dates_per_run,
             local_latest=local_latest,
+            window_start=start_iso,
         )
         run = DateSyncRun(plan=plan)
 
