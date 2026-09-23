@@ -1,4 +1,4 @@
-"""估值同步。
+"""估值同步（`daily_basic` + `dividend` → `valuation_metrics`）。
 
 字段拆分：
 
@@ -16,6 +16,13 @@
   （同一天 `daily_basic` 拉到的就是当天的）；
 - `dividend_yield` 用 **最近一次现金分红**（`cash_div`）作为分子，
   当前总市值作为分母；最近一次公告日期记在 `metadata`，不影响筛选。
+
+增量边界与 `sync_quotes` / `sync_basic` 同一套（见 `app.sync.date_loop`），
+但这里的「数据来源」是**本地 `daily_basic`**，所以：
+
+- 本地 `valuation_metrics` 已有的日期不重复计算；
+- 某天 `daily_basic` 还没同步过来 → 记为「等上游」，状态 `waiting_for_source`，
+  **不推进连续水位**（否则那天会被永远跳过）。
 """
 
 from __future__ import annotations
@@ -23,6 +30,7 @@ from __future__ import annotations
 import asyncio
 import logging
 from collections import defaultdict
+from collections.abc import Awaitable, Callable
 from datetime import date, datetime
 from typing import Any
 
@@ -32,17 +40,29 @@ from app.storage.repository import (
     SyncStateRepository,
     ValuationRepository,
 )
-from app.sync.base import SyncOutcome, resolve_incremental_start
-from app.sync.datasource import TushareBulkClient, TushareBulkFetchError, fetch_with_retry
-from app.sync.sync_quotes import (
-    DEFAULT_BOOTSTRAP_LOOKBACK_DAYS,
-    MAX_INCREMENTAL_DAYS,
-    _fallback_trade_dates,
+from app.sync.base import (
+    SyncOutcome,
+    SyncStatus,
+    record_status_for,
+    state_status_for,
+    window_start_iso,
 )
+from app.sync.datasource import TushareBulkClient, TushareBulkFetchError, fetch_with_retry
+from app.sync.date_loop import (
+    DateSyncResolution,
+    DateSyncRun,
+    build_plan,
+    fetch_window_trade_dates,
+)
+from app.sync.sync_quotes import DEFAULT_BOOTSTRAP_LOOKBACK_DAYS
 
 logger = logging.getLogger(__name__)
 
 SYNC_TYPE = "valuation"
+
+#: 估值没有自己的 Tushare 配额压力（只调 1 次 dividend），
+#: 但单轮仍设上限，避免第一次 bootstrap 时一口气算几百天。
+DEFAULT_MAX_DATES_PER_RUN = 45
 
 
 class ValuationSync:
@@ -55,86 +75,85 @@ class ValuationSync:
         *,
         bootstrap_lookback_days: int = DEFAULT_BOOTSTRAP_LOOKBACK_DAYS,
         dividend_yield_lookback_days: int = 365,
+        max_dates_per_run: int = DEFAULT_MAX_DATES_PER_RUN,
+        sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
+        rate_limit_wait_seconds: float | None = None,
     ) -> None:
         self._database = database
         self._bulk = bulk
         self._bootstrap_lookback_days = max(1, bootstrap_lookback_days)
         self._dividend_yield_lookback_days = max(60, dividend_yield_lookback_days)
+        self._max_dates_per_run = max(0, max_dates_per_run)
+        self._sleep = sleep
+        self._rate_limit_wait_seconds = rate_limit_wait_seconds
 
     async def sync(self) -> SyncOutcome:
         started_at = datetime.utcnow().strftime("%Y-%m-%dT%H:%M:%S")
-        local_latest = await asyncio.to_thread(self._read_local_latest)
-        start_iso, is_bootstrap = resolve_incremental_start(
-            local_latest=local_latest,
-            bootstrap_lookback_days=self._bootstrap_lookback_days,
-        )
+        start_iso = window_start_iso(self._bootstrap_lookback_days)
         end_iso = date.today().isoformat()
 
-        # 1) 取交易日历
-        try:
-            trade_dates = await self._bulk.fetch_trade_calendar(
-                start_date=start_iso, end_date=end_iso
+        local_latest = await asyncio.to_thread(self._read_local_latest)
+        window_dates = await fetch_window_trade_dates(self._bulk, start=start_iso, end=end_iso)
+        present = await asyncio.to_thread(self._read_present_dates, start_iso)
+
+        plan = build_plan(
+            lookback_days=self._bootstrap_lookback_days,
+            present=frozenset(present),
+            window_dates=window_dates,
+            limit=self._max_dates_per_run,
+            local_latest=local_latest,
+        )
+        run = DateSyncRun(plan=plan)
+
+        if plan.is_up_to_date:
+            return await asyncio.to_thread(
+                self._record_outcome,
+                started_at,
+                "success",
+                0,
+                run.frontier(),
+                None,
+                None,
+                f"窗口 {plan.start}..{plan.end} 内全部已派生，无需重算。",
             )
-        except TushareBulkFetchError as error:
-            logger.warning("trade_cal 拉取失败：%s", error)
-            trade_dates = _fallback_trade_dates(start_iso, end_iso)
 
-        trade_dates = [d for d in trade_dates if d <= end_iso]
-        if not is_bootstrap:
-            trade_dates = trade_dates[-MAX_INCREMENTAL_DAYS:]
-        if not trade_dates:
-            return await self._finish_idempotent(
-                started_at=started_at,
-                records_count=0,
-                latest_trade_date=local_latest,
-                notes="本次无可同步的交易日。",
-            )
+        # 1) 从本地 daily_basic 派生 pe/pb/ps/total_mv/circ_mv（不调 Tushare）
+        basic_by_date = await asyncio.to_thread(self._read_daily_basic_for_dates, plan.pending)
 
-        # 2) 从本地 daily_basic 派生 pe/pb/ps/total_mv/circ_mv（避免再调 Tushare）
-        daily_basic_rows = await asyncio.to_thread(self._read_daily_basic_for_dates, trade_dates)
-
-        # 3) 股息率：从 Tushare dividend 取最近 lookback_days
+        # 2) 股息率：从 Tushare dividend 取最近 lookback_days（一次请求）
         div_start = date.fromordinal(date.today().toordinal() - self._dividend_yield_lookback_days)
         div_yields = await self._load_dividend_yields(div_start)
-        latest_market_caps = await asyncio.to_thread(self._read_latest_market_caps, trade_dates)
+        market_caps = await asyncio.to_thread(self._read_market_caps, plan.pending)
 
-        prepared: list[dict[str, Any]] = []
-        latest_seen = local_latest
-        for row in daily_basic_rows:
-            ts_code = str(row["ts_code"])
-            trade_date = str(row["trade_date"])
-            market_cap = row.get("total_mv")
-            div_yield = _compute_div_yield(ts_code, div_yields, market_cap, latest_market_caps)
-            prepared.append(
-                {
-                    "ts_code": ts_code,
-                    "trade_date": trade_date,
-                    "pe": row.get("pe_ttm") if row.get("pe_ttm") is not None else row.get("pe"),
-                    "pb": row.get("pb"),
-                    "ps": row.get("ps_ttm") if row.get("ps_ttm") is not None else row.get("ps"),
-                    "total_mv": market_cap,
-                    "circ_mv": row.get("circ_mv"),
-                    "dividend_yield": div_yield,
-                }
+        for trade_date in plan.pending:
+            rows = basic_by_date.get(trade_date) or []
+            if not rows:
+                # 上游 daily_basic 还没这天 —— 等它，不要跳过去
+                run.record_not_published(trade_date)
+                continue
+            prepared = _prepare_rows(rows, div_yields, market_caps)
+            inserted = await asyncio.to_thread(self._upsert, prepared)
+            run.record_success(trade_date, inserted)
+
+        resolution = run.resolve()
+        if resolution.status == SyncStatus.WAITING_FOR_SOURCE:
+            resolution = DateSyncResolution(
+                status=resolution.status,
+                error_code=resolution.error_code,
+                error_message=(
+                    "等待上游 daily_basic 同步（估值由本地 daily_basic 派生，不单独请求 Tushare）"
+                ),
+                notes=resolution.notes,
             )
-            if latest_seen is None or trade_date > latest_seen:
-                latest_seen = trade_date
-
-        inserted = await asyncio.to_thread(self._upsert, prepared)
-
-        notes = (
-            f"从 daily_basic 派生 {len(prepared)} 行估值；"
-            f"股息率窗口：{div_start.isoformat()}..{end_iso}"
-        )
         return await asyncio.to_thread(
             self._record_outcome,
             started_at,
-            "success" if prepared else "success",
-            inserted,
-            latest_seen,
-            None,
-            None,
-            notes,
+            resolution.status,
+            run.records,
+            run.frontier(),
+            resolution.error_code,
+            resolution.error_message,
+            resolution.notes,
         )
 
     # ------------------------------------------------------------------ thread
@@ -145,20 +164,35 @@ class ValuationSync:
             row = conn.query_one("SELECT MAX(trade_date) AS d FROM valuation_metrics")
             return str(row["d"]) if row and row["d"] else None
 
-    def _read_daily_basic_for_dates(self, trade_dates: list[str]) -> list[dict[str, Any]]:
+    def _read_present_dates(self, start_iso: str) -> set[str]:
         self._database.initialize()
+        with self._database.connect() as conn:
+            rows = conn.query_all(
+                "SELECT DISTINCT trade_date FROM valuation_metrics WHERE trade_date >= ?",
+                (start_iso,),
+            )
+        return {str(row["trade_date"])[:10] for row in rows}
+
+    def _read_daily_basic_for_dates(
+        self, trade_dates: list[str]
+    ) -> dict[str, list[dict[str, Any]]]:
+        """按交易日取本地 `daily_basic` 行，按日期分桶。"""
         if not trade_dates:
-            return []
+            return {}
         placeholders = ",".join("?" for _ in trade_dates)
         sql = (
             "SELECT ts_code, trade_date, pe, pe_ttm, pb, ps, ps_ttm, total_mv, circ_mv "
             f"FROM daily_basic WHERE trade_date IN ({placeholders})"
         )
+        self._database.initialize()
         with self._database.connect() as conn:
             rows = conn.query_all(sql, tuple(trade_dates))
-        return [dict(r) for r in rows]
+        buckets: dict[str, list[dict[str, Any]]] = defaultdict(list)
+        for row in rows:
+            buckets[str(row["trade_date"])[:10]].append(dict(row))
+        return buckets
 
-    def _read_latest_market_caps(self, trade_dates: list[str]) -> dict[str, float]:
+    def _read_market_caps(self, trade_dates: list[str]) -> dict[str, float]:
         """返回 ts_code → total_mv，用于股息率分母。"""
         if not trade_dates:
             return {}
@@ -200,7 +234,7 @@ class ValuationSync:
             )
             SyncRecordRepository(conn).finish(
                 rec_id,
-                status=status,
+                status=record_status_for(status),
                 records_count=records_count,
                 error_code=error_code,
                 error_message=error_message,
@@ -212,7 +246,7 @@ class ValuationSync:
                         "data_type": SYNC_TYPE,
                         "latest_trade_date": latest_trade_date,
                         "last_synced_at": finished_at,
-                        "sync_status": "success" if status in ("success", "partial") else "failed",
+                        "sync_status": state_status_for(status),
                         "records_synced": records_count,
                         "notes": notes,
                     }
@@ -230,25 +264,6 @@ class ValuationSync:
             notes=notes,
         )
 
-    async def _finish_idempotent(
-        self,
-        *,
-        started_at: str,
-        records_count: int,
-        latest_trade_date: str | None,
-        notes: str,
-    ) -> SyncOutcome:
-        return await asyncio.to_thread(
-            self._record_outcome,
-            started_at,
-            "success",
-            records_count,
-            latest_trade_date,
-            None,
-            None,
-            notes,
-        )
-
     # ---------------------------------------------------------------- dividend
 
     async def _load_dividend_yields(self, start: date) -> dict[str, list[tuple[date, float]]]:
@@ -263,10 +278,14 @@ class ValuationSync:
         但本项目坚持**只取数据源直接给出的值，不自行推算** —— 股息率来自
         Tushare `daily_basic.dv_ratio` / `dv_ttm`（如果提供）。这里只缓存
         `cash_div` 用于调试展示，不参与 yield 计算。
+
+        无权限时 `TushareBulkClient` 会把它登记进短路表，本进程内不再请求。
         """
         try:
             rows = await fetch_with_retry(
-                lambda: self._bulk.fetch_dividend(ann_date=start.isoformat())
+                lambda: self._bulk.fetch_dividend(ann_date=start.isoformat()),
+                sleep=self._sleep,
+                rate_limit_wait_seconds=self._rate_limit_wait_seconds,
             )
         except TushareBulkFetchError as error:
             logger.warning("dividend 拉取失败（不影响主流程）：%s", error)
@@ -288,7 +307,32 @@ class ValuationSync:
         return result
 
 
-def _compute_div_yield(
+def _prepare_rows(
+    rows: list[dict[str, Any]],
+    dividends: dict[str, list[tuple[date, float]]],
+    market_caps: dict[str, float],
+) -> list[dict[str, Any]]:
+    prepared: list[dict[str, Any]] = []
+    for row in rows:
+        ts_code = str(row["ts_code"])
+        trade_date = str(row["trade_date"])
+        market_cap = row.get("total_mv")
+        prepared.append(
+            {
+                "ts_code": ts_code,
+                "trade_date": trade_date,
+                "pe": row.get("pe_ttm") if row.get("pe_ttm") is not None else row.get("pe"),
+                "pb": row.get("pb"),
+                "ps": row.get("ps_ttm") if row.get("ps_ttm") is not None else row.get("ps"),
+                "total_mv": market_cap,
+                "circ_mv": row.get("circ_mv"),
+                "dividend_yield": compute_div_yield(ts_code, dividends, market_cap, market_caps),
+            }
+        )
+    return prepared
+
+
+def compute_div_yield(
     ts_code: str,
     dividends: dict[str, list[tuple[date, float]]],
     current_market_cap: Any,
@@ -302,3 +346,15 @@ def _compute_div_yield(
     而不是自造公式。
     """
     return None
+
+
+#: 兼容旧名（原模块里的私有函数）
+_compute_div_yield = compute_div_yield
+
+
+__all__ = [
+    "DEFAULT_MAX_DATES_PER_RUN",
+    "SYNC_TYPE",
+    "ValuationSync",
+    "compute_div_yield",
+]

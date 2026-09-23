@@ -2,12 +2,14 @@
 
 入口语义：
 
-- `bootstrap_all()`：**首次运行** —— 拉 universe + 拉全量历史行情 + daily_basic +
-  financials + technical。耗时取决于 Tushare 限频（每分钟约 80 次），5000+ 标的 ×
-  全部历史 ≈ 数分钟到数十分钟；
-- `incremental_sync()`：**日常运行** —— 只同步本地最新交易日之后到今天的数据；
-  `universe` 永远全量重拉（list 变化极慢）；
+- `bootstrap_all()`：**首次运行** —— 拉 universe + 历史行情 + daily_basic +
+  financials + valuation + technical。受 Tushare 限频约束，
+  单轮只处理有限个交易日（见 `sync_daily_max_dates_per_run` /
+  `sync_daily_basic_max_dates_per_run`），剩下的下一轮继续；
+- `incremental_sync()`：**日常运行** —— 只处理窗口内「本地还没有」的交易日；
+  已经同步过的日期不会重复请求；
 - `sync_one(name)`：**单类同步**，便于运维手动触发或排查。
+  永远真的去试（不做「已知无权限就跳过」，人为意图优先）。
 
 调用顺序（bootstrap / incremental 都按这个跑）：
 
@@ -19,19 +21,36 @@
 6. technical（依赖 daily_quote）
 
 注意：每类同步**独立** `sync_records` 行 + `sync_state` 行，单类失败不影响其他类。
+另一个重要约定：**限频 / 数据未发布都不算数据源故障** ——
+`SyncReport.ok` 只被真正的 `failed` 影响（见 `app.sync.base`）。
+
+关于「无权限接口不反复请求」：
+
+- 进程内：`TushareBulkClient` 撞到一次 40203-无权限后就登记，
+  之后同一进程内一个请求都不再发（`app.sync.errors.UNAUTHORIZED_APIS`）；
+- 跨进程：`_run_sequence` 会先看 `sync_records` 里该类型的上一次结论，
+  如果上次就是 `TUSHARE_NO_PERMISSION`，本轮直接跳过并发一条审计记录，
+  连一次请求都不发（可用 `SYNC_SKIP_KNOWN_DENIED=false` 关掉）。
 """
 
 from __future__ import annotations
 
+import asyncio
 import logging
+import time
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
+from datetime import datetime
 from typing import Any
 
 from app.config import Settings, get_settings
 from app.datasource.tushare import TushareProvider
 from app.storage.connection import Database
-from app.sync.base import SyncOutcome, SyncReport
+from app.storage.repository import SyncRecordRepository
+from app.sync.base import SyncOutcome, SyncReport, SyncStatus, record_status_for
 from app.sync.datasource import TushareBulkClient
+from app.sync.errors import UNAUTHORIZED_APIS, TushareErrorKind, error_code_for
+from app.sync.ratelimit import UNLIMITED, RateLimitPolicy
 from app.sync.sync_basic import DailyBasicSync
 from app.sync.sync_financials import FinancialSync
 from app.sync.sync_quotes import DailyQuoteSync
@@ -44,6 +63,36 @@ logger = logging.getLogger(__name__)
 
 VALID_SYNC_NAMES = ("universe", "daily_quote", "daily_basic", "financial", "valuation", "technical")
 
+#: 上次以这些 error_code 收尾时，本轮的**全链路**同步直接跳过该类型。
+#: 只放「无权限」这类永久性结论；Token 失效是可修的，应当每次重试。
+PERMANENT_DENIAL_CODES = frozenset({error_code_for(TushareErrorKind.NO_PERMISSION)})
+
+
+def build_rate_limit_policies(settings: Settings) -> dict[str, RateLimitPolicy]:
+    """把配置翻成「按接口」的限频策略。"""
+    wait = max(0.0, settings.sync_rate_limit_wait_seconds)
+    return {
+        # 每次同步只调一次，限频没有意义
+        "stock_basic": UNLIMITED,
+        "trade_cal": UNLIMITED,
+        "daily": RateLimitPolicy(
+            per_minute=max(0, settings.sync_daily_per_minute),
+            retry_wait_seconds=wait,
+        ),
+        "daily_basic": RateLimitPolicy(
+            per_minute=max(0, settings.sync_daily_basic_per_minute),
+            retry_wait_seconds=wait,
+        ),
+        "fina_indicator": RateLimitPolicy(
+            per_minute=max(0, settings.sync_financial_per_minute),
+            retry_wait_seconds=wait,
+        ),
+        "dividend": RateLimitPolicy(
+            per_minute=max(0, settings.sync_financial_per_minute),
+            retry_wait_seconds=wait,
+        ),
+    }
+
 
 @dataclass(slots=True)
 class SyncOrchestrator:
@@ -53,13 +102,14 @@ class SyncOrchestrator:
     orchestrator = SyncOrchestrator.from_settings()
     report = await orchestrator.bootstrap_all()
     if not report.ok:
-        print("部分失败：", report.failed_count)
+        print("真正的失败：", report.failed_count)
     ```
     """
 
     database: Database
     tushare_provider: TushareProvider
     bulk_client: TushareBulkClient
+    settings: Settings
 
     @classmethod
     def from_settings(
@@ -67,11 +117,16 @@ class SyncOrchestrator:
         settings: Settings | None = None,
         database: Database | None = None,
         transport: Any = None,
+        *,
+        clock: Callable[[], float] = time.monotonic,
+        sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
     ) -> SyncOrchestrator:
         """按配置构造 orchestrator。
 
         - `database` 不传 → 使用 `default_database_path()`；
         - `transport` 仅供测试注入 `httpx.MockTransport`；
+        - `clock` / `sleep` 仅供测试注入假时钟 —— 否则 `daily_basic`
+          1 次/分钟的节流会让测试真的等 60 秒；
         - 未配置 `TUSHARE_TOKEN` 时 `TushareProvider` 仍可构造，
           但首次 `fetch_stocks()` 会抛 `ProviderNotConfiguredError`。
         """
@@ -86,58 +141,140 @@ class SyncOrchestrator:
             active.tushare_token,
             timeout=active.stock_request_timeout,
             transport=transport,
+            policies=build_rate_limit_policies(active),
+            clock=clock,
+            sleep=sleep,
         )
-        return cls(database=db, tushare_provider=provider, bulk_client=bulk)
+        return cls(
+            database=db,
+            tushare_provider=provider,
+            bulk_client=bulk,
+            settings=active,
+        )
 
     # ------------------------------------------------------------- bootstrap
 
     async def bootstrap_all(self) -> SyncReport:
-        """首次运行：拉全部数据。"""
+        """首次运行：拉全部数据（受每轮请求上限约束，可能要多跑几轮）。"""
         report = SyncReport()
         for outcome in await self._run_sequence("bootstrap"):
             report.add(outcome)
         return report
 
     async def incremental_sync(self) -> SyncReport:
-        """增量运行：只补缺失交易日。"""
+        """增量运行：只补窗口内缺失的交易日。"""
         report = SyncReport()
         for outcome in await self._run_sequence("incremental"):
             report.add(outcome)
         return report
 
     async def sync_one(self, name: str) -> SyncOutcome:
-        """单类同步。"""
+        """单类同步（显式指定 → 不受「已知无权限」跳过规则约束）。"""
         if name not in VALID_SYNC_NAMES:
             raise ValueError(f"未知 sync 类型：{name!r}；可选：{', '.join(VALID_SYNC_NAMES)}")
-        if name == "universe":
-            return await UniverseSync(self.database, self.tushare_provider).sync()
-        if name == "daily_quote":
-            return await DailyQuoteSync(self.database, self.bulk_client).sync()
-        if name == "daily_basic":
-            return await DailyBasicSync(self.database, self.bulk_client).sync()
-        if name == "financial":
-            return await FinancialSync(self.database, self.bulk_client).sync()
-        if name == "valuation":
-            return await ValuationSync(self.database, self.bulk_client).sync()
-        if name == "technical":
-            return await TechnicalSync(self.database).sync()
-        raise RuntimeError("unreachable")  # pragma: no cover
+        return await self._build_sync(name)()
 
     # ------------------------------------------------------------- 内部
+
+    def _build_sync(self, name: str) -> Any:
+        settings = self.settings
+        if name == "universe":
+            return UniverseSync(self.database, self.tushare_provider).sync
+        if name == "daily_quote":
+            return DailyQuoteSync(
+                self.database,
+                self.bulk_client,
+                bootstrap_lookback_days=settings.sync_lookback_days,
+                max_dates_per_run=settings.sync_daily_max_dates_per_run,
+            ).sync
+        if name == "daily_basic":
+            return DailyBasicSync(
+                self.database,
+                self.bulk_client,
+                bootstrap_lookback_days=settings.sync_lookback_days,
+                max_dates_per_run=settings.sync_daily_basic_max_dates_per_run,
+            ).sync
+        if name == "financial":
+            return FinancialSync(self.database, self.bulk_client).sync
+        if name == "valuation":
+            return ValuationSync(
+                self.database,
+                self.bulk_client,
+                bootstrap_lookback_days=settings.sync_lookback_days,
+            ).sync
+        if name == "technical":
+            return TechnicalSync(self.database).sync
+        raise RuntimeError(f"unreachable: {name}")  # pragma: no cover
 
     async def _run_sequence(self, mode: str) -> list[SyncOutcome]:
         """通用同步序列：universe → quotes → basic → financials → valuation → technical。
 
-        `mode` 当前只用于日志，逻辑上无差异（每类模块自己判断 bootstrap / 增量）。
+        `mode` 当前只用于日志，逻辑上无差异（每类模块自己判断要同步哪些天）。
         """
         outcomes: list[SyncOutcome] = []
 
         logger.info("同步序列开始 (mode=%s)", mode)
-        outcomes.append(await UniverseSync(self.database, self.tushare_provider).sync())
-        outcomes.append(await DailyQuoteSync(self.database, self.bulk_client).sync())
-        outcomes.append(await DailyBasicSync(self.database, self.bulk_client).sync())
-        outcomes.append(await FinancialSync(self.database, self.bulk_client).sync())
-        outcomes.append(await ValuationSync(self.database, self.bulk_client).sync())
-        outcomes.append(await TechnicalSync(self.database).sync())
-        logger.info("同步序列完成 (mode=%s, total=%d)", mode, len(outcomes))
+        for name in VALID_SYNC_NAMES:
+            outcomes.append(await self._run_one_guarded(name))
+        logger.info(
+            "同步序列完成 (mode=%s, total=%d, 限频累计等待 %.1fs)",
+            mode,
+            len(outcomes),
+            self.bulk_client.total_rate_limit_wait_seconds(),
+        )
         return outcomes
+
+    async def _run_one_guarded(self, name: str) -> SyncOutcome:
+        """带「已知无权限则跳过」判断地跑一类同步。"""
+        reason = self._known_denial(name)
+        if reason is not None:
+            logger.info("跳过 %s：上次已确认无权限（不再请求）", name)
+            return self._record_skip(name, reason)
+        return await self._build_sync(name)()
+
+    def _known_denial(self, name: str) -> str | None:
+        """查 `sync_records` 里该类型上一次的结论，判断是否永久不可用。"""
+        if not self.settings.sync_skip_known_denied:
+            return None
+        self.database.initialize()
+        with self.database.connect() as conn:
+            record = SyncRecordRepository(conn).latest_for_type(name)
+        if record is None or record.error_code not in PERMANENT_DENIAL_CODES:
+            return None
+        return record.error_message or record.error_code
+
+    def _record_skip(self, name: str, reason: str) -> SyncOutcome:
+        """为「跳过」写一条审计记录。
+
+        刻意**不**改 `sync_state` —— 上一次的 `failed` 结论仍然成立，
+        写成 success 会让前端以为这类数据已经好了。
+        """
+        now = datetime.utcnow().strftime("%Y-%m-%dT%H:%M:%S")
+        code = error_code_for(TushareErrorKind.NO_PERMISSION)
+        notes = f"上次已确认无权限，本次跳过（不发请求）：{reason}"
+        self.database.initialize()
+        with self.database.connect() as conn:
+            repo = SyncRecordRepository(conn)
+            rec_id = repo.start(name, source="orchestrator.skip")
+            repo.finish(
+                rec_id,
+                status=record_status_for(SyncStatus.UNAVAILABLE),
+                records_count=0,
+                error_code=code,
+                error_message=reason,
+            )
+        return SyncOutcome(
+            sync_type=name,
+            status=SyncStatus.UNAVAILABLE,
+            records_count=0,
+            latest_trade_date=None,
+            started_at=now,
+            finished_at=now,
+            error_code=code,
+            error_message=reason,
+            notes=notes,
+        )
+
+    def denied_apis(self) -> dict[str, str]:
+        """本进程内已确认无权限的接口（供 CLI 输出）。"""
+        return UNAUTHORIZED_APIS.snapshot()

@@ -11,6 +11,15 @@
 - 这里只放同步服务需要的"按维度批量"接口，与现有 Provider 并列，
   不替代、不污染 `app.datasource` 抽象。
 
+限频（本模块的核心职责之一）：
+
+- 每个 Tushare 接口有**独立的**节流器（见 `app.sync.ratelimit`）：
+  `daily` 45 次/分钟、`daily_basic` 1 次/分钟，是官方配额往下留余量后的值；
+- 节流发生在**发请求之前**，而不是撞墙之后再补救；
+- 撞到限频后由 `fetch_with_retry` **等待**而不是立刻重打；
+- 无权限接口第一次撞到就登记进 `UnauthorizedApiRegistry`，
+  之后同一进程内**一个请求都不再发**。
+
 网络层：
 
 - 共用 `app.datasource.tushare.post_tushare_api`，错误码与限频处理
@@ -23,18 +32,40 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import time
 from collections.abc import Awaitable, Callable
 from datetime import date
 from typing import Any
 
 import httpx
 
+from app.datasource.base import ProviderRequestError
 from app.datasource.tushare import post_tushare_api
+from app.sync.errors import (
+    RETRYABLE_KINDS,
+    UNAUTHORIZED_APIS,
+    TushareErrorKind,
+    UnauthorizedApiRegistry,
+    classify_tushare_error,
+    error_code_for,
+)
+from app.sync.ratelimit import (
+    DEFAULT_API_POLICIES,
+    AsyncRateLimiter,
+    RateLimiterRegistry,
+    RateLimitPolicy,
+)
 
 logger = logging.getLogger(__name__)
 
 #: 全 A 股 universe 默认超时（5000+ 标的可能跑几十秒）
 DEFAULT_BULK_TIMEOUT = 30.0
+
+#: 网络类失败时的默认重试次数
+DEFAULT_MAX_ATTEMPTS = 3
+
+#: 限频时默认等待秒数（大多数 Tushare 限频窗口是 1 分钟）
+DEFAULT_RATE_LIMIT_WAIT_SECONDS = 60.0
 
 
 class TushareBulkFetchError(RuntimeError):
@@ -45,6 +76,39 @@ class TushareBulkFetchError(RuntimeError):
     def __init__(self, message: str, *, api_name: str | None = None) -> None:
         super().__init__(message)
         self.api_name = api_name
+
+
+class TushareApiError(TushareBulkFetchError):
+    """**已分类**的 Tushare 请求失败。
+
+    比基类多带三个信息，让上层能做正确决策而不是靠字符串猜：
+
+    - `kind`：限频 / 无权限 / 尚未发布 / 网络 / …（见 `TushareErrorKind`）
+    - `tushare_code`：Tushare 原始业务码（40203 等）
+    - `http_status`：HTTP 状态码（限频时 Tushare 常返回 402）
+    """
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        kind: TushareErrorKind,
+        api_name: str | None = None,
+        tushare_code: int | None = None,
+        http_status: int | None = None,
+        retry_after_seconds: float = DEFAULT_RATE_LIMIT_WAIT_SECONDS,
+    ) -> None:
+        super().__init__(message, api_name=api_name)
+        self.kind = kind
+        self.tushare_code = tushare_code
+        self.http_status = http_status
+        self.retry_after_seconds = retry_after_seconds
+        #: 落库用的错误码，例如 `TUSHARE_RATE_LIMITED`
+        self.code = error_code_for(kind)
+
+    @property
+    def is_retryable(self) -> bool:
+        return self.kind in RETRYABLE_KINDS
 
 
 class TushareBulkClient:
@@ -58,6 +122,9 @@ class TushareBulkClient:
     for d in trade_dates:
         rows = await client.fetch_daily_quotes(trade_date=d)
     ```
+
+    限频状态由 `RateLimiterRegistry` 按接口持有，所以**同一个 client 实例
+    要被整个同步过程复用** —— 每次新建 client 会丢失节流进度。
     """
 
     def __init__(
@@ -66,10 +133,20 @@ class TushareBulkClient:
         *,
         timeout: float = DEFAULT_BULK_TIMEOUT,
         transport: httpx.AsyncBaseTransport | None = None,
+        policies: dict[str, RateLimitPolicy] | None = None,
+        unauthorized: UnauthorizedApiRegistry | None = None,
+        clock: Callable[[], float] = time.monotonic,
+        sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
     ) -> None:
         self._token = (token or "").strip()
         self._timeout = timeout
         self._transport = transport
+        self._unauthorized = unauthorized if unauthorized is not None else UNAUTHORIZED_APIS
+        self._limiters = RateLimiterRegistry(
+            DEFAULT_API_POLICIES if policies is None else policies,
+            clock=clock,
+            sleep=sleep,
+        )
 
     @property
     def is_configured(self) -> bool:
@@ -82,6 +159,17 @@ class TushareBulkClient:
     @property
     def timeout(self) -> float:
         return self._timeout
+
+    @property
+    def limiters(self) -> RateLimiterRegistry:
+        return self._limiters
+
+    def total_rate_limit_wait_seconds(self) -> float:
+        """本次同步因为限频累计等待了多少秒（便于写进 sync 备注）。"""
+        return self._limiters.total_wait_seconds()
+
+    def limiter_for(self, api_name: str) -> AsyncRateLimiter:
+        return self._limiters.for_api(api_name)
 
     # ---------------------------------------------------------------- universe
 
@@ -261,7 +349,26 @@ class TushareBulkClient:
         fields: str,
     ) -> list[dict[str, Any]]:
         if not self._token:
-            raise TushareBulkFetchError("未配置 TUSHARE_TOKEN", api_name=api_name)
+            raise TushareApiError(
+                "未配置 TUSHARE_TOKEN",
+                api_name=api_name,
+                kind=TushareErrorKind.AUTH_FAILED,
+            )
+
+        # 已知无权限的接口：一个请求都不发。
+        # 没有权限是永久性事实，再撞一次只会浪费配额并制造噪音日志。
+        if self._unauthorized.contains(api_name):
+            reason = self._unauthorized.reason(api_name) or "权限不足"
+            raise TushareApiError(
+                f"{api_name} 已确认无权限，本次不再请求（{reason}）",
+                api_name=api_name,
+                kind=TushareErrorKind.NO_PERMISSION,
+            )
+
+        limiter = self._limiters.for_api(api_name)
+        waited = await limiter.acquire()
+        if waited > 0:
+            logger.info("Tushare %s 限频节流：等待 %.1fs 后发起请求", api_name, waited)
 
         payload = {
             "api_name": api_name,
@@ -271,10 +378,70 @@ class TushareBulkClient:
         }
         try:
             body = await post_tushare_api(payload, timeout=self._timeout, transport=self._transport)
-        except Exception as error:  # noqa: BLE001 — 转成带 api_name 的同步错
-            raise TushareBulkFetchError(str(error), api_name=api_name) from error
+        except ProviderRequestError as error:
+            api_error = self._classify(error, api_name=api_name, limiter=limiter)
+            raise api_error from error
+        except Exception as error:  # noqa: BLE001 — 兜底：转成带分类的同步错
+            raise self._classify_unexpected(error, api_name=api_name) from error
 
         return _rows_from_body(body)
+
+    def _classify(
+        self,
+        error: ProviderRequestError,
+        *,
+        api_name: str,
+        limiter: AsyncRateLimiter | None = None,
+    ) -> TushareApiError:
+        """把 Provider 层的异常翻译成带分类的同步异常，并维护副作用。"""
+        return self._build_api_error(
+            message=str(error),
+            api_name=api_name,
+            tushare_code=getattr(error, "tushare_code", None),
+            http_status=getattr(error, "http_status", None),
+            limiter=limiter,
+        )
+
+    def _classify_unexpected(self, error: Exception, *, api_name: str) -> TushareApiError:
+        return self._build_api_error(
+            message=str(error) or error.__class__.__name__,
+            api_name=api_name,
+            tushare_code=None,
+            http_status=None,
+            limiter=None,
+        )
+
+    def _build_api_error(
+        self,
+        *,
+        message: str,
+        api_name: str,
+        tushare_code: int | None,
+        http_status: int | None,
+        limiter: AsyncRateLimiter | None,
+    ) -> TushareApiError:
+        kind = classify_tushare_error(
+            code=tushare_code,
+            message=message,
+            http_status=http_status,
+        )
+        wait = DEFAULT_RATE_LIMIT_WAIT_SECONDS
+        if limiter is not None:
+            wait = limiter.policy.retry_wait_seconds
+            if kind is TushareErrorKind.RATE_LIMITED:
+                # 被明确告知超限：把下一次允许时间再往后推，避免刚等完间隔又超限
+                limiter.penalize()
+        if kind is TushareErrorKind.NO_PERMISSION:
+            # 永久性结论，登记后本进程内不再请求该接口
+            self._unauthorized.mark(api_name, message)
+        return TushareApiError(
+            message,
+            api_name=api_name,
+            kind=kind,
+            tushare_code=tushare_code,
+            http_status=http_status,
+            retry_after_seconds=wait,
+        )
 
 
 def _rows_from_body(body: dict[str, Any]) -> list[dict[str, Any]]:
@@ -310,30 +477,63 @@ def _to_tushare_date(value: str | date) -> str:
 async def fetch_with_retry(
     coro_factory: Callable[[], Awaitable[list[dict[str, Any]]]],
     *,
-    max_attempts: int = 3,
+    max_attempts: int = DEFAULT_MAX_ATTEMPTS,
     initial_backoff_seconds: float = 1.5,
+    rate_limit_wait_seconds: float | None = None,
+    sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
 ) -> list[dict[str, Any]]:
-    """带指数退避的重试包装。`coro_factory` 每次返回一个新的 awaitable。"""
+    """按错误分类决定「重试还是放弃」的包装。
+
+    分类驱动（不再靠 `"限频" in str(error)` 这种字符串猜）：
+
+    | 分类 | 行为 |
+    | --- | --- |
+    | `rate_limited` | **等待**（默认 60s）后重试，绝不立刻连打 |
+    | `network` / `unknown` | 指数退避后重试 |
+    | `no_permission` / `auth_failed` / `bad_request` | **立即抛出**，重试无意义 |
+    | `not_published` | 立即抛出，交给上层记 `waiting_for_source` |
+
+    `rate_limit_wait_seconds` 用于覆盖限频等待（测试注入 0 或假 sleep）。
+    """
     last_error: Exception | None = None
     backoff = initial_backoff_seconds
+
     for attempt in range(1, max_attempts + 1):
         try:
             return await coro_factory()
-        except TushareBulkFetchError as error:
+        except TushareApiError as error:
             last_error = error
-            msg = str(error)
-            # 限频/网络才重试；数据格式错误直接抛
-            if "Tushare 请求失败" not in msg and "限频" not in msg and "code" not in msg:
+            if not error.is_retryable or attempt >= max_attempts:
                 raise
-            if attempt < max_attempts:
+
+            if error.kind is TushareErrorKind.RATE_LIMITED:
+                wait = (
+                    error.retry_after_seconds
+                    if rate_limit_wait_seconds is None
+                    else max(0.0, rate_limit_wait_seconds)
+                )
                 logger.warning(
-                    "Tushare bulk 请求失败，第 %d/%d 次重试（退避 %.1fs）：%s",
+                    "Tushare %s 触发限频，等待 %.0fs 后重试（第 %d/%d 次）",
+                    error.api_name,
+                    wait,
                     attempt,
                     max_attempts,
-                    backoff,
+                )
+            else:
+                wait = backoff
+                backoff *= 2
+                logger.warning(
+                    "Tushare %s 请求失败，退避 %.1fs 后重试（第 %d/%d 次）：%s",
+                    error.api_name,
+                    wait,
+                    attempt,
+                    max_attempts,
                     error,
                 )
-                await asyncio.sleep(backoff)
-                backoff *= 2
+            await sleep(wait)
+        except TushareBulkFetchError:
+            # 未分类的同步错（例如未配置 Token）—— 不重试
+            raise
+
     assert last_error is not None
     raise last_error

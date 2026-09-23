@@ -6,9 +6,20 @@
 2. 维护 `sync_state`（每类数据的最新交易日 + 同步状态）与 `sync_records`（审计日志）；
 3. 提供统一的 CLI 入口（`python -m app.sync.cli ...`），可重复执行、幂等。
 
+限频与错误分类（缺了它们就不可能跑通 121 积分账号）：
+
+- `ratelimit`：按接口独立的节流（`daily` 45 次/分钟、`daily_basic` 1 次/分钟）；
+- `errors`：把 Tushare 的 40203 拆成「限频 / 无权限」，并记忆无权限接口不再请求；
+- `date_loop`：日期驱动同步共用的「计划 + 状态机」
+  （不重复请求、补缺口、限频/未发布分别记状态、不推进未发布的水位）。
+
 模块布局：
 
-- `base`：通用同步帮助（record start/finish、trade_date 校验、增量起点解析）；
+- `base`：通用同步帮助（状态映射、trade_date 校验、增量边界与水位的计算）；
+- `datasource`：Tushare 批量客户端（节流 + 分类重试）；
+- `ratelimit`：按接口的限频器；
+- `errors`：错误分类 + 无权限接口登记表；
+- `date_loop`：日期驱动同步的公共取数计划与状态机；
 - `sync_universe`：股票基础信息 → `stocks`；
 - `sync_quotes`：日线行情 → `daily_quotes`；
 - `sync_basic`：每日指标 → `daily_basic`；

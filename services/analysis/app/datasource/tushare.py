@@ -61,6 +61,9 @@ _EXCHANGE_MAP: dict[str, Exchange] = {
 #: 成功返回码
 _SUCCESS_CODE = 0
 
+#: 达到该状态码即视为 HTTP 错误（响应体仍会被尝试解析，见 `post_tushare_api`）
+_HTTP_ERROR_THRESHOLD = 400
+
 
 async def post_tushare_api(
     payload: dict[str, object],
@@ -83,14 +86,33 @@ async def post_tushare_api(
     try:
         async with httpx.AsyncClient(timeout=timeout, transport=transport) as client:
             response = await client.post(TUSHARE_ENDPOINT, json=payload)
-            response.raise_for_status()
     except httpx.HTTPError as error:
         raise ProviderRequestError(f"Tushare 请求失败：{error}") from error
 
-    try:
-        body = response.json()
-    except ValueError as error:
-        raise ProviderRequestError("Tushare 返回内容不是合法 JSON") from error
+    # 先解析响应体、再看 HTTP 状态码。
+    # Tushare 在限频 / 无权限时经常返回 **HTTP 402**，但 body 里仍带结构化
+    # 的 `code` / `msg`（40203 等）。如果先 `raise_for_status()`，
+    # 这个 code 就丢了 —— 只能靠状态码猜原因，无法区分「限频」和「无权限」。
+    body = _parse_json_or_none(response)
+
+    if response.status_code >= _HTTP_ERROR_THRESHOLD:
+        if isinstance(body, dict) and body.get("code") not in (None, _SUCCESS_CODE):
+            code = body.get("code")
+            message = str(body.get("msg") or "未知错误")
+            raise ProviderRequestError(
+                f"Tushare 返回错误码 {code}：{message}",
+                tushare_code=_as_int(code),
+                http_status=response.status_code,
+            )
+        raise ProviderRequestError(
+            f"Tushare 请求失败：HTTP {response.status_code}",
+            http_status=response.status_code,
+        )
+
+    if body is None:
+        raise ProviderRequestError(
+            "Tushare 返回内容不是合法 JSON", http_status=response.status_code
+        )
 
     if not isinstance(body, dict):
         raise ProviderRequestError("Tushare 返回结构异常：顶层不是对象")
@@ -98,9 +120,33 @@ async def post_tushare_api(
     code = body.get("code")
     if code != _SUCCESS_CODE:
         message = str(body.get("msg") or "未知错误")
-        raise ProviderRequestError(f"Tushare 返回错误码 {code}：{message}")
+        raise ProviderRequestError(
+            f"Tushare 返回错误码 {code}：{message}",
+            tushare_code=_as_int(code),
+            http_status=response.status_code,
+        )
 
     return body
+
+
+def _parse_json_or_none(response: httpx.Response) -> object | None:
+    """尽力解析响应体；不是合法 JSON 时返回 None（不抛错）。"""
+    try:
+        return response.json()
+    except ValueError:
+        return None
+
+
+def _as_int(value: object) -> int | None:
+    """把 Tushare 的 code 规范成 int；无法转换时返回 None。"""
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, int):
+        return value
+    try:
+        return int(str(value).strip())
+    except (TypeError, ValueError):
+        return None
 
 
 def parse_list_date(value: object) -> date | None:

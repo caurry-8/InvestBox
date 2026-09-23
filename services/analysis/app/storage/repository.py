@@ -809,6 +809,23 @@ class SyncRecordRepository:
         )
         return [_to_sync_record(row) for row in rows]
 
+    def latest_for_type(self, sync_type: str) -> SyncRecordRow | None:
+        """取某一类同步**最近一次已收尾**的记录。
+
+        跨进程复用同步结论用（进程内已有 `UnauthorizedApiRegistry`）：
+        例如上一次 `financial` 已经因为无权限而失败，下一次 CLI 运行
+        就不必再拿同一个接口去撞 40203。`running` 状态的残留记录不算数。
+        """
+        row = self._conn.query_one(
+            "SELECT id, sync_type, trade_date, started_at, finished_at, "
+            "status, records_count, error_code, error_message, source, metadata_json "
+            "FROM sync_records "
+            "WHERE sync_type = ? AND status != 'running' "
+            "ORDER BY id DESC LIMIT 1",
+            (sync_type,),
+        )
+        return _to_sync_record(row) if row else None
+
 
 def _to_sync_record(row: Any) -> SyncRecordRow:
     metadata: dict[str, Any] | None = None

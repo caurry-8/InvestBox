@@ -72,6 +72,43 @@ class Settings(BaseSettings):
     #: `<仓库根>/database/investbox.db`。**仅 `stock_provider=sqlite` 时生效**。
     sqlite_path: str = ""
 
+    # ---------------------------------------------------------- 数据同步（限频）
+    # Tushare 的频次限制是**按接口**给的，121 积分账号尤其紧：
+    #   daily        官方 50 次/分钟
+    #   daily_basic  官方 1 次/分钟
+    # 同步是后台任务，宁可慢一点也不要撞 40203 —— 所以下面默认值
+    # 都留了余量。参见 `app.sync.ratelimit`。
+
+    #: `daily` 每分钟最多请求多少次（官方 50，默认留余量）
+    sync_daily_per_minute: int = 45
+
+    #: `daily_basic` 每分钟最多请求多少次（121 积分下官方就是 1）
+    sync_daily_basic_per_minute: int = 1
+
+    #: `fina_indicator` / `dividend` 每分钟最多请求多少次
+    sync_financial_per_minute: int = 1
+
+    #: 单轮 `sync` 最多请求多少个交易日的 `daily`（0 = 不限制）
+    sync_daily_max_dates_per_run: int = 45
+
+    #: 单轮 `sync` 最多请求多少个交易日的 `daily_basic`。
+    #: 默认 5 —— 1 次/分钟意味着 5 天就要约 5 分钟，一轮跑完就返回，
+    #: 剩下的下一轮继续（会记成 `deferred`）。
+    sync_daily_basic_max_dates_per_run: int = 5
+
+    #: 撞到限频后至少等待多少秒再重试
+    sync_rate_limit_wait_seconds: float = 60.0
+
+    #: 日期驱动同步（行情 / 每日指标 / 估值）的回看窗口（自然日）。
+    #: 200 ≈ 120 个交易日，够 MA60 / MACD / RSI14 用。
+    #: 固定回看而不是「本地最新 + 1」，是为了让被限频打断留下的缺口能被补齐。
+    sync_lookback_days: int = 200
+
+    #: 无权限的接口类型是否在**全链路同步**里跳过。
+    #: 只影响 `bootstrap` / `sync`（不带 `--type`）；显式
+    #: `sync --type=financial` 仍然会尝试（人为意图优先）。
+    sync_skip_known_denied: bool = True
+
     # ---------------------------------------------------------- 日线行情
     # 行情数据源**跟随 `stock_provider`**，不再单独配置：
     # 同一套配置下不应该出现「股票列表来自 Tushare、行情来自本地样本」

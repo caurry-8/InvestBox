@@ -9,6 +9,7 @@ from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
 
+from app.config import get_settings
 from app.datasource.local import LocalSeedProvider
 from app.datasource.local_quotes import LocalSeedQuoteProvider
 from app.domain.quote import DailyQuote
@@ -23,6 +24,47 @@ from app.screening.validator import ScreeningValidator
 from app.search.engine import StockSearchEngine
 from tests.fakes import FailingProvider, FailingQuoteProvider
 from tests.helpers import load_stocks, load_technical_fixture
+
+#: 测试期强制固定的配置。取的是「全默认」的那一套，与本机真实运行配置无关。
+_PINNED_ENV: dict[str, str] = {
+    "STOCK_PROVIDER": "local",
+    "STOCK_ENABLE_FALLBACK": "true",
+    "TUSHARE_TOKEN": "",
+    "SCREENING_PARSER": "mock",
+}
+
+#: 测试期必须清掉的环境变量（本机可能为了跑真实数据而设置）
+_CLEARED_ENV: tuple[str, ...] = (
+    "SQLITE_PATH",
+    "INVESTBOX_DB_PATH",
+    "LLM_API_KEY",
+)
+
+
+@pytest.fixture(autouse=True)
+def _isolate_settings_from_local_env(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+    """把测试与开发者本机的 `services/analysis/.env` 隔离开。
+
+    为什么必须这么做：`create_app()` 默认走 `get_settings()`，而它会读
+    `services/analysis/.env`。本机为了跑真实数据常把 `.env` 改成
+    `STOCK_PROVIDER=sqlite` —— 于是所有依赖默认装配的用例会突然去读本地
+    SQLite（通常是空的），结果随「开发机配置」而变，看起来像代码坏了。
+
+    `tests/test_deps.make_settings` 早就用 `_env_file=None` 处理了同一件事，
+    这里把它扩展到整个测试套件。需要真实配置的用例自己用
+    `monkeypatch.setenv` + `get_settings.cache_clear()` 覆盖即可。
+    """
+    for key, value in _PINNED_ENV.items():
+        monkeypatch.setenv(key, value)
+    for key in _CLEARED_ENV:
+        monkeypatch.delenv(key, raising=False)
+
+    # Settings 是 lru_cache 单例：不清缓存的话第一个用例的取值会一直粘住
+    get_settings.cache_clear()
+    try:
+        yield
+    finally:
+        get_settings.cache_clear()
 
 
 @pytest.fixture

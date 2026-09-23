@@ -2,28 +2,33 @@
 
 策略：
 
-- **bootstrap**：拉 `local_latest` 缺失的全部历史；
-  当本地为空时按 `bootstrap_lookback_days`（默认 200 个自然日）取窗口，
-  这样有概率覆盖约 120 个交易日（MA60 + MACD 所需最小根数）；
-- **incremental**：用 `trade_cal` 拿到 `start_date..today` 内**真实存在**的
-  交易日列表，逐日调用 `fetch_daily_quotes(trade_date=...)`；
-- **幂等**：写入用 `INSERT ... ON CONFLICT DO UPDATE`，重复同步同一日
-  会覆盖，绝不会产生重复行；
-- **未来日期**：把 `trade_cal` 给出的日期中 `> today` 的丢掉；
-  Tushare 返回里出现 `> today` 的行也会被 `assert_not_future` 拒收。
+- **窗口**：固定回看 `bootstrap_lookback_days`（默认 200 自然日 ≈ 120 交易日，
+  够 MA60 / MACD / RSI14 用）。之所以不回看「本地最新 + 1」，是为了让
+  bootstrap 被限频打断留下的缺口能在后续运行里补上（详见
+  `app.sync.date_loop` 的模块说明）。
+- **增量**：窗口内的交易日 **减去本地已有的日期** = 本轮要请求的日期。
+  已经同步过的日期一个请求都不会发。
+- **限频**：`daily` 走 45 次/分钟的独立节流（官方 50，留余量）；
+  撞到限频由 `fetch_with_retry` 等待后重试，重试仍失败则**立刻停手**，
+  记 `throttled` 而不是 `failed`。
+- **当天数据未发布**：交易日已到但返回 0 行 → 记 `waiting_for_source`，
+  连续水位停在昨天，**不伪造当天数据、不推进 latest_trade_date**。
+- **幂等**：写入用 `INSERT ... ON CONFLICT DO UPDATE`，重复同步同一日会覆盖。
+- **未来日期**：`> today` 的日期直接丢掉；Tushare 返回里的未来行被
+  `assert_not_future` 拒收。
 
 不做什么：
 
 - 不计算技术指标（由 `sync_technical` 单独负责）；
 - 不拉财务 / 估值；
-- 不强行补「交易日历内但 Tushare 没数据」的日期 —— 那是数据源该给的数据，
-  缺了就让它缺（前端展示 `data_unavailable`）。
+- 不强行补「交易日历内但 Tushare 没数据」的日期。
 """
 
 from __future__ import annotations
 
 import asyncio
 import logging
+from collections.abc import Awaitable, Callable
 from datetime import date, datetime
 from typing import Any
 
@@ -36,20 +41,28 @@ from app.storage.repository import (
 from app.sync.base import (
     SyncOutcome,
     assert_not_future,
-    parse_iso_date,
-    resolve_incremental_start,
+    record_status_for,
+    state_status_for,
+    window_start_iso,
 )
 from app.sync.datasource import TushareBulkClient, TushareBulkFetchError, fetch_with_retry
+from app.sync.date_loop import (
+    DateSyncRun,
+    build_plan,
+    fallback_trade_dates,
+    fetch_window_trade_dates,
+)
 
 logger = logging.getLogger(__name__)
 
 SYNC_TYPE = "daily_quote"
 
-#: bootstrap 时一次拉多少自然日的历史；200 自然日 ≈ 120 交易日
+#: bootstrap / 固定回看窗口（自然日）；200 ≈ 120 个交易日
 DEFAULT_BOOTSTRAP_LOOKBACK_DAYS = 200
 
-#: 增量模式下，单次同步窗口上限（防止「两年没跑过脚本」一次性拉到天荒地老）
-MAX_INCREMENTAL_DAYS = 30
+#: 单轮最多请求多少个交易日（防止一次调用跑几个小时；0 = 不限制）。
+#: 45 对应「daily 一分钟的配额」，一轮跑完正好到限频边界。
+DEFAULT_MAX_DATES_PER_RUN = 45
 
 
 class DailyQuoteSync:
@@ -61,97 +74,80 @@ class DailyQuoteSync:
         bulk: TushareBulkClient,
         *,
         bootstrap_lookback_days: int = DEFAULT_BOOTSTRAP_LOOKBACK_DAYS,
+        max_dates_per_run: int = DEFAULT_MAX_DATES_PER_RUN,
+        sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
+        rate_limit_wait_seconds: float | None = None,
     ) -> None:
         self._database = database
         self._bulk = bulk
         self._bootstrap_lookback_days = max(1, bootstrap_lookback_days)
+        self._max_dates_per_run = max(0, max_dates_per_run)
+        self._sleep = sleep
+        self._rate_limit_wait_seconds = rate_limit_wait_seconds
 
     async def sync(self) -> SyncOutcome:
         """执行一次日线行情同步。"""
         started_at = datetime.utcnow().strftime("%Y-%m-%dT%H:%M:%S")
-
-        # 1) 先取出本地最新交易日 —— 在主线程做一次只读判断
-        local_latest = await asyncio.to_thread(self._read_local_latest)
-        start_iso, is_bootstrap = resolve_incremental_start(
-            local_latest=local_latest,
-            bootstrap_lookback_days=self._bootstrap_lookback_days,
-        )
+        start_iso = window_start_iso(self._bootstrap_lookback_days)
         end_iso = date.today().isoformat()
 
-        # 2) 用 trade_cal 取真正的交易日列表（增量模式只取这些天）
-        try:
-            trade_dates = await self._bulk.fetch_trade_calendar(
-                start_date=start_iso, end_date=end_iso
+        local_latest = await asyncio.to_thread(self._read_local_latest)
+        window_dates = await fetch_window_trade_dates(self._bulk, start=start_iso, end=end_iso)
+        present = await asyncio.to_thread(self._read_present_dates, start_iso)
+
+        plan = build_plan(
+            lookback_days=self._bootstrap_lookback_days,
+            present=frozenset(present),
+            window_dates=window_dates,
+            limit=self._max_dates_per_run,
+            local_latest=local_latest,
+        )
+        run = DateSyncRun(plan=plan)
+
+        if plan.is_up_to_date:
+            return await asyncio.to_thread(
+                self._record_outcome,
+                started_at,
+                "success",
+                0,
+                run.frontier(),
+                None,
+                None,
+                f"窗口 {plan.start}..{plan.end} 内全部已同步，无需请求 Tushare。",
             )
-        except TushareBulkFetchError as error:
-            logger.warning("trade_cal 拉取失败，回退到按日期循环试探：%s", error)
-            trade_dates = _fallback_trade_dates(start_iso, end_iso)
 
-        # 截断窗口 + 过滤未来
-        trade_dates = [d for d in trade_dates if d <= end_iso]
-        if not is_bootstrap:
-            trade_dates = trade_dates[-MAX_INCREMENTAL_DAYS:]
-
-        if not trade_dates:
-            return await self._finish_idempotent(
-                started_at=started_at,
-                records_count=0,
-                latest_trade_date=local_latest,
-                notes="本次无可同步的交易日（窗口已对齐到本地最新）。",
-            )
-
-        # 3) 逐日拉取 + 写入
-        total_records = 0
-        latest_seen = local_latest
-        failed_dates: list[str] = []
-        notes_extra: list[str] = []
-
-        for trade_date in trade_dates:
+        for trade_date in plan.pending:
             try:
                 rows = await fetch_with_retry(
                     lambda td=trade_date: self._bulk.fetch_daily_quotes(trade_date=td),
+                    sleep=self._sleep,
+                    rate_limit_wait_seconds=self._rate_limit_wait_seconds,
                 )
             except TushareBulkFetchError as error:
-                failed_dates.append(trade_date)
-                notes_extra.append(f"{trade_date}: {error}")
+                run.record_error(trade_date, error)
+                if run.should_stop:
+                    break
                 continue
 
             if not rows:
-                # 当日 Tushare 没数据是合法的（新股 / 停牌 / 交易日历偏差）
+                # 交易日却没有数据 —— 只能是数据源还没发布，绝不当成「没这条股票」
+                run.record_not_published(trade_date)
                 continue
 
-            # 把 _ts_code / trade_date 整理成库期望的字段
             prepared = _prepare_rows(rows)
             inserted = await asyncio.to_thread(self._upsert, prepared)
-            total_records += inserted
-            latest_seen = (
-                trade_date if latest_seen is None or trade_date > latest_seen else latest_seen
-            )
+            run.record_success(trade_date, inserted)
 
-        status = "success"
-        error_code: str | None = None
-        error_message: str | None = None
-        notes: str | None = None
-        if failed_dates:
-            if total_records == 0:
-                status = "failed"
-                error_code = "TUSHARE_BULK_FAILED"
-                error_message = "全部交易日拉取失败"
-            else:
-                status = "partial"
-                error_code = "TUSHARE_BULK_PARTIAL"
-                error_message = f"{len(failed_dates)} 个交易日拉取失败"
-            notes = "；".join(notes_extra[:5])
-
+        resolution = run.resolve()
         return await asyncio.to_thread(
             self._record_outcome,
             started_at,
-            status,
-            total_records,
-            latest_seen,
-            error_code,
-            error_message,
-            notes,
+            resolution.status,
+            run.records,
+            run.frontier(),
+            resolution.error_code,
+            resolution.error_message,
+            resolution.notes,
         )
 
     # ------------------------------------------------------------------ thread
@@ -160,6 +156,16 @@ class DailyQuoteSync:
         self._database.initialize()
         with self._database.connect() as conn:
             return DailyQuoteRepository(conn).latest_trade_date()
+
+    def _read_present_dates(self, start_iso: str) -> set[str]:
+        """窗口内本地已有的交易日 —— 这些日期本轮不会再请求。"""
+        self._database.initialize()
+        with self._database.connect() as conn:
+            rows = conn.query_all(
+                "SELECT DISTINCT trade_date FROM daily_quotes WHERE trade_date >= ?",
+                (start_iso,),
+            )
+        return {str(row["trade_date"])[:10] for row in rows}
 
     def _upsert(self, rows: list[dict[str, Any]]) -> int:
         with self._database.connect() as conn:
@@ -183,7 +189,7 @@ class DailyQuoteSync:
             )
             SyncRecordRepository(conn).finish(
                 rec_id,
-                status=status,
+                status=record_status_for(status),
                 records_count=records_count,
                 error_code=error_code,
                 error_message=error_message,
@@ -195,9 +201,7 @@ class DailyQuoteSync:
                         "data_type": SYNC_TYPE,
                         "latest_trade_date": latest_trade_date,
                         "last_synced_at": finished_at,
-                        "sync_status": "success"
-                        if status == "success"
-                        else ("failed" if status == "failed" else "success"),
+                        "sync_status": state_status_for(status),
                         "records_synced": records_count,
                         "notes": notes,
                     }
@@ -213,25 +217,6 @@ class DailyQuoteSync:
             error_code=error_code,
             error_message=error_message,
             notes=notes,
-        )
-
-    async def _finish_idempotent(
-        self,
-        *,
-        started_at: str,
-        records_count: int,
-        latest_trade_date: str | None,
-        notes: str,
-    ) -> SyncOutcome:
-        return await asyncio.to_thread(
-            self._record_outcome,
-            started_at,
-            "success",
-            records_count,
-            latest_trade_date,
-            None,
-            None,
-            notes,
         )
 
 
@@ -273,16 +258,14 @@ def _prepare_rows(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
 
 
 def _fallback_trade_dates(start_iso: str, end_iso: str) -> list[str]:
-    """`trade_cal` 失败时的兜底：自然日 - 周末。
+    """兼容旧引用：兜底交易日历已迁到 `app.sync.date_loop`。"""
+    return fallback_trade_dates(start_iso, end_iso)
 
-    不精确（不剔除节假日），但**最坏情况是多请求几次空日期**，不会少同步。
-    """
-    start = parse_iso_date(start_iso) or date.today()
-    end = parse_iso_date(end_iso) or date.today()
-    out: list[str] = []
-    cursor = start
-    while cursor <= end:
-        if cursor.weekday() < 5:  # Mon-Fri
-            out.append(cursor.isoformat())
-        cursor = cursor.fromordinal(cursor.toordinal() + 1)
-    return out
+
+__all__ = [
+    "DEFAULT_BOOTSTRAP_LOOKBACK_DAYS",
+    "DEFAULT_MAX_DATES_PER_RUN",
+    "SYNC_TYPE",
+    "DailyQuoteSync",
+    "_fallback_trade_dates",
+]

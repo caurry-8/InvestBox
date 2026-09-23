@@ -29,9 +29,26 @@ class ProviderNotConfiguredError(StockDataError):
 
 
 class ProviderRequestError(StockDataError):
-    """数据源请求失败：网络、超时、限流或返回结构异常。"""
+    """数据源请求失败：网络、超时、限流或返回结构异常。
+
+    `tushare_code` / `http_status` 是**可选**的结构化补充信息：
+    Tushare 把「频率超限」和「没有权限」都塞在 `code=40203` 里，
+    只靠 message 文本分类很脆，带上原始 code / HTTP 状态更可靠。
+    不是所有抛出点都会填（例如本地结构校验失败就没有 code）。
+    """
 
     code = "STOCK_PROVIDER_REQUEST_FAILED"
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        tushare_code: int | None = None,
+        http_status: int | None = None,
+    ) -> None:
+        super().__init__(message)
+        self.tushare_code = tushare_code
+        self.http_status = http_status
 
 
 @dataclass(frozen=True, slots=True)

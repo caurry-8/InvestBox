@@ -1,17 +1,23 @@
 """`daily_basic` 同步（涨跌幅 / 换手率 / 量比 / PE / PB / 市值）。
 
-策略：
+策略与 `sync_quotes` 完全一致（同一套「窗口回看 + 本地已有日期不重复请求 +
+缺口补齐 + 连续水位」状态机，见 `app.sync.date_loop`），差异只有两个：
 
-- 与 `sync_quotes` 共用交易日历；
-- 同一天内 `daily` 与 `daily_basic` 的 `trade_date` 都来自 Tushare 的 `trade_date` 字段，
-  且本模块不会与 `daily_quotes` 的 `trade_date` 做拼装，
-  写入后**两者日期不一致**会被 `AShareUniverseProvider` 用更晚的那个为准。
+1. **限频极严**：121 积分账号下 `daily_basic` 是 **1 次/分钟**。
+   所以 `max_dates_per_run` 默认很小（5 天 ≈ 5 分钟），一轮跑不完的部分
+   显式记成 `deferred` 留到下一轮 —— 而不是让一次 CLI 卡住几小时。
+2. 字段不同（多 `pct_chg` / 估值列）。
+
+时点一致性：`daily_basic.trade_date` 就是请求的那个交易日，
+不会与 `daily_quotes` 的日期做「拼装」；两者若日期不一致，
+由 `AShareUniverseProvider` 按更晚的那天取。
 """
 
 from __future__ import annotations
 
 import asyncio
 import logging
+from collections.abc import Awaitable, Callable
 from datetime import date, datetime
 from typing import Any
 
@@ -21,17 +27,28 @@ from app.storage.repository import (
     SyncRecordRepository,
     SyncStateRepository,
 )
-from app.sync.base import SyncOutcome, assert_not_future, resolve_incremental_start
-from app.sync.datasource import TushareBulkClient, TushareBulkFetchError, fetch_with_retry
-from app.sync.sync_quotes import (
-    DEFAULT_BOOTSTRAP_LOOKBACK_DAYS,
-    MAX_INCREMENTAL_DAYS,
-    _fallback_trade_dates,
+from app.sync.base import (
+    SyncOutcome,
+    assert_not_future,
+    record_status_for,
+    state_status_for,
+    window_start_iso,
 )
+from app.sync.datasource import TushareBulkClient, TushareBulkFetchError, fetch_with_retry
+from app.sync.date_loop import (
+    DateSyncRun,
+    build_plan,
+    fetch_window_trade_dates,
+)
+from app.sync.sync_quotes import DEFAULT_BOOTSTRAP_LOOKBACK_DAYS
 
 logger = logging.getLogger(__name__)
 
 SYNC_TYPE = "daily_basic"
+
+#: 单轮最多请求多少个交易日。`daily_basic` 是 1 次/分钟，
+#: 取 5 意味着一次 `sync` 最多约 5 分钟就返回，剩下的下一轮继续。
+DEFAULT_MAX_DATES_PER_RUN = 5
 
 
 class DailyBasicSync:
@@ -43,88 +60,78 @@ class DailyBasicSync:
         bulk: TushareBulkClient,
         *,
         bootstrap_lookback_days: int = DEFAULT_BOOTSTRAP_LOOKBACK_DAYS,
+        max_dates_per_run: int = DEFAULT_MAX_DATES_PER_RUN,
+        sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
+        rate_limit_wait_seconds: float | None = None,
     ) -> None:
         self._database = database
         self._bulk = bulk
         self._bootstrap_lookback_days = max(1, bootstrap_lookback_days)
+        self._max_dates_per_run = max(0, max_dates_per_run)
+        self._sleep = sleep
+        self._rate_limit_wait_seconds = rate_limit_wait_seconds
 
     async def sync(self) -> SyncOutcome:
         started_at = datetime.utcnow().strftime("%Y-%m-%dT%H:%M:%S")
-        local_latest = await asyncio.to_thread(self._read_local_latest)
-        start_iso, is_bootstrap = resolve_incremental_start(
-            local_latest=local_latest,
-            bootstrap_lookback_days=self._bootstrap_lookback_days,
-        )
+        start_iso = window_start_iso(self._bootstrap_lookback_days)
         end_iso = date.today().isoformat()
 
-        try:
-            trade_dates = await self._bulk.fetch_trade_calendar(
-                start_date=start_iso, end_date=end_iso
+        local_latest = await asyncio.to_thread(self._read_local_latest)
+        window_dates = await fetch_window_trade_dates(self._bulk, start=start_iso, end=end_iso)
+        present = await asyncio.to_thread(self._read_present_dates, start_iso)
+
+        plan = build_plan(
+            lookback_days=self._bootstrap_lookback_days,
+            present=frozenset(present),
+            window_dates=window_dates,
+            limit=self._max_dates_per_run,
+            local_latest=local_latest,
+        )
+        run = DateSyncRun(plan=plan)
+
+        if plan.is_up_to_date:
+            return await asyncio.to_thread(
+                self._record_outcome,
+                started_at,
+                "success",
+                0,
+                run.frontier(),
+                None,
+                None,
+                f"窗口 {plan.start}..{plan.end} 内全部已同步，无需请求 Tushare。",
             )
-        except TushareBulkFetchError as error:
-            logger.warning("trade_cal 拉取失败：%s", error)
-            trade_dates = _fallback_trade_dates(start_iso, end_iso)
 
-        trade_dates = [d for d in trade_dates if d <= end_iso]
-        if not is_bootstrap:
-            trade_dates = trade_dates[-MAX_INCREMENTAL_DAYS:]
-        if not trade_dates:
-            return await self._finish_idempotent(
-                started_at=started_at,
-                records_count=0,
-                latest_trade_date=local_latest,
-                notes="本次无可同步的交易日。",
-            )
-
-        total = 0
-        latest_seen = local_latest
-        failed_dates: list[str] = []
-        notes_extra: list[str] = []
-
-        for trade_date in trade_dates:
+        for trade_date in plan.pending:
             try:
                 rows = await fetch_with_retry(
                     lambda td=trade_date: self._bulk.fetch_daily_basic(trade_date=td),
+                    sleep=self._sleep,
+                    rate_limit_wait_seconds=self._rate_limit_wait_seconds,
                 )
             except TushareBulkFetchError as error:
-                failed_dates.append(trade_date)
-                notes_extra.append(f"{trade_date}: {error}")
+                run.record_error(trade_date, error)
+                if run.should_stop:
+                    break
                 continue
 
             if not rows:
+                run.record_not_published(trade_date)
                 continue
 
-            prepared = [_prepare_row(r) for r in rows if _prepare_row(r) is not None]
+            prepared = _prepare_rows(rows)
             inserted = await asyncio.to_thread(self._upsert, prepared)
-            total += inserted
-            latest_seen = (
-                trade_date if latest_seen is None or trade_date > latest_seen else latest_seen
-            )
+            run.record_success(trade_date, inserted)
 
-        status = "success"
-        error_code: str | None = None
-        error_message: str | None = None
-        notes: str | None = None
-        if failed_dates:
-            if total == 0:
-                status = "failed"
-                error_code = "TUSHARE_BULK_FAILED"
-                error_message = "全部交易日拉取失败"
-            else:
-                status = "partial"
-                error_code = "TUSHARE_BULK_PARTIAL"
-                error_message = f"{len(failed_dates)} 个交易日拉取失败"
-            notes = "；".join(notes_extra[:5])
-
+        resolution = run.resolve()
         return await asyncio.to_thread(
             self._record_outcome,
             started_at,
-            status,
-            total,
-            latest_seen,
-            error_code,
-            error_message,
-            notes,
+            resolution.status,
+            run.records,
+            run.frontier(),
+            resolution.error_code,
+            resolution.error_message,
+            resolution.notes,
         )
 
     # ------------------------------------------------------------------ thread
@@ -133,6 +140,15 @@ class DailyBasicSync:
         self._database.initialize()
         with self._database.connect() as conn:
             return DailyBasicRepository(conn).latest_trade_date()
+
+    def _read_present_dates(self, start_iso: str) -> set[str]:
+        self._database.initialize()
+        with self._database.connect() as conn:
+            rows = conn.query_all(
+                "SELECT DISTINCT trade_date FROM daily_basic WHERE trade_date >= ?",
+                (start_iso,),
+            )
+        return {str(row["trade_date"])[:10] for row in rows}
 
     def _upsert(self, rows: list[dict[str, Any]]) -> int:
         with self._database.connect() as conn:
@@ -156,7 +172,7 @@ class DailyBasicSync:
             )
             SyncRecordRepository(conn).finish(
                 rec_id,
-                status=status,
+                status=record_status_for(status),
                 records_count=records_count,
                 error_code=error_code,
                 error_message=error_message,
@@ -168,7 +184,7 @@ class DailyBasicSync:
                         "data_type": SYNC_TYPE,
                         "latest_trade_date": latest_trade_date,
                         "last_synced_at": finished_at,
-                        "sync_status": "success" if status in ("success", "partial") else "failed",
+                        "sync_status": state_status_for(status),
                         "records_synced": records_count,
                         "notes": notes,
                     }
@@ -184,25 +200,6 @@ class DailyBasicSync:
             error_code=error_code,
             error_message=error_message,
             notes=notes,
-        )
-
-    async def _finish_idempotent(
-        self,
-        *,
-        started_at: str,
-        records_count: int,
-        latest_trade_date: str | None,
-        notes: str,
-    ) -> SyncOutcome:
-        return await asyncio.to_thread(
-            self._record_outcome,
-            started_at,
-            "success",
-            records_count,
-            latest_trade_date,
-            None,
-            None,
-            notes,
         )
 
 
@@ -236,3 +233,14 @@ def _prepare_row(row: dict[str, Any]) -> dict[str, Any] | None:
         "total_mv": row.get("total_mv"),
         "circ_mv": row.get("circ_mv"),
     }
+
+
+def _prepare_rows(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    return [prepared for row in rows if (prepared := _prepare_row(row)) is not None]
+
+
+__all__ = [
+    "DEFAULT_MAX_DATES_PER_RUN",
+    "SYNC_TYPE",
+    "DailyBasicSync",
+]

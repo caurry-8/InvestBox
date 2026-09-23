@@ -30,6 +30,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from collections.abc import Awaitable, Callable
 from datetime import date, datetime
 from typing import Any
 
@@ -40,8 +41,9 @@ from app.storage.repository import (
     SyncRecordRepository,
     SyncStateRepository,
 )
-from app.sync.base import SyncOutcome
+from app.sync.base import SyncOutcome, SyncStatus, record_status_for, state_status_for
 from app.sync.datasource import TushareBulkClient, TushareBulkFetchError, fetch_with_retry
+from app.sync.errors import TushareErrorKind
 
 logger = logging.getLogger(__name__)
 
@@ -53,6 +55,27 @@ DEFAULT_LOOKBACK_DAYS = 120
 #: 按 ann_date 增量时，窗口向上限（防呆）
 MAX_INCREMENTAL_DAYS = 400
 
+#: 失败分类 → 同步状态。没命中的一律按真失败处理。
+_FAILURE_STATUS: dict[TushareErrorKind, str] = {
+    TushareErrorKind.NO_PERMISSION: SyncStatus.UNAVAILABLE,
+    TushareErrorKind.AUTH_FAILED: SyncStatus.UNAVAILABLE,
+    TushareErrorKind.RATE_LIMITED: SyncStatus.THROTTLED,
+    TushareErrorKind.NOT_PUBLISHED: SyncStatus.WAITING_FOR_SOURCE,
+}
+
+#: 失败分类 → 给人看的处置建议
+_FAILURE_NOTES: dict[TushareErrorKind, str] = {
+    TushareErrorKind.NO_PERMISSION: (
+        "Tushare 账号无 fina_indicator 接口权限（121 积分不包含该接口）。"
+        "已跳过本次同步；同一进程内不会再请求该接口。"
+    ),
+    TushareErrorKind.AUTH_FAILED: "Tushare Token 无效或未配置，请检查 TUSHARE_TOKEN。",
+    TushareErrorKind.RATE_LIMITED: (
+        "fina_indicator 触发限频，本次未同步；下一轮会自动继续（不是数据源故障）。"
+    ),
+    TushareErrorKind.NOT_PUBLISHED: "该区间财务数据尚未发布，保持等待。",
+}
+
 
 class FinancialSync:
     """`financial_metrics` 表同步。"""
@@ -63,10 +86,14 @@ class FinancialSync:
         bulk: TushareBulkClient,
         *,
         lookback_days: int = DEFAULT_LOOKBACK_DAYS,
+        sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
+        rate_limit_wait_seconds: float | None = None,
     ) -> None:
         self._database = database
         self._bulk = bulk
         self._lookback_days = max(1, lookback_days)
+        self._sleep = sleep
+        self._rate_limit_wait_seconds = rate_limit_wait_seconds
 
     async def sync(self) -> SyncOutcome:
         started_at = datetime.utcnow().strftime("%Y-%m-%dT%H:%M:%S")
@@ -96,10 +123,16 @@ class FinancialSync:
             rows = await fetch_with_retry(
                 lambda: self._bulk.fetch_fina_indicator(
                     start_date=start.isoformat(), end_date=end.isoformat()
-                )
+                ),
+                sleep=self._sleep,
+                rate_limit_wait_seconds=self._rate_limit_wait_seconds,
             )
         except TushareBulkFetchError as error:
-            return await self._record_failed(started_at, error)
+            # 失败要按**原因**分类落库，不能一律写成「数据源故障」：
+            #   - 限频 → throttled（等下一轮，不是故障）
+            #   - 无权限 → unavailable（永久性，且已登记短路，不再请求）
+            #   - 其它 → failed（真故障）
+            return await self._record_failure(started_at, error)
 
         if not rows:
             return await self._finish_idempotent(
@@ -175,7 +208,7 @@ class FinancialSync:
             )
             SyncRecordRepository(conn).finish(
                 rec_id,
-                status=status,
+                status=record_status_for(status),
                 records_count=records_count,
                 error_code=error_code,
                 error_message=error_message,
@@ -187,7 +220,7 @@ class FinancialSync:
                         "data_type": SYNC_TYPE,
                         "latest_trade_date": latest_trade_date,
                         "last_synced_at": finished_at,
-                        "sync_status": "success" if status in ("success", "partial") else "failed",
+                        "sync_status": state_status_for(status),
                         "records_synced": records_count,
                         "notes": notes,
                     }
@@ -224,7 +257,13 @@ class FinancialSync:
             notes,
         )
 
-    async def _record_failed(self, started_at: str, error: TushareBulkFetchError) -> SyncOutcome:
+    async def _record_failure(self, started_at: str, error: TushareBulkFetchError) -> SyncOutcome:
+        """把财务同步的失败按分类写库，并给出可读的处置建议。"""
+        kind = getattr(error, "kind", None)
+        status = _FAILURE_STATUS.get(kind, SyncStatus.FAILED)
+        notes = _FAILURE_NOTES.get(kind, str(error))
+        error_code = getattr(error, "code", None) or "TUSHARE_BULK_FAILED"
+
         def _run() -> SyncOutcome:
             finished_at = datetime.utcnow().strftime("%Y-%m-%dT%H:%M:%S")
             self._database.initialize()
@@ -234,32 +273,34 @@ class FinancialSync:
                 )
                 SyncRecordRepository(conn).finish(
                     rec_id,
-                    status="failed",
+                    status=record_status_for(status),
                     records_count=0,
-                    error_code="TUSHARE_BULK_FAILED",
+                    error_code=error_code,
                     error_message=str(error),
                 )
                 SyncStateRepository(conn).upsert(
                     [
                         {
                             "data_type": SYNC_TYPE,
+                            # 失败时不写 latest_trade_date：不要让下游以为这天有数据
                             "latest_trade_date": None,
                             "last_synced_at": finished_at,
-                            "sync_status": "failed",
+                            "sync_status": state_status_for(status),
                             "records_synced": 0,
-                            "notes": str(error),
+                            "notes": notes,
                         }
                     ]
                 )
                 return SyncOutcome(
                     sync_type=SYNC_TYPE,
-                    status="failed",
+                    status=status,
                     records_count=0,
                     latest_trade_date=None,
                     started_at=started_at,
                     finished_at=finished_at,
-                    error_code="TUSHARE_BULK_FAILED",
+                    error_code=error_code,
                     error_message=str(error),
+                    notes=notes,
                 )
 
         return await asyncio.to_thread(_run)
