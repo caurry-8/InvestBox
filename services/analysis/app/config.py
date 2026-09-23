@@ -75,15 +75,19 @@ class Settings(BaseSettings):
     # ---------------------------------------------------------- 数据同步（限频）
     # Tushare 的频次限制是**按接口**给的，121 积分账号尤其紧：
     #   daily        官方 50 次/分钟
-    #   daily_basic  官方 1 次/分钟
+    #   daily_basic  **1 次/小时**（实测 40203：`频率超限(1次/小时)`）
+    #   stock_basic  **1 次/小时**
     # 同步是后台任务，宁可慢一点也不要撞 40203 —— 所以下面默认值
     # 都留了余量。参见 `app.sync.ratelimit`。
 
     #: `daily` 每分钟最多请求多少次（官方 50，默认留余量）
     sync_daily_per_minute: int = 45
 
-    #: `daily_basic` 每分钟最多请求多少次（121 积分下官方就是 1）
+    #: `daily_basic` 每分钟最多请求多少次（121 积分下的分钟窗口）
     sync_daily_basic_per_minute: int = 1
+
+    #: `daily_basic` 每小时最多请求多少次（**实测就是 1**；与分钟窗口取更严的）
+    sync_daily_basic_per_hour: int = 1
 
     #: `fina_indicator` / `dividend` 每分钟最多请求多少次
     sync_financial_per_minute: int = 1
@@ -92,9 +96,25 @@ class Settings(BaseSettings):
     sync_daily_max_dates_per_run: int = 45
 
     #: 单轮 `sync` 最多请求多少个交易日的 `daily_basic`。
-    #: 默认 5 —— 1 次/分钟意味着 5 天就要约 5 分钟，一轮跑完就返回，
-    #: 剩下的下一轮继续（会记成 `deferred`）。
-    sync_daily_basic_max_dates_per_run: int = 5
+    #: **121 积分低成本模式下必须为 1** —— 一次普通 sync 只请求一个日期，
+    #: 绝不连续请求多个日期（否则会撞 1 次/小时的 40203）。
+    #: 只有把 `sync_daily_basic_latest_only` 关掉（回到缺口补齐模式）时，
+    #: 这个上限才会真正起作用。
+    sync_daily_basic_max_dates_per_run: int = 1
+
+    #: `daily_basic` 是否使用「只同步最新交易日」策略（121 积分低成本模式）。
+    #:
+    #: - `true`（默认）：只盯最新可用交易日，**不补历史缺口**。
+    #:   最新交易日已存在 → 0 请求；尚未发布 → `waiting_for_source`；
+    #:   限频 → `throttled`（映射 `waiting_for_source`）。
+    #:   数据库允许存在历史空洞（例如 2026-03-09 → 最新交易日）。
+    #: - `false`：回到原来的「固定回看窗口 + 缺口补齐」，会逐轮补历史 ——
+    #:   在 1 次/小时的配额下后果是每轮耗掉一小时配额且几乎无收益。
+    sync_daily_basic_latest_only: bool = True
+
+    #: `valuation` 是否同样只派生最新交易日（跟随 `daily_basic`）。
+    #: 估值从本地 `daily_basic` 派生，**不单独请求 Tushare**。
+    sync_valuation_latest_only: bool = True
 
     #: 撞到限频后至少等待多少秒再重试
     sync_rate_limit_wait_seconds: float = 60.0

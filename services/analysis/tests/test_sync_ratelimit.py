@@ -111,9 +111,11 @@ class TestRateLimitPolicy:
         assert RateLimitPolicy(per_minute=0).min_interval_seconds == 0.0
 
     def test_defaults_match_documented_quotas(self) -> None:
-        """daily ≤ 45/分钟（官方 50 留余量）、daily_basic = 1/分钟。"""
+        """daily ≤ 45/分钟（官方 50 留余量）、daily_basic = 1/**小时**。"""
         assert resolve_policy("daily").per_minute == 45
         assert resolve_policy("daily_basic").per_minute == 1
+        assert resolve_policy("daily_basic").per_hour == 1
+        assert resolve_policy("daily_basic").min_interval_seconds == pytest.approx(3600.0)
 
     def test_once_per_run_apis_are_unlimited(self) -> None:
         """stock_basic / trade_cal 每次同步只调一次，加限速没有收益。"""
@@ -308,8 +310,12 @@ class TestBulkClientRateLimit:
         assert error.is_retryable is True
         assert calls["n"] == 1
 
-    def test_daily_basic_is_throttled_to_one_per_minute(self) -> None:
-        """daily_basic 的配额是 1 次/分钟：两次请求之间必须等满 60s。"""
+    def test_daily_basic_is_throttled_to_one_per_hour(self) -> None:
+        """daily_basic 的**实测**配额是 1 次/小时：两次请求之间必须等满 3600s。
+
+        回归：早期按「1 次/分钟」建模，间隔只有 60s，比真实需求短 60 倍 ——
+        同一小时内的第二次请求必然撞 40203，而等 60s 重试也毫无意义。
+        """
         clock = FakeClock()
         client = TushareBulkClient(
             token="t",
@@ -324,8 +330,8 @@ class TestBulkClientRateLimit:
             await client.fetch_daily_basic(trade_date="2026-09-18")
 
         asyncio.run(go())
-        assert clock.total_slept == pytest.approx(60.0)
-        assert client.total_rate_limit_wait_seconds() == pytest.approx(60.0)
+        assert clock.total_slept == pytest.approx(3600.0)
+        assert client.total_rate_limit_wait_seconds() == pytest.approx(3600.0)
 
     def test_daily_is_throttled_to_45_per_minute(self) -> None:
         clock = FakeClock()

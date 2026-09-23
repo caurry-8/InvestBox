@@ -14,9 +14,12 @@
 限频（本模块的核心职责之一）：
 
 - 每个 Tushare 接口有**独立的**节流器（见 `app.sync.ratelimit`）：
-  `daily` 45 次/分钟、`daily_basic` 1 次/分钟，是官方配额往下留余量后的值；
+  `daily` 45 次/分钟、`daily_basic` **1 次/小时**（实测配额），
+  都是官方配额往下留余量后的值；
 - 节流发生在**发请求之前**，而不是撞墙之后再补救；
 - 撞到限频后由 `fetch_with_retry` **等待**而不是立刻重打；
+  小时级限频的接口（latest-only 的 `daily_basic`）直接传 `max_attempts=1`
+  —— 一小时窗口内重试没有任何意义，只会白等 + 白打一次请求；
 - 无权限接口第一次撞到就登记进 `UnauthorizedApiRegistry`，
   之后同一进程内**一个请求都不再发**。
 
@@ -63,6 +66,10 @@ DEFAULT_BULK_TIMEOUT = 30.0
 
 #: 网络类失败时的默认重试次数
 DEFAULT_MAX_ATTEMPTS = 3
+
+#: 只请求一次的接口（如 latest-only 的 `daily_basic`）用这个：
+#: 121 积分下 daily_basic 是 1 次/小时，重试只会白等 + 白打一次请求。
+SINGLE_ATTEMPT = 1
 
 #: 限频时默认等待秒数（大多数 Tushare 限频窗口是 1 分钟）
 DEFAULT_RATE_LIMIT_WAIT_SECONDS = 60.0
@@ -427,7 +434,9 @@ class TushareBulkClient:
         )
         wait = DEFAULT_RATE_LIMIT_WAIT_SECONDS
         if limiter is not None:
-            wait = limiter.policy.retry_wait_seconds
+            # 用 cooldown（= max(retry_wait, 一个完整窗口)）而不是裸的 retry_wait：
+            # daily_basic 是 1 次/小时，只等 60s 再重试必然还是超限。
+            wait = limiter.policy.cooldown_seconds
             if kind is TushareErrorKind.RATE_LIMITED:
                 # 被明确告知超限：把下一次允许时间再往后推，避免刚等完间隔又超限
                 limiter.penalize()
@@ -494,6 +503,8 @@ async def fetch_with_retry(
     | `not_published` | 立即抛出，交给上层记 `waiting_for_source` |
 
     `rate_limit_wait_seconds` 用于覆盖限频等待（测试注入 0 或假 sleep）。
+    `max_attempts=1`（`SINGLE_ATTEMPT`）表示**不重试** —— 只该用于
+    小时级限频的接口：等 1 分钟再打必然还是超限，交给下一个小时窗口更划算。
     """
     last_error: Exception | None = None
     backoff = initial_backoff_seconds

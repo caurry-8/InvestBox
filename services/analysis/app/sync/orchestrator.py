@@ -31,6 +31,19 @@
   只有 `bootstrap`、显式 `sync --type=universe`、
   或 `SYNC_UNIVERSE_REFRESH=true` 才真的请求。
   曾经每次 sync 都请求，导致第二次必然撞 40203 并把完好的股票池标成 failed。
+- **daily_basic（121 积分低成本模式）**：实测配额是 **1 次/小时**，
+  所以默认走 `latest_only` 策略（`SYNC_DAILY_BASIC_LATEST_ONLY=true`）：
+  **只同步最新可用交易日**，一次 sync 最多 1 个日期，
+  绝不为了补历史缺口去请求 2026-03-10 之类的旧日期。
+  最新交易日已在本地 → 0 次请求；尚未发布 → `waiting_for_source`；
+  限频 → `throttled`（映射 `waiting_for_source`）。
+  历史缺口（例如 `2026-03-09 → 最新交易日`）是**允许存在**的，
+  已有历史数据不会被删除。
+  想回到「缺口补齐」就设 `SYNC_DAILY_BASIC_LATEST_ONLY=false`
+  （`app.sync.date_loop` 的通用能力一直保留，`daily_quote` 仍在用）。
+- **valuation**：只从本地 `daily_basic` 派生（跟随 `latest_only`），
+  **不为了估值单独请求 Tushare**。
+- **daily_quote**：不受影响 —— 仍然按窗口做增量 + 缺口修复。
 - **无权限接口**：
   - 进程内 —— `TushareBulkClient` 撞到一次 40203-无权限后就登记，
     之后同一进程内一个请求都不再发（`app.sync.errors.UNAUTHORIZED_APIS`）；
@@ -89,6 +102,9 @@ def build_rate_limit_policies(settings: Settings) -> dict[str, RateLimitPolicy]:
         ),
         "daily_basic": RateLimitPolicy(
             per_minute=max(0, settings.sync_daily_basic_per_minute),
+            # 实测配额就是 1 次/小时（40203：`频率超限(1次/小时)`）。
+            # 两个窗口都配上，间隔取更严的 3600s。
+            per_hour=max(0, settings.sync_daily_basic_per_hour),
             retry_wait_seconds=wait,
         ),
         "fina_indicator": RateLimitPolicy(
@@ -210,6 +226,7 @@ class SyncOrchestrator:
                 self.bulk_client,
                 bootstrap_lookback_days=settings.sync_lookback_days,
                 max_dates_per_run=settings.sync_daily_basic_max_dates_per_run,
+                latest_only=settings.sync_daily_basic_latest_only,
             ).sync
         if name == "financial":
             return FinancialSync(self.database, self.bulk_client).sync
@@ -218,6 +235,7 @@ class SyncOrchestrator:
                 self.database,
                 self.bulk_client,
                 bootstrap_lookback_days=settings.sync_lookback_days,
+                latest_only=settings.sync_valuation_latest_only,
             ).sync
         if name == "technical":
             return TechnicalSync(self.database).sync
