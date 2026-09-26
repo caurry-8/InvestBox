@@ -141,7 +141,7 @@ class TestRegistry:
         assert universe_names() == ("mock", "a_share")
 
     def test_capabilities_are_not_overclaimed(self) -> None:
-        """能力必须如实声明：mock 只有财务 / 估值；a_share 四路都齐了。"""
+        """能力必须如实声明：mock 只有财务 / 估值；a_share 三路真实取得到数据的。"""
         assert universe_capabilities("mock") == {
             UniverseCapability.FINANCIAL,
             UniverseCapability.VALUATION,
@@ -149,9 +149,22 @@ class TestRegistry:
         assert universe_capabilities("a_share") == {
             UniverseCapability.TECHNICAL,
             UniverseCapability.MARKET,
-            UniverseCapability.FINANCIAL,
             UniverseCapability.VALUATION,
         }
+
+    def test_a_share_does_not_claim_financial(self) -> None:
+        """`a_share` **不能**声明 financial：当前账号拿不到财务数据。
+
+        121 积分没有 `fina_indicator` 权限，本地 `financial_metrics` 恒为 0 行。
+        声明它的后果是财务规则通过闸门、再返回 `matched_count = 0` ——
+        看起来像「没有一只满足」，实际是「压根没有这项数据」。
+        字段注册表与能力映射必须**原样保留**，便于将来重新启用。
+        """
+        assert UniverseCapability.FINANCIAL not in AShareUniverseProvider.capabilities
+        assert UniverseCapability.FINANCIAL not in (universe_capabilities("a_share") or set())
+        # 未来重新启用所需的底层结构一个都没少
+        assert field_capability("roe") is UniverseCapability.FINANCIAL
+        assert field_capability("debt_ratio") is UniverseCapability.FINANCIAL
 
     def test_unknown_universe_has_no_capabilities(self) -> None:
         assert universe_capabilities("tushare") is None
@@ -160,7 +173,7 @@ class TestRegistry:
         described = {item["name"]: item["capabilities"] for item in describe_universes()}
         assert described == {
             "mock": ["financial", "valuation"],
-            "a_share": ["financial", "market", "technical", "valuation"],
+            "a_share": ["market", "technical", "valuation"],
         }
 
     def test_create_mock_provider(self) -> None:
@@ -322,7 +335,6 @@ class TestAShareUniverse:
         assert universe.capabilities == {
             UniverseCapability.TECHNICAL,
             UniverseCapability.MARKET,
-            UniverseCapability.FINANCIAL,
             UniverseCapability.VALUATION,
         }
         # 4 只标的里 2 只有行情
@@ -926,3 +938,85 @@ class TestAShareFinancialDeterminism:
             return dict(run_async(provider.load()).targets[0].financial)
 
         assert load() == load()
+
+
+# ------------------------------------------------------------------ 沪深范围
+
+
+class TestAShareExchangeScope:
+    """生产股票池**只纳入沪深两市**，北交所暂不纳入。
+
+    背景（`experiments/acceptance_2026-09-25/REPORT.md` 问题 3）：读取链路按 6 位
+    代码首位推断交易所，北交所新代码段 `920xxx` 以 `9` 开头被判成上交所，
+    推出 `920000.SH` 后在 `daily_quotes` 里查不到（真实代码是 `920000.BJ`），
+    于是 346 只**明明各有 139 天行情**的标的被计成「数据不可用」。
+
+    在 BJ 支持补齐之前，股票池明确只纳入沪深：把读路径缺陷暴露成
+    「不在筛选范围内」，而不是伪装成「北交所没有数据」。
+    本地 BJ 历史数据不删除，底层结构（`Exchange.BSE` / 行情表）也一个不动。
+    """
+
+    #: 沪深 + 北交所混合的股票列表（920xxx 与老代码段各来一只）
+    MIXED_STOCKS = (
+        Stock(market=Market.CN, exchange=Exchange.SSE, symbol="600519", name="贵州茅台"),
+        Stock(market=Market.CN, exchange=Exchange.SZSE, symbol="000858", name="五粮液"),
+        Stock(market=Market.CN, exchange=Exchange.BSE, symbol="920000", name="安徽凤凰"),
+        Stock(market=Market.CN, exchange=Exchange.BSE, symbol="430047", name="诺思兰德"),
+    )
+
+    def test_only_shanghai_and_shenzhen_are_included(self) -> None:
+        provider = make_provider(
+            quotes=quotes_for({"600519": 120, "000858": 120, "920000": 120, "430047": 120}),
+            repo=repository(stocks=list(self.MIXED_STOCKS)),
+        )
+
+        universe = run_async(provider.load())
+
+        assert {item.symbol for item in universe.targets} == {"600519", "000858"}
+        # 北交所标的**既不进 targets 也不进 unavailable** —— 是「不在范围内」，
+        # 而不是「有数据但读不到」
+        assert {item.symbol for item in universe.unavailable} == set()
+        assert universe.size == 2
+
+    def test_no_bse_target_survives_the_filter(self) -> None:
+        provider = make_provider(
+            quotes=quotes_for({"920000": 120, "430047": 120}),
+            repo=repository(stocks=list(self.MIXED_STOCKS)),
+        )
+
+        universe = run_async(provider.load())
+
+        assert all(item.exchange is not Exchange.BSE for item in universe.targets)
+        assert all(item.exchange is not Exchange.BSE for item in universe.unavailable)
+
+    def test_scope_is_declared_on_the_provider(self) -> None:
+        assert AShareUniverseProvider.exchanges == frozenset({Exchange.SSE, Exchange.SZSE})
+        assert Exchange.BSE not in AShareUniverseProvider.exchanges
+
+    def test_scope_is_disclosed_in_data_source_message(self) -> None:
+        provider = make_provider(quotes=quotes_for({"600519": 120}))
+
+        universe = run_async(provider.load())
+
+        assert "不含北交所" in universe.data_source.message
+
+    def test_pool_without_hs_stocks_is_a_universe_error(self) -> None:
+        """只有北交所标的时沪深池为空 → 明确报错，绝不返回「0 只符合」。"""
+        provider = make_provider(
+            quotes=quotes_for({"920000": 120}),
+            repo=repository(
+                stocks=[
+                    Stock(
+                        market=Market.CN,
+                        exchange=Exchange.BSE,
+                        symbol="920000",
+                        name="安徽凤凰",
+                    )
+                ]
+            ),
+        )
+
+        with pytest.raises(UniverseUnavailableError) as excinfo:
+            run_async(provider.load())
+
+        assert "沪深" in str(excinfo.value)

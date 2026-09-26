@@ -88,7 +88,7 @@ from app.datasource.valuation_provider import (
 from app.domain.financial import FinancialMetrics
 from app.domain.market import MarketMetrics
 from app.domain.quote import DailyQuote
-from app.domain.stock import Stock
+from app.domain.stock import Exchange, Stock
 from app.domain.valuation import ValuationMetrics
 from app.repository import StockRepository
 from app.screening.models import DataSourceDescriptor, ScreeningTarget
@@ -102,7 +102,55 @@ from app.screening.universes.base import (
 
 logger = logging.getLogger(__name__)
 
-__all__ = ["AShareUniverseProvider"]
+__all__ = [
+    "ASHARE_CAPABILITIES",
+    "EXCHANGE_SCOPE_LABEL",
+    "SCREENING_EXCHANGES",
+    "AShareUniverseProvider",
+]
+
+
+# ---------------------------------------------------------------- 股票池范围
+
+#: 当前生产筛选范围：沪深两市。
+#:
+#: **北交所（BSE）暂不纳入** —— 原因见
+#: `experiments/acceptance_2026-09-25/REPORT.md` 问题 3：读取链路按 6 位代码首位
+#: 推断交易所，而北交所新代码段 `920xxx` 以 `9` 开头，被
+#: `app.domain.stock._CN_CODE_PREFIX_EXCHANGE` 判成上交所 → 推出 `920000.SH`，
+#: 在 `daily_quotes` 里查不到（真实代码是 `920000.BJ`）→ 346 只标的明明各有
+#: 139 天行情，却被计成 `data_unavailable`。
+#:
+#: 在 BJ 支持补齐之前，股票池**明确只纳入沪深**：把读路径缺陷暴露成
+#: 「不在筛选范围内」，而不是伪装成「北交所没有数据」。
+#: 数据库里的 BJ 历史数据**不删除**；底层结构（`Exchange.BSE`、行情表、
+#: 各适配器）也原样保留 —— 将来只需把 BSE 加回本集合即可扩展。
+SCREENING_EXCHANGES: frozenset[Exchange] = frozenset({Exchange.SSE, Exchange.SZSE})
+
+#: 股票池范围的对外说明（会写进 `data_source.message`，便于前端与排查时自证口径）
+EXCHANGE_SCOPE_LABEL = "沪深 A 股（SSE + SZSE，不含北交所）"
+
+
+# ---------------------------------------------------------------- 能力
+
+#: `a_share` **声明**的能力。
+#:
+#: ⚠️ `FINANCIAL` 刻意不在其中：当前生产账号是 Tushare 121 积分，
+#: **没有 `fina_indicator` 权限**，本地 `financial_metrics` 恒为 0 行。
+#: 继续声明它会带来一个很隐蔽的坏结果 —— 财务条件顺利通过能力闸门，
+#: 然后因为「每只标的都取不到财务数据」而返回 `matched_count = 0`，
+#: 那看起来像「没有一只满足」，实际是「压根没有这项数据」。
+#: 现在改为在能力闸门处明确拒绝：400 + `UNSUPPORTED_DATA_CAPABILITY`。
+#:
+#: **字段注册表（`app.screening.domain.fields`）、财务适配器与 DSL 全部原样保留**，
+#: 未来拿到权限后把 `FINANCIAL` 加回本集合即可重新启用。
+ASHARE_CAPABILITIES: frozenset[UniverseCapability] = frozenset(
+    {
+        UniverseCapability.TECHNICAL,
+        UniverseCapability.MARKET,
+        UniverseCapability.VALUATION,
+    }
+)
 
 
 class _ConsecutiveFailures:
@@ -135,18 +183,17 @@ class _ConsecutiveFailures:
 
 
 class AShareUniverseProvider(ScreeningUniverseProvider):
-    """把股票列表 + 日线行情 + 当日行情指标 + 财务数据 + 估值数据攒成一个可以执行
-    技术 / 行情 / 财务 / 估值条件的股票池。"""
+    """把沪深 A 股股票列表 + 日线行情 + 当日行情指标 + 估值数据攒成一个可以执行
+    技术 / 行情 / 估值条件的股票池。
+
+    范围与能力的口径见模块顶部的 `SCREENING_EXCHANGES` 与 `ASHARE_CAPABILITIES`：
+    **只纳入沪深两市**、**不声明财务能力**（当前账号拿不到财务数据）。
+    """
 
     name = "a_share"
-    capabilities = frozenset(
-        {
-            UniverseCapability.TECHNICAL,
-            UniverseCapability.MARKET,
-            UniverseCapability.FINANCIAL,
-            UniverseCapability.VALUATION,
-        }
-    )
+    capabilities = ASHARE_CAPABILITIES
+    #: 本股票池纳入的交易所（测试与排查可以直接读它核对口径）
+    exchanges = SCREENING_EXCHANGES
 
     def __init__(
         self,
@@ -408,9 +455,15 @@ class AShareUniverseProvider(ScreeningUniverseProvider):
         if not self._repository.is_ready:
             raise UniverseUnavailableError(self._repository.info.message)
 
-        stocks = self._repository.stocks
+        # 只纳入沪深两市：北交所读路径尚有缺陷（见模块顶部 SCREENING_EXCHANGES），
+        # 与其让它伪装成「没有数据」，不如明确排除在范围外。
+        stocks = tuple(
+            stock for stock in self._repository.stocks if stock.exchange in self.exchanges
+        )
         if not stocks:
-            raise UniverseUnavailableError("股票列表为空，无法构建 A 股股票池。")
+            raise UniverseUnavailableError(
+                f"{EXCHANGE_SCOPE_LABEL}股票列表为空，无法构建 A 股股票池。"
+            )
 
         return stocks
 
@@ -494,6 +547,7 @@ class AShareUniverseProvider(ScreeningUniverseProvider):
                 f"{valuation_info.message}"
             )
 
+        parts.append(f"股票池范围：{EXCHANGE_SCOPE_LABEL}。")
         parts.append(f"股票列表来源：{stock_info.message}")
         parts.append("价格口径 raw（未复权）。")
 

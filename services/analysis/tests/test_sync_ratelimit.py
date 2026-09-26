@@ -117,10 +117,41 @@ class TestRateLimitPolicy:
         assert resolve_policy("daily_basic").per_hour == 1
         assert resolve_policy("daily_basic").min_interval_seconds == pytest.approx(3600.0)
 
-    def test_once_per_run_apis_are_unlimited(self) -> None:
-        """stock_basic / trade_cal 每次同步只调一次，加限速没有收益。"""
+    def test_stock_basic_is_unlimited(self) -> None:
+        """stock_basic 每次同步只调一次（且本地有股票池时根本不请求），限速没有收益。"""
         assert resolve_policy("stock_basic") is UNLIMITED
-        assert resolve_policy("trade_cal") is UNLIMITED
+
+    def test_trade_cal_is_one_per_minute(self) -> None:
+        """`trade_cal` 实测是 **1 次/分钟**，绝不能再配成 UNLIMITED。
+
+        节流器状态是**进程内**的：连续两次 `sync`（两个 CLI 进程）之间只隔几十秒时，
+        第二个进程的 limiter 是全新的，`UNLIMITED` 直接放行 → 必然撞 40203。
+        真实报文：`抱歉，您访问接口(trade_cal)频率超限(1次/分钟)`。
+        """
+        policy = resolve_policy("trade_cal")
+        assert policy is not UNLIMITED
+        assert policy.per_minute == 1
+        assert policy.min_interval_seconds == pytest.approx(60.0)
+        # 撞限频后要等满一个窗口再重试，否则刚等完间隔又超限
+        assert policy.cooldown_seconds == pytest.approx(60.0)
+
+    def test_orchestrator_policy_matches_the_documented_quota(self) -> None:
+        """`build_rate_limit_policies` 也要给出同样的 trade_cal 口径。"""
+        from app.config import Settings
+        from app.sync.orchestrator import build_rate_limit_policies
+
+        policies = build_rate_limit_policies(Settings(_env_file=None))
+
+        assert policies["trade_cal"].per_minute == 1
+        assert policies["trade_cal"].min_interval_seconds == pytest.approx(60.0)
+
+    def test_orchestrator_trade_cal_policy_is_configurable(self) -> None:
+        from app.config import Settings
+        from app.sync.orchestrator import build_rate_limit_policies
+
+        policies = build_rate_limit_policies(Settings(_env_file=None, sync_trade_cal_per_minute=3))
+
+        assert policies["trade_cal"].min_interval_seconds == pytest.approx(20.0)
 
     def test_unknown_api_is_unlimited(self) -> None:
         assert resolve_policy("some_future_api") is UNLIMITED

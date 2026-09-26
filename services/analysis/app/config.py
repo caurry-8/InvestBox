@@ -92,6 +92,13 @@ class Settings(BaseSettings):
     #: `fina_indicator` / `dividend` 每分钟最多请求多少次
     sync_financial_per_minute: int = 1
 
+    #: `trade_cal` 每分钟最多请求多少次。
+    #: **实测报文出现过 `频率超限(1次/分钟)` 与 `频率超限(1次/小时)` 两种**
+    #: （2026-09-26 连续两次 sync）；这里按 1 次/分钟设**进程内**下限，
+    #: 而跨进程的重复调用由「撞限频后不重试、明确失败」兜底
+    #: （见 `app.sync.date_loop.fetch_window_trade_dates`）。
+    sync_trade_cal_per_minute: int = 1
+
     #: 单轮 `sync` 最多请求多少个交易日的 `daily`（0 = 不限制）
     sync_daily_max_dates_per_run: int = 45
 

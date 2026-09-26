@@ -267,11 +267,33 @@ def _ok(fields: list[str], items: list[list]) -> httpx.Response:
     )
 
 
+class _FakeClock:
+    """假时钟 —— 限频等待必须是确定性的，否则测试会真的睡满 60 秒。
+
+    `trade_cal` 实测配额是 **1 次/分钟**：一个全链路 `sync` 里
+    `daily_quote` 与 `daily_basic`（冷启动）各调一次，第二次必须等满窗口。
+    """
+
+    def __init__(self) -> None:
+        self.now = 0.0
+        self.slept: list[float] = []
+
+    def __call__(self) -> float:
+        return self.now
+
+    async def sleep(self, seconds: float) -> None:
+        self.slept.append(seconds)
+        self.now += max(0.0, seconds)
+
+
 def _orchestrator(database: Database, handler) -> SyncOrchestrator:
+    clock = _FakeClock()
     return SyncOrchestrator.from_settings(
         settings=_settings(),
         database=database,
         transport=httpx.MockTransport(handler),
+        clock=clock,
+        sleep=clock.sleep,
     )
 
 
@@ -339,10 +361,13 @@ class TestOrchestratorUniversePolicy:
         settings = Settings(
             _env_file=None, tushare_token="t", sync_lookback_days=10, sync_universe_refresh=True
         )
+        clock = _FakeClock()
         orchestrator = SyncOrchestrator.from_settings(
             settings=settings,
             database=database,
             transport=httpx.MockTransport(handler),
+            clock=clock,
+            sleep=clock.sleep,
         )
         asyncio.run(orchestrator.incremental_sync())
 

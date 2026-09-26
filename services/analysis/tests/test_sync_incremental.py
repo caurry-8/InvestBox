@@ -497,11 +497,17 @@ class TestPermissionSkipAcrossRuns:
                 return _ok(["cal_date", "is_open"], [])
             return _ok([], [])
 
+        clock = FakeClock()
+
         def run() -> object:
             orchestrator = SyncOrchestrator.from_settings(
                 settings=self._settings(),
                 database=database,
                 transport=httpx.MockTransport(handler),
+                # 一个 `incremental_sync` 里 daily_quote 与 daily_basic（冷启动）各调一次
+                # `trade_cal`，第二次要等满 1 分钟窗口 —— 注入假 sleep 才不会真睡。
+                clock=clock,
+                sleep=clock.sleep,
             )
             return asyncio.run(orchestrator.incremental_sync())
 

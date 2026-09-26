@@ -17,6 +17,15 @@
 - **不推进水位**：数据尚未发布时 `latest_trade_date` 停在连续水位上
   （见 `advance_frontier`），绝不用「今天」占位；
 - **限频不是数据源故障**：限频时立刻停手并记 `throttled`，下轮再补。
+
+还有一条关于**交易日历**的硬约束（见 `fetch_window_trade_dates`）：
+
+- **不猜交易日**：`trade_cal` 拿不到时**不许**回退到「自然日 − 周末」。
+  交易日历的真实窗口实测出现过「1 次/分钟」与「1 次/小时」两种报文
+  （2026-09-26 连续两次 sync 实测），按更严的算在轮内重试必然还是超限，
+  所以**不重试**、直接抛 `TradeCalendarUnavailable` 明确失败 ——
+  猜出来的日历会把法定节假日当成交易日去请求，白耗配额并把 `daily_quote`
+  误标成 `waiting_for_source`。
 """
 
 from __future__ import annotations
@@ -28,11 +37,15 @@ from datetime import date
 from app.sync.base import (
     SyncStatus,
     advance_frontier,
-    parse_iso_date,
     pending_trade_dates,
     window_start_iso,
 )
-from app.sync.datasource import TushareBulkClient, TushareBulkFetchError
+from app.sync.datasource import (
+    SINGLE_ATTEMPT,
+    TushareBulkClient,
+    TushareBulkFetchError,
+    fetch_with_retry,
+)
 from app.sync.errors import TushareErrorKind, error_code_for
 
 logger = logging.getLogger(__name__)
@@ -40,21 +53,22 @@ logger = logging.getLogger(__name__)
 
 # ---------------------------------------------------------------- 交易日历
 
+#: 交易日历不可用时落库的 `error_code`。
+#: 与 `TUSHARE_*` 前缀保持一致，便于在 `sync_records` 里一眼定位。
+TRADE_CAL_UNAVAILABLE_CODE = "TUSHARE_TRADE_CAL_UNAVAILABLE"
 
-def fallback_trade_dates(start_iso: str, end_iso: str) -> list[str]:
-    """`trade_cal` 失败时的兜底：自然日 - 周末。
 
-    不精确（不剔除节假日），但**最坏情况是多请求几次空日期**，不会少同步。
+class TradeCalendarUnavailable(RuntimeError):
+    """交易日历（`trade_cal`）不可用。
+
+    **宁可本轮不同步，也不猜交易日。** 早期实现在 `trade_cal` 失败时静默回退到
+    「自然日 − 周末」，于是法定节假日被当成交易日去请求 ——
+    既白耗配额，又让 `daily_quote` 因为「节假日必然 0 行」被标成
+    `waiting_for_source`（假告警，数据其实齐全）。
+    见 `experiments/acceptance_2026-09-25/REPORT.md` 问题 1。
     """
-    start = parse_iso_date(start_iso) or date.today()
-    end = parse_iso_date(end_iso) or date.today()
-    out: list[str] = []
-    cursor = start
-    while cursor <= end:
-        if cursor.weekday() < 5:  # Mon-Fri
-            out.append(cursor.isoformat())
-        cursor = cursor.fromordinal(cursor.toordinal() + 1)
-    return out
+
+    code = TRADE_CAL_UNAVAILABLE_CODE
 
 
 async def fetch_window_trade_dates(
@@ -63,12 +77,31 @@ async def fetch_window_trade_dates(
     start: str,
     end: str,
 ) -> list[str]:
-    """取 `[start, end]` 内的交易日（升序），过滤掉区间外的日期。"""
+    """取 `[start, end]` 内的交易日（升序），过滤掉区间外的日期。
+
+    失败语义（**刻意没有兜底日历**）：
+
+    - 撞限频 → **不在本轮内重试**，直接抛 `TradeCalendarUnavailable`（带原始报文）。
+      依据：`trade_cal` 的真实报文出现过两种窗口 ——
+      `频率超限(1次/分钟)` 与 `频率超限(1次/小时)`（2026-09-26 连续两次 sync 实测，
+      见 `experiments/fix_verify_2026-09-26/`）。按更严的「1 次/小时」算，
+      等 60s 再重试**必然还是超限**，只会白等 2 分钟并多打 2 次请求
+      （与 `daily_basic` 用 `SINGLE_ATTEMPT` 的理由完全一致）。
+      下一次定时 sync（≥1 小时后）自然能拿到。
+    - 因此**绝不**用「自然日 − 周末」伪造交易日。
+    """
     try:
-        days = await bulk.fetch_trade_calendar(start_date=start, end_date=end)
+        days = await fetch_with_retry(
+            lambda: bulk.fetch_trade_calendar(start_date=start, end_date=end),
+            # 小时级窗口内重试没有意义：白等 + 白打请求
+            max_attempts=SINGLE_ATTEMPT,
+            # 复用 bulk 注入的 sleep（测试用假 sleep，生产用 asyncio.sleep），
+            # 否则节流等待会在测试里真的睡满 60 秒。
+            sleep=bulk.sleep,
+        )
     except TushareBulkFetchError as error:
-        logger.warning("trade_cal 拉取失败，回退到「自然日 - 周末」：%s", error)
-        days = fallback_trade_dates(start, end)
+        logger.error("trade_cal 拉取失败，拒绝用「自然日 − 周末」猜交易日：%s", error)
+        raise TradeCalendarUnavailable(f"交易日历（trade_cal）不可用：{error}") from error
     return [day for day in days if start <= day <= end]
 
 
@@ -301,10 +334,11 @@ class DateSyncRun:
 
 
 __all__ = [
+    "TRADE_CAL_UNAVAILABLE_CODE",
     "DateSyncResolution",
     "DateSyncRun",
+    "TradeCalendarUnavailable",
     "TradeDatePlan",
     "build_plan",
-    "fallback_trade_dates",
     "fetch_window_trade_dates",
 ]

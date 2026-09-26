@@ -42,6 +42,7 @@ from app.storage.repository import (
 )
 from app.sync.base import (
     SyncOutcome,
+    SyncStatus,
     assert_not_future,
     next_day_iso,
     record_status_for,
@@ -55,7 +56,9 @@ from app.sync.datasource import (
     fetch_with_retry,
 )
 from app.sync.date_loop import (
+    TRADE_CAL_UNAVAILABLE_CODE,
     DateSyncRun,
+    TradeCalendarUnavailable,
     build_plan,
     fetch_window_trade_dates,
 )
@@ -120,11 +123,25 @@ class DailyBasicSync:
             # 冷启动：本地一条行情都没有，「最新交易日」无从谈起，
             # 只能问一次交易日历（日常路径不会走到这里，所以是 0 额外请求）。
             anchor = date.today()
-            calendar_dates = await fetch_window_trade_dates(
-                self._bulk,
-                start=window_start_iso(COLD_START_LOOKBACK_DAYS, today=anchor),
-                end=anchor.isoformat(),
-            )
+            try:
+                calendar_dates = await fetch_window_trade_dates(
+                    self._bulk,
+                    start=window_start_iso(COLD_START_LOOKBACK_DAYS, today=anchor),
+                    end=anchor.isoformat(),
+                )
+            except TradeCalendarUnavailable as error:
+                # 拿不到日历时**不猜**交易日（更不拿系统「今天」顶替），
+                # 记成明确失败并保留原有水位，等下一轮再试。
+                return await asyncio.to_thread(
+                    self._record_outcome,
+                    started_at,
+                    SyncStatus.FAILED,
+                    0,
+                    local_latest,
+                    TRADE_CAL_UNAVAILABLE_CODE,
+                    str(error),
+                    f"冷启动需要交易日历才能确定最新交易日，但交易日历不可用：{error}",
+                )
 
         target, source = resolve_latest_target(
             quote_latest=quote_latest,
@@ -186,7 +203,19 @@ class DailyBasicSync:
         )
         end_iso = date.today().isoformat()
 
-        window_dates = await fetch_window_trade_dates(self._bulk, start=start_iso, end=end_iso)
+        try:
+            window_dates = await fetch_window_trade_dates(self._bulk, start=start_iso, end=end_iso)
+        except TradeCalendarUnavailable as error:
+            return await asyncio.to_thread(
+                self._record_outcome,
+                started_at,
+                SyncStatus.FAILED,
+                0,
+                local_latest,
+                TRADE_CAL_UNAVAILABLE_CODE,
+                str(error),
+                f"交易日历不可用，本轮不猜交易日、不请求 daily_basic：{error}",
+            )
         present = await asyncio.to_thread(self._read_present_dates, start_iso)
 
         plan = build_plan(

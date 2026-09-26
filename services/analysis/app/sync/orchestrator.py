@@ -95,7 +95,15 @@ def build_rate_limit_policies(settings: Settings) -> dict[str, RateLimitPolicy]:
     return {
         # 每次同步只调一次，限频没有意义
         "stock_basic": UNLIMITED,
-        "trade_cal": UNLIMITED,
+        # trade_cal 实测报文出现过 `频率超限(1次/分钟)` 与 `频率超限(1次/小时)`。
+        # 不能配成 UNLIMITED —— 连续两次 sync 之间只隔十几秒时，第二个进程的
+        # 节流器是全新的，必然撞 40203，然后被静默降级成「自然日 − 周末」
+        # 把节假日当交易日。轮内重试没有意义（按 1 次/小时算必然还超限），
+        # 见 `sync.date_loop.fetch_window_trade_dates`。
+        "trade_cal": RateLimitPolicy(
+            per_minute=max(0, settings.sync_trade_cal_per_minute),
+            retry_wait_seconds=wait,
+        ),
         "daily": RateLimitPolicy(
             per_minute=max(0, settings.sync_daily_per_minute),
             retry_wait_seconds=wait,
@@ -134,6 +142,9 @@ class SyncOrchestrator:
     tushare_provider: TushareProvider
     bulk_client: TushareBulkClient
     settings: Settings
+    #: 各类同步共用的 sleep。默认 `asyncio.sleep`；测试注入假 sleep 后，
+    #: 「撞限频 → 等待一个窗口 → 重试」的路径（含 `trade_cal`）也不会真的睡。
+    sleep: Callable[[float], Awaitable[None]] = asyncio.sleep
 
     @classmethod
     def from_settings(
@@ -174,6 +185,7 @@ class SyncOrchestrator:
             tushare_provider=provider,
             bulk_client=bulk,
             settings=active,
+            sleep=sleep,
         )
 
     # ------------------------------------------------------------- bootstrap
@@ -219,6 +231,7 @@ class SyncOrchestrator:
                 self.bulk_client,
                 bootstrap_lookback_days=settings.sync_lookback_days,
                 max_dates_per_run=settings.sync_daily_max_dates_per_run,
+                sleep=self.sleep,
             ).sync
         if name == "daily_basic":
             return DailyBasicSync(
@@ -227,6 +240,7 @@ class SyncOrchestrator:
                 bootstrap_lookback_days=settings.sync_lookback_days,
                 max_dates_per_run=settings.sync_daily_basic_max_dates_per_run,
                 latest_only=settings.sync_daily_basic_latest_only,
+                sleep=self.sleep,
             ).sync
         if name == "financial":
             return FinancialSync(self.database, self.bulk_client).sync
@@ -236,6 +250,7 @@ class SyncOrchestrator:
                 self.bulk_client,
                 bootstrap_lookback_days=settings.sync_lookback_days,
                 latest_only=settings.sync_valuation_latest_only,
+                sleep=self.sleep,
             ).sync
         if name == "technical":
             return TechnicalSync(self.database).sync

@@ -11,6 +11,7 @@ Token 一律来自环境变量 / `.env` 的 `TUSHARE_TOKEN`：
 
 from __future__ import annotations
 
+import json
 from datetime import date
 
 import httpx
@@ -76,64 +77,189 @@ async def post_tushare_api(
     所有可预期的失败都统一转成 `ProviderRequestError`（带可读原因），
     调用方不需要各自识别 HTTP / JSON / 业务错误码：
 
-    - HTTP 状态异常、连接失败、超时 → `Tushare 请求失败：...`
+    - HTTP 状态异常、连接失败、读响应体失败 → `Tushare 请求失败：...`
     - 响应体不是合法 JSON → `Tushare 返回内容不是合法 JSON`
     - 顶层不是对象 → `Tushare 返回结构异常：顶层不是对象`
     - 业务错误码非 0 → `Tushare 返回错误码 <code>：<msg>`（Token 失效走这条）
 
+    两条**必须保住**的信息（见 `experiments/acceptance_2026-09-25/REPORT.md` 问题 2）：
+
+    1. **HTTP status**。请求/读 body 阶段抛出的 `httpx` 异常，其 `str()` 可能是
+       空串（例如连接被中途关闭时抛出的 `httpx.RemoteProtocolError`），
+       早期实现直接 `f"...：{error}"` 就得到一条**没有任何内容**的错误消息，
+       403 的原始状态码被彻底丢掉，下游只能按关键字猜成「网络故障」并白重试 3 次。
+       这里改用 `client.stream()`：**先拿到 `response.status_code` 再读 body**，
+       于是哪怕读 body 失败也仍然知道真实的 HTTP 状态码。
+    2. **接口名**。`payload["api_name"]` 一并写进消息，运维才能一眼看出是哪个接口。
+
     `transport` 仅用于测试注入 `httpx.MockTransport`，生产路径保持 None。
     """
+    api_name = str(payload.get("api_name") or "").strip()
+    status: int | None = None
+    raw: bytes = b""
     try:
-        async with httpx.AsyncClient(timeout=timeout, transport=transport) as client:
-            response = await client.post(TUSHARE_ENDPOINT, json=payload)
+        # 用 stream 而不是 client.post：`status_code` 在读完 body **之前**
+        # 就可用，这样「响应头已到、body 读取失败」的情况也不会丢状态码。
+        async with (
+            httpx.AsyncClient(timeout=timeout, transport=transport) as client,
+            client.stream("POST", TUSHARE_ENDPOINT, json=payload) as response,
+        ):
+            status = response.status_code
+            raw = await response.aread()
     except httpx.HTTPError as error:
-        raise ProviderRequestError(f"Tushare 请求失败：{error}") from error
+        raise ProviderRequestError(
+            _transport_error_message(error, api_name=api_name, http_status=status),
+            http_status=status,
+        ) from error
 
     # 先解析响应体、再看 HTTP 状态码。
     # Tushare 在限频 / 无权限时经常返回 **HTTP 402**，但 body 里仍带结构化
     # 的 `code` / `msg`（40203 等）。如果先 `raise_for_status()`，
     # 这个 code 就丢了 —— 只能靠状态码猜原因，无法区分「限频」和「无权限」。
-    body = _parse_json_or_none(response)
+    body = _parse_json_or_none(raw)
 
-    if response.status_code >= _HTTP_ERROR_THRESHOLD:
+    if status >= _HTTP_ERROR_THRESHOLD:
         if isinstance(body, dict) and body.get("code") not in (None, _SUCCESS_CODE):
             code = body.get("code")
             message = str(body.get("msg") or "未知错误")
             raise ProviderRequestError(
-                f"Tushare 返回错误码 {code}：{message}",
+                _api_error_message(code, message, api_name=api_name, http_status=status),
                 tushare_code=_as_int(code),
-                http_status=response.status_code,
+                http_status=status,
             )
         raise ProviderRequestError(
-            f"Tushare 请求失败：HTTP {response.status_code}",
-            http_status=response.status_code,
+            _http_error_message(
+                status,
+                api_name=api_name,
+                # 非 2xx 且响应体不是 Tushare 的错误结构 → 直接留原始 body 摘录
+                body=body if isinstance(body, dict) else raw,
+            ),
+            http_status=status,
         )
 
     if body is None:
         raise ProviderRequestError(
-            "Tushare 返回内容不是合法 JSON", http_status=response.status_code
+            _http_error_message(
+                status, api_name=api_name, body=raw, reason="Tushare 返回内容不是合法 JSON"
+            ),
+            http_status=status,
         )
 
     if not isinstance(body, dict):
-        raise ProviderRequestError("Tushare 返回结构异常：顶层不是对象")
+        raise ProviderRequestError(
+            _http_error_message(
+                status, api_name=api_name, body=body, reason="Tushare 返回结构异常：顶层不是对象"
+            ),
+            http_status=status,
+        )
 
     code = body.get("code")
     if code != _SUCCESS_CODE:
         message = str(body.get("msg") or "未知错误")
         raise ProviderRequestError(
-            f"Tushare 返回错误码 {code}：{message}",
+            _api_error_message(code, message, api_name=api_name, http_status=status),
             tushare_code=_as_int(code),
-            http_status=response.status_code,
+            http_status=status,
         )
 
     return body
 
 
-def _parse_json_or_none(response: httpx.Response) -> object | None:
+#: 响应体摘录上限 —— 消息要能进日志与 `sync_records.error_message`，不能太长
+_BODY_EXCERPT_LIMIT = 200
+
+
+def _transport_error_message(
+    error: httpx.HTTPError,
+    *,
+    api_name: str,
+    http_status: int | None,
+) -> str:
+    """把 `httpx` 传输层异常翻成**永远非空**的可读消息。
+
+    `str(httpx_error)` 在若干真实场景下是空串（连接被中途关闭 / 读 body 失败）。
+    早期实现直接把它拼进消息，结果落库成 `Tushare 请求失败：`（冒号后空无一物），
+    既看不出接口、也看不出 HTTP 状态。这里退化为**异常类名**兜底，
+    再把接口名与 HTTP 状态（如果已经拿到响应头）一并带上。
+    """
+    detail = str(error).strip() or error.__class__.__name__
+    return _join_message(
+        f"Tushare 请求失败：{detail}",
+        api_name=api_name,
+        http_status=http_status,
+    )
+
+
+def _api_error_message(
+    code: object,
+    message: str,
+    *,
+    api_name: str,
+    http_status: int | None,
+) -> str:
+    """Tushare 业务错误码的消息（保留原有前缀，便于既有分类关键词命中）。"""
+    return _join_message(
+        f"Tushare 返回错误码 {code}：{message}",
+        api_name=api_name,
+        http_status=http_status,
+    )
+
+
+def _http_error_message(
+    status: int,
+    *,
+    api_name: str,
+    body: object,
+    reason: str | None = None,
+) -> str:
+    """非 2xx / 结构异常的统一消息，带状态码、接口名与响应体摘录。"""
+    head = reason or f"Tushare 请求失败：HTTP {status}"
+    return _join_message(head, api_name=api_name, http_status=status, body=body)
+
+
+def _join_message(
+    head: str,
+    *,
+    api_name: str = "",
+    http_status: int | None = None,
+    body: object = None,
+) -> str:
+    """统一拼接 `主消息（接口=…；HTTP …；响应：…）`。
+
+    刻意保留 `请求失败` 这四个字（`app.sync.errors` 的网络故障关键词依赖它），
+    但**只有在 HTTP 状态也拿不到时**才会落到网络故障分类 ——
+    一旦带上 `HTTP 403`，分类器就会先命中状态码分支。
+    """
+    parts: list[str] = [head]
+    if api_name:
+        parts.append(f"接口={api_name}")
+    if http_status is not None:
+        parts.append(f"HTTP {http_status}")
+    excerpt = _body_excerpt(body)
+    if excerpt:
+        parts.append(f"响应：{excerpt}")
+    if len(parts) == 1:
+        return head
+    # 主消息放最前（分类关键词依赖它），附加信息统一收在括号里
+    return f"{head}（{'；'.join(parts[1:])}）"
+
+
+def _body_excerpt(body: object) -> str:
+    """响应体 / 状态码的短摘录，只用于诊断，不进任何判断逻辑。"""
+    if body is None:
+        return ""
+    if isinstance(body, (bytes, bytearray)):
+        text = bytes(body)[:_BODY_EXCERPT_LIMIT].decode("utf-8", errors="replace")
+    else:
+        text = str(body)[:_BODY_EXCERPT_LIMIT]
+    return " ".join(text.split())
+
+
+def _parse_json_or_none(raw: bytes) -> object | None:
     """尽力解析响应体；不是合法 JSON 时返回 None（不抛错）。"""
     try:
-        return response.json()
-    except ValueError:
+        return json.loads(raw)
+    except (ValueError, TypeError):
         return None
 
 

@@ -40,6 +40,7 @@ from app.storage.repository import (
 )
 from app.sync.base import (
     SyncOutcome,
+    SyncStatus,
     assert_not_future,
     next_day_iso,
     record_status_for,
@@ -48,9 +49,10 @@ from app.sync.base import (
 )
 from app.sync.datasource import TushareBulkClient, TushareBulkFetchError, fetch_with_retry
 from app.sync.date_loop import (
+    TRADE_CAL_UNAVAILABLE_CODE,
     DateSyncRun,
+    TradeCalendarUnavailable,
     build_plan,
-    fallback_trade_dates,
     fetch_window_trade_dates,
 )
 
@@ -97,7 +99,21 @@ class DailyQuoteSync:
         )
         end_iso = date.today().isoformat()
 
-        window_dates = await fetch_window_trade_dates(self._bulk, start=start_iso, end=end_iso)
+        try:
+            window_dates = await fetch_window_trade_dates(self._bulk, start=start_iso, end=end_iso)
+        except TradeCalendarUnavailable as error:
+            # 交易日历拿不到 → 本轮**一个 daily 请求都不发**。
+            # 早期实现会退化成「自然日 − 周末」，把法定节假日当交易日去请求。
+            return await asyncio.to_thread(
+                self._record_outcome,
+                started_at,
+                SyncStatus.FAILED,
+                0,
+                local_latest,
+                TRADE_CAL_UNAVAILABLE_CODE,
+                str(error),
+                f"交易日历不可用，本轮不猜交易日、不请求 daily：{error}",
+            )
         present = await asyncio.to_thread(self._read_present_dates, start_iso)
 
         plan = build_plan(
@@ -263,15 +279,9 @@ def _prepare_rows(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return prepared
 
 
-def _fallback_trade_dates(start_iso: str, end_iso: str) -> list[str]:
-    """兼容旧引用：兜底交易日历已迁到 `app.sync.date_loop`。"""
-    return fallback_trade_dates(start_iso, end_iso)
-
-
 __all__ = [
     "DEFAULT_BOOTSTRAP_LOOKBACK_DAYS",
     "DEFAULT_MAX_DATES_PER_RUN",
     "SYNC_TYPE",
     "DailyQuoteSync",
-    "_fallback_trade_dates",
 ]

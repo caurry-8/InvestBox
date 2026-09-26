@@ -865,6 +865,7 @@ class TestExistingBehaviourIsPreserved:
         _seed_quotes(database, [LATEST])
         _seed_basic(database, [STALE])
         recorder = Recorder()
+        clock = FakeClock()
 
         orchestrator = SyncOrchestrator.from_settings(
             settings=_orchestrator_settings(
@@ -873,6 +874,10 @@ class TestExistingBehaviourIsPreserved:
             ),
             database=database,
             transport=_make_transport(recorder, trade_dates=[LATEST]),
+            # `trade_cal` 是 1 次/分钟：缺口补齐路径下 daily_quote 与 daily_basic
+            # 会各调一次，第二次必须等满窗口 —— 注入假 sleep 才不会真睡 60 秒。
+            clock=clock,
+            sleep=clock.sleep,
         )
         report = asyncio.run(orchestrator.incremental_sync())
 

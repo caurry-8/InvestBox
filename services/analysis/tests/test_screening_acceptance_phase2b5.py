@@ -30,9 +30,11 @@ import pytest
 from fastapi.testclient import TestClient
 
 from app.datasource.financial_provider import FinancialProvider
+from app.datasource.market_provider import MarketProvider
 from app.datasource.quote_provider import QuoteProvider
 from app.datasource.valuation_provider import ValuationProvider
 from app.domain.financial import FinancialMetrics
+from app.domain.market import MarketMetrics
 from app.domain.stock import Exchange, Market, Stock
 from app.domain.valuation import ValuationMetrics
 from app.main import create_app
@@ -98,6 +100,8 @@ def a_share_client(
     financial_provider: FinancialProvider | None = None,
     valuations: dict[str, ValuationMetrics] | None = None,
     valuation_provider: ValuationProvider | None = None,
+    markets: dict[str, MarketMetrics] | None = None,
+    market_provider: MarketProvider | None = None,
 ) -> Iterator[TestClient]:
     """构造一个走 `universe=a_share` 的 API 客户端。"""
     app = create_app(
@@ -105,6 +109,7 @@ def a_share_client(
         quote_provider,
         financial_provider or MappingFinancialProvider(financials or {}),
         valuation_provider or MappingValuationProvider(valuations or {}),
+        market_provider or MappingMarketProvider(markets or {}),
     )
     with TestClient(app) as client:
         yield client
@@ -114,6 +119,12 @@ def run(client: TestClient, payload: dict[str, object]) -> dict[str, object]:
     response = client.post("/screening/run", json={"universe": "a_share", **payload})
     assert response.status_code == 200, response.text
     return response.json()
+
+
+def run_error(client: TestClient, payload: dict[str, object]) -> tuple[int, dict[str, object]]:
+    """走 `universe=a_share` 跑一次筛选并**允许失败**，返回 `(status, body)`。"""
+    response = client.post("/screening/run", json={"universe": "a_share", **payload})
+    return response.status_code, response.json()
 
 
 # ============================================================== 字段完整性验收
@@ -316,7 +327,8 @@ class TestFieldsEndpointContract:
         body = client.get("/screening/fields").json()
         universes = {item["name"]: set(item["capabilities"]) for item in body["universes"]}
         assert universes["mock"] == {"financial", "valuation"}
-        assert universes["a_share"] == {"financial", "market", "technical", "valuation"}
+        # a_share 不声明 financial：121 积分账号拿不到财务数据（见 ASHARE_CAPABILITIES）
+        assert universes["a_share"] == {"market", "technical", "valuation"}
 
 
 # ============================================================== DSL 全面回归
@@ -651,7 +663,12 @@ class TestInvalidRuleReporting:
 
 
 class TestOnDemandFetching:
-    """`universe=a_share` 的按需取数：A 财务 / B 估值 / C 技术 / D 财务+技术 / E 三域。"""
+    """`universe=a_share` 的按需取数：A 财务（被拒）/ B 估值 / C 技术 / D 行情+技术 / E 三域。
+
+    注意维度已经变化：`a_share` **不再声明 financial 能力**（121 积分拿不到
+    `fina_indicator`），所以「财务」这一维在此退化为「闸门在取数之前拒绝」。
+    可用的三维是 技术 / 估值 / 行情指标。
+    """
 
     def _stocks_with_full_coverage(self) -> Iterator[dict[str, object]]:
         """用 4 只标的搭出最干净的断言场景。"""
@@ -668,7 +685,8 @@ class TestOnDemandFetching:
             "valuations": valuations,
         }
 
-    def test_case_a_financial_only_does_not_fetch_quotes_or_valuations(self) -> None:
+    def test_case_a_financial_only_is_rejected_before_fetching(self) -> None:
+        """财务条件在 `a_share` 上被能力闸门拒绝 —— 且**一个 provider 都不会被调用**。"""
         quote_provider = MappingQuoteProvider({})
         financial_provider = MappingFinancialProvider()
         valuation_provider = MappingValuationProvider()
@@ -677,9 +695,11 @@ class TestOnDemandFetching:
             financial_provider=financial_provider,
             valuation_provider=valuation_provider,
         ) as client:
-            run(client, rule(cond("roe", ">=", 15)))
+            status, body = run_error(client, rule(cond("roe", ">=", 15)))
+        assert status == 400
+        assert body["error"] == codes.CODE_UNSUPPORTED_DATA_CAPABILITY
         assert quote_provider.calls == []
-        assert financial_provider.calls  # 取了
+        assert financial_provider.calls == []
         assert valuation_provider.calls == []
 
     def test_case_b_valuation_only_does_not_fetch_quotes_or_financials(self) -> None:
@@ -710,39 +730,41 @@ class TestOnDemandFetching:
         assert financial_provider.calls == []
         assert valuation_provider.calls == []
 
-    def test_case_d_financial_plus_technical_does_not_fetch_valuations(self) -> None:
+    def test_case_d_market_plus_technical_does_not_fetch_valuations(self) -> None:
+        """行情指标 + 技术：两路都取，估值不取。"""
         quote_provider = MappingQuoteProvider({})
-        financial_provider = MappingFinancialProvider()
+        market_provider = MappingMarketProvider()
         valuation_provider = MappingValuationProvider()
         with a_share_client(
             quote_provider,
-            financial_provider=financial_provider,
+            market_provider=market_provider,
             valuation_provider=valuation_provider,
         ) as client:
-            run(client, rule(cond("roe", ">=", 15), cond("ma20", ">", 0)))
+            run(client, rule(cond("change_pct", ">", 0), cond("ma20", ">", 0)))
         assert quote_provider.calls
-        assert financial_provider.calls
+        assert market_provider.calls
         assert valuation_provider.calls == []
 
-    def test_case_e_all_three_dimensions(self) -> None:
+    def test_case_e_all_three_available_dimensions(self) -> None:
+        """行情指标 + 估值 + 技术：三路都要取。"""
         quote_provider = MappingQuoteProvider({})
-        financial_provider = MappingFinancialProvider()
+        market_provider = MappingMarketProvider()
         valuation_provider = MappingValuationProvider()
         with a_share_client(
             quote_provider,
-            financial_provider=financial_provider,
+            market_provider=market_provider,
             valuation_provider=valuation_provider,
         ) as client:
             run(
                 client,
                 rule(
-                    cond("roe", ">=", 15),
+                    cond("change_pct", ">", 0),
                     cond("pe", "<", 30),
                     cond("ma20", ">", 0),
                 ),
             )
         assert quote_provider.calls
-        assert financial_provider.calls
+        assert market_provider.calls
         assert valuation_provider.calls
 
 
@@ -1109,31 +1131,48 @@ class TestBusinessRegression:
         assert body["matched_count"] >= 0
 
     def test_case_5_full_combo(self) -> None:
+        """技术 + 估值 + 行情指标 的全组合（财务不在 `a_share` 可用维度内）。"""
         quotes = {stock.symbol: quotes_series(stock.symbol, 120) for stock in SAMPLE_STOCKS}
-        financials = {
-            stock.symbol: make_financials(stock.symbol, roe=18.0, net_profit_growth=22.0)
-            for stock in SAMPLE_STOCKS
-        }
         valuations = {
             stock.symbol: make_valuations(stock.symbol, pe=20.0) for stock in SAMPLE_STOCKS
         }
+        markets = {
+            stock.symbol: make_market(stock.symbol, change_pct=1.5) for stock in SAMPLE_STOCKS
+        }
         with a_share_client(
             MappingQuoteProvider(quotes),
-            financials=financials,
             valuations=valuations,
+            markets=markets,
         ) as client:
             body = run(
                 client,
                 rule(
-                    cond("roe", ">=", 15),
-                    cond("net_profit_growth", ">=", 20),
+                    cond("change_pct", ">", 0),
                     cond("pe", "<", 30),
                     cond("ma20", ">", field_ref("ma60")),
                     cond("rsi", "<", 70),
                 ),
             )
-        assert body["capabilities"] == ["financial", "market", "technical", "valuation"]
+        assert body["capabilities"] == ["market", "technical", "valuation"]
         assert body["matched_count"] >= 0
+
+    def test_case_5_with_financial_is_rejected(self) -> None:
+        """在可用维度上再叠一个财务条件 → 整条规则 400，而不是「忽略财务只算其余」。"""
+        quotes = {stock.symbol: quotes_series(stock.symbol, 120) for stock in SAMPLE_STOCKS}
+
+        with a_share_client(MappingQuoteProvider(quotes)) as client:
+            status, body = run_error(
+                client,
+                rule(
+                    cond("roe", ">=", 15),
+                    cond("pe", "<", 30),
+                    cond("ma20", ">", field_ref("ma60")),
+                ),
+            )
+
+        assert status == 400
+        assert body["error"] == codes.CODE_UNSUPPORTED_DATA_CAPABILITY
+        assert body["details"]["unsupported_fields"] == ["roe"]
 
     def test_business_cases_are_deterministic(self, client: TestClient) -> None:
         """同一份规则跑两次，结果必须完全一致。"""

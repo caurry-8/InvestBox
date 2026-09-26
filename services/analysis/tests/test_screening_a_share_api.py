@@ -159,7 +159,7 @@ class TestTechnicalChainIsReal:
         body = response.json()
 
         assert body["universe"] == "a_share"
-        assert body["capabilities"] == ["financial", "market", "technical", "valuation"]
+        assert body["capabilities"] == ["market", "technical", "valuation"]
         assert counts(body) == {
             "universe_size": 56,
             "evaluated_count": 5,
@@ -488,8 +488,14 @@ class TestCapabilityGate:
         assert body["matched_count"] == 1, field
 
     @pytest.mark.parametrize("field", FINANCIAL_FIELDS)
-    def test_every_financial_field_is_accepted(self, field: str) -> None:
-        """财务字段现在真的可以执行 —— 这是 Phase 2B-4A 的目标。"""
+    def test_every_financial_field_is_rejected(self, field: str) -> None:
+        """财务字段在 `a_share` 里被**能力闸门**明确拒绝。
+
+        当前生产账号是 Tushare 121 积分，没有 `fina_indicator` 权限，
+        本地 `financial_metrics` 恒为 0 行。继续声明 financial 能力会得到一个
+        很坏的结果：规则通过闸门，然后因为「每只标的都取不到财务数据」返回
+        `matched_count = 0` —— 那看起来像「没有一只满足」，实际是「压根没有这项数据」。
+        """
         financials = {
             "600519": make_financials(
                 "600519",
@@ -504,37 +510,39 @@ class TestCapabilityGate:
         }
 
         with a_share_client(MappingQuoteProvider({}), financials=financials) as client:
-            body = run(client, rule(cond(field, ">=", 0)))
+            status, body = run_error(client, rule(cond(field, ">=", 0)))
 
-        assert body["matched_count"] == 1, field
-        assert body["matched_stocks"][0]["conditions"][0]["actual"] is not None, field
+        assert status == 400, field
+        assert body["error"] == codes.CODE_UNSUPPORTED_DATA_CAPABILITY, field
+        assert body["details"]["unsupported_fields"] == [field], field
+        # 「没有数据」与「没有一只符合」必须分得开：绝不能是 200 + matched_count 0
+        assert "matched_count" not in body, field
 
-    def test_mixed_technical_financial_valuation_passes(self) -> None:
-        """Phase 2B-4B 的目标场景：技术 + 财务 + 估值三域混合条件。
-
-        `ROE >= 15 AND net_profit_growth >= 20 AND PE <= 30 AND MA20 > MA60 AND RSI < 70`
-        整条规则由 a_share 股票池执行，所有维度都齐才返回 200 + matched。
-        """
+    def test_mixed_rule_with_financial_is_rejected_wholesale(self) -> None:
+        """规则只要引用了财务字段，**整条**被拒绝 —— 不做「只算一半」的降级。"""
         quotes = {"600519": series("600519", 120)}
-        financials = {"600519": make_financials("600519", roe=18.6, net_profit_growth=21.5)}
         valuations = {"600519": make_valuations("600519", pe=20.0)}
 
-        with a_share_client(
-            MappingQuoteProvider(quotes), financials=financials, valuations=valuations
-        ) as client:
-            body = run(
+        with a_share_client(MappingQuoteProvider(quotes), valuations=valuations) as client:
+            status, body = run_error(
                 client,
-                rule(
-                    cond("roe", ">=", 15),
-                    cond("net_profit_growth", ">=", 20),
-                    cond("pe", "<=", 30),
-                    {"field": "ma20", "operator": ">", "value": {"field_ref": "ma60"}},
-                    cond("rsi", "<", 70),
-                ),
+                rule(cond("roe", ">=", 15), cond("pe", "<=", 30), cond("ma20", ">", 0)),
             )
 
+        assert status == 400
+        assert body["error"] == codes.CODE_UNSUPPORTED_DATA_CAPABILITY
+        assert body["details"]["unsupported_fields"] == ["roe"]
+
+    def test_mixed_technical_valuation_rule_still_passes(self) -> None:
+        """拿掉财务字段后，技术 + 估值 的混合规则照常执行。"""
+        quotes = {"600519": series("600519", 120)}
+        valuations = {"600519": make_valuations("600519", pe=20.0)}
+
+        with a_share_client(MappingQuoteProvider(quotes), valuations=valuations) as client:
+            body = run(client, rule(cond("pe", "<=", 30), cond("ma20", ">", 0)))
+
         assert body["matched_count"] == 1
-        assert body["capabilities"] == ["financial", "market", "technical", "valuation"]
+        assert body["capabilities"] == ["market", "technical", "valuation"]
 
     def test_only_valuation_condition_uses_valuation_provider_only(self) -> None:
         """纯估值条件只触发估值请求；行情 / 财务源不应该被打扰。
@@ -684,23 +692,23 @@ class TestDataSourceHonesty:
         assert source["provider"] == "local-seed+local-seed-quotes"
         assert "raw" in source["message"]
 
-    def test_message_names_both_sources(self, quotes_client: TestClient) -> None:
-        body = quotes_client.post(
-            "/screening/run",
-            json={
-                "universe": "a_share",
-                **rule(cond("ma20", ">", 0), cond("roe", ">=", 15)),
-            },
-        ).json()
+    def test_message_names_the_sources_that_were_used(self) -> None:
+        quotes = {"600519": series("600519", 120)}
+        valuations = {"600519": make_valuations("600519", pe=20.0)}
+
+        with a_share_client(MappingQuoteProvider(quotes), valuations=valuations) as client:
+            body = run(client, rule(cond("ma20", ">", 0), cond("pe", "<=", 30)))
 
         message = body["data_source"]["message"]
         # 行情被引用了 → 消息里要点出行情源
         assert "日线行情计算得出" in message
-        # 财务被引用了 → 消息里要点出财务源
-        assert "财务字段来自" in message
+        # 估值被引用了 → 消息里要点出估值源
+        assert "估值字段来自" in message
         assert "股票列表来源" in message
-        # 估值条件没出现在规则里 → 消息里不该出现「估值字段来自 ...」
-        assert "估值字段来自" not in message
+        # 规则里没有行情指标条件 → 不该出现行情指标源
+        assert "涨跌幅 / 换手率 / 量比来自" not in message
+        # 股票池范围要自证：只纳入沪深
+        assert "不含北交所" in message
 
     def test_live_requires_both_sides(self) -> None:
         """任何一侧是样本数据，整个股票池都不能标成 live。"""
@@ -773,167 +781,120 @@ class TestLocalSeedChainSanity:
 # ------------------------------------------------------------------ 财务条件（API）
 
 
-class TestFinancialConditionsOverApi:
-    """本地样本财务数据（5 只标的，同一报告期 2026-06-30）。
+class TestFinancialCapabilityIsNotDeclared:
+    """`a_share` **不再声明** financial 能力（当前账号拿不到财务数据）。
 
-    这些数值写在 `app/datasource/seed_financials.json` 里，是**人工编造的样本**，
-    只用来验证链路，不代表任何真实公司的财务情况。
+    这一组钉住的是「诚实」，不是「能不能跑」：财务条件必须在**能力闸门**处
+    就被拒绝，不能降级成 `matched_count = 0` —— 后者看起来像「没有一只满足」，
+    实际是「压根没有这项数据」，两者必须能被区分。
+
+    说明：字段注册表（`app.screening.domain.fields`）、`Screening DSL` 与财务
+    适配器**全部原样保留**，财务字段的取值 / 缺失语义仍由
+    `tests/test_screening_financial.py`（引擎与适配器层）覆盖。
+    将来拿到 `fina_indicator` 权限后，把 `FINANCIAL` 加回
+    `ASHARE_CAPABILITIES` 即可重新启用本组被替换掉的断言。
     """
 
-    def test_roe_threshold(self, quotes_client: TestClient) -> None:
-        body = quotes_client.post(
-            "/screening/run", json={"universe": "a_share", **rule(cond("roe", ">=", 15))}
-        ).json()
-
-        assert counts(body) == {
-            "universe_size": 56,
-            "evaluated_count": 5,
-            "skipped_count": 0,
-            "data_unavailable_count": 51,
-            "matched_count": 2,
-        }
-        assert {item["symbol"] for item in body["matched_stocks"]} == {"600519", "000858"}
-
-    def test_net_profit_growth_threshold(self, quotes_client: TestClient) -> None:
-        body = quotes_client.post(
-            "/screening/run",
-            json={"universe": "a_share", **rule(cond("net_profit_growth", ">=", 20))},
-        ).json()
-
-        assert body["matched_count"] == 1
-        assert [item["symbol"] for item in body["matched_stocks"]] == ["000333"]
-
-    def test_revenue_growth_threshold(self, quotes_client: TestClient) -> None:
-        body = quotes_client.post(
-            "/screening/run",
-            json={"universe": "a_share", **rule(cond("revenue_growth", ">", 10))},
-        ).json()
-
-        assert body["matched_count"] == 2
-
-    def test_financial_and_financial(self, quotes_client: TestClient) -> None:
-        body = quotes_client.post(
-            "/screening/run",
-            json={
-                "universe": "a_share",
-                **rule(cond("roe", ">=", 15), cond("net_profit_growth", ">=", 20)),
-            },
-        ).json()
-
-        # 没有任何一只同时满足两条
-        assert body["matched_count"] == 0
-        assert body["evaluated_count"] == 5
-
-        statistics = {item["label"]: item["passed_count"] for item in body["rule_statistics"]}
-        assert statistics["净资产收益率 >= 15%"] == 2
-        assert statistics["净利润增长率 >= 20%"] == 1
-
-    def test_financial_and_technical(self, quotes_client: TestClient) -> None:
-        """跨维度组合：财务条件与技术条件同时生效。"""
-        body = quotes_client.post(
-            "/screening/run",
-            json={"universe": "a_share", **rule(cond("roe", ">=", 15), cond("ma20", ">", 0))},
-        ).json()
-
-        assert body["matched_count"] == 2
-        assert {item["symbol"] for item in body["matched_stocks"]} == {"600519", "000858"}
-
-    def test_every_financial_field_is_executable(self, quotes_client: TestClient) -> None:
-        for field in FINANCIAL_FIELDS:
-            response = quotes_client.post(
-                "/screening/run",
-                json={"universe": "a_share", **rule(cond(field, ">=", 0))},
-            )
-            assert response.status_code == 200, field
-            # 有一条记录该字段缺失（000333 的 debt_ratio），因此命中 4 只
-            assert response.json()["matched_count"] >= 4, field
-
-
-class TestFinancialMissingDataOverApi:
-    """`000333` 的 `debt_ratio` 在样本里刻意留空。"""
-
-    def test_missing_field_is_insufficient_with_null_actual(
+    def test_local_seed_sample_still_rejects_financial_fields(
         self, quotes_client: TestClient
     ) -> None:
-        body = quotes_client.post(
-            "/screening/run",
-            json={"universe": "a_share", **rule(cond("debt_ratio", "<=", 100))},
-        ).json()
+        """即便本地样本里写着财务数据，`a_share` 也会拒绝 —— 口径与数据无关。
 
-        assert body["evaluated_count"] == 4
-        assert body["skipped_count"] == 1
-        [skipped] = body["failed_stocks"]
-        assert skipped["symbol"] == "000333"
-        assert skipped["data_status"] == "insufficient"
-        # 缺失必须能从 actual 为 null 看出来，而不是被当成 0
-        assert skipped["conditions"][0]["actual"] is None
-        assert skipped["conditions"][0]["passed"] is False
+        这一点很重要：能力声明的是**生产账号能拿到什么**，
+        不能因为「测试用的假 Provider 恰好有数据」就假装财务可用。
+        """
+        status, body = run_error(quotes_client, rule(cond("roe", ">=", 15)))
 
-    def test_missing_field_does_not_match_an_upper_bound(self, quotes_client: TestClient) -> None:
-        """`debt_ratio >= 0` 在缺失时也不成立 —— 不能因为「0 也算 >= 0」而误判。"""
-        body = quotes_client.post(
-            "/screening/run",
-            json={"universe": "a_share", **rule(cond("debt_ratio", ">=", 0))},
-        ).json()
+        assert status == 400
+        assert body["error"] == codes.CODE_UNSUPPORTED_DATA_CAPABILITY
+        assert body["details"]["unsupported_fields"] == ["roe"]
+        assert "matched_count" not in body
 
-        assert "000333" not in {item["symbol"] for item in body["matched_stocks"]}
+    def test_gate_rejects_before_touching_any_provider(self) -> None:
+        """闸门必须在取数**之前**：能力不够时一个 provider 请求都不该发。"""
+        quote_provider = MappingQuoteProvider({"600519": series("600519", 120)})
+        financial_provider = MappingFinancialProvider()
+        valuation_provider = MappingValuationProvider()
+        market_provider = MappingMarketProvider()
 
+        with a_share_client(
+            quote_provider,
+            financial_provider=financial_provider,
+            valuation_provider=valuation_provider,
+            market_provider=market_provider,
+        ) as client:
+            status, _ = run_error(client, rule(cond("roe", ">=", 15)))
 
-class TestFinancialOnDemandFetchingOverApi:
-    def test_financial_only_run_does_not_fetch_quotes(self, quotes_client: TestClient) -> None:
-        """纯财务条件不去拉行情：数据来源里只应出现财务源。"""
-        body = quotes_client.post(
-            "/screening/run", json={"universe": "a_share", **rule(cond("roe", ">=", 15))}
-        ).json()
+        assert status == 400
+        assert quote_provider.calls == []
+        assert financial_provider.calls == []
+        assert valuation_provider.calls == []
+        assert market_provider.calls == []
 
-        provider = body["data_source"]["provider"]
-        assert provider == "local-seed+local-seed-financials"
-        assert "quotes" not in provider
-        assert "财务字段来自" in body["data_source"]["message"]
-
-    def test_combined_run_names_all_three_sources(self, quotes_client: TestClient) -> None:
-        body = quotes_client.post(
-            "/screening/run",
-            json={"universe": "a_share", **rule(cond("roe", ">=", 15), cond("ma20", ">", 0))},
-        ).json()
-
-        assert body["data_source"]["provider"] == (
-            "local-seed+local-seed-quotes+local-seed-financials"
+    def test_valuation_only_run_does_not_fetch_quotes_or_financials(self) -> None:
+        """纯估值条件不去拉行情与财务 —— 按需取数在 `a_share` 上依然成立。"""
+        quote_provider = MappingQuoteProvider({"600519": series("600519", 120)})
+        financial_provider = MappingFinancialProvider()
+        valuation_provider = MappingValuationProvider(
+            {"600519": make_valuations("600519", pe=20.0)}
         )
+
+        with a_share_client(
+            quote_provider,
+            financial_provider=financial_provider,
+            valuation_provider=valuation_provider,
+        ) as client:
+            body = run(client, rule(cond("pe", "<=", 30)))
+
+        assert quote_provider.calls == []
+        assert financial_provider.calls == []
+        assert "财务字段来自" not in body["data_source"]["message"]
+
+    def test_technical_plus_valuation_run_names_two_sources(self) -> None:
+        """技术 + 估值 两路都用到时，数据来源要同时点出两者。"""
+        quote_provider = MappingQuoteProvider({"600519": series("600519", 120)})
+
+        with a_share_client(
+            quote_provider,
+            valuations={"600519": make_valuations("600519", pe=20.0)},
+        ) as client:
+            body = run(client, rule(cond("pe", "<=", 30), cond("ma20", ">", 0)))
+
         message = body["data_source"]["message"]
         assert "日线行情计算得出" in message
-        assert "财务字段来自" in message
-
-    def test_financial_data_is_not_marked_live(self, quotes_client: TestClient) -> None:
-        body = quotes_client.post(
-            "/screening/run", json={"universe": "a_share", **rule(cond("roe", ">=", 15))}
-        ).json()
-
-        assert body["data_source"]["is_live"] is False
+        assert "估值字段来自" in message
+        assert "财务字段来自" not in message
 
 
 class TestFinancialSourceFailureOverApi:
-    def test_failing_financial_provider_returns_503(self) -> None:
+    """财务源坏掉**不会**影响任何筛选 —— 因为 `a_share` 根本不请求财务数据。
+
+    旧版本这里断言「财务源故障 → 503 `UNIVERSE_UNAVAILABLE`」。现在财务条件
+    在能力闸门就被拒绝，财务 Provider 一次都不会被调用，那两条断言已不成立；
+    取而代之的是「闸门先于取数」——见 `TestFinancialCapabilityIsNotDeclared`。
+    """
+
+    def test_broken_financial_provider_is_never_called(self) -> None:
+        """坏掉的财务源不该被调用：拿到的是 400（闸门）而不是 503（数据源故障）。"""
         with a_share_client(
             MappingQuoteProvider({}), financial_provider=FailingFinancialProvider()
         ) as client:
             status, body = run_error(client, rule(cond("roe", ">=", 15)))
 
-        assert status == 503
-        assert body["error"] == codes.CODE_UNIVERSE_UNAVAILABLE
+        assert status == 400
+        assert body["error"] == codes.CODE_UNSUPPORTED_DATA_CAPABILITY
         assert "matched_count" not in body
-        assert "不会用样本数据顶替真实数据" in body["message"]
 
-    def test_not_configured_financial_provider_returns_503(self) -> None:
+    def test_not_configured_financial_provider_does_not_block_technical_screening(self) -> None:
         provider = FailingFinancialProvider(
             FinancialProviderNotConfiguredError("未配置 TUSHARE_TOKEN，无法获取财务数据。")
         )
+        quotes = {"600519": series("600519", 120)}
 
-        with a_share_client(MappingQuoteProvider({}), financial_provider=provider) as client:
-            status, body = run_error(client, rule(cond("roe", ">=", 15)))
+        with a_share_client(MappingQuoteProvider(quotes), financial_provider=provider) as client:
+            body = run(client, rule(cond("ma20", ">", 0)))
 
-        assert status == 503
-        assert body["error"] == "FINANCIAL_PROVIDER_NOT_CONFIGURED"
+        assert body["matched_count"] == 1
 
     def test_financial_failure_does_not_break_technical_screening(self) -> None:
         """财务源坏掉时，一条纯技术筛选必须照常完成 —— 这正是按需取数的价值。"""
@@ -995,16 +956,16 @@ class TestValuationSourceFailure:
 
         assert body["matched_count"] == 1
 
-    def test_valuation_failure_does_not_break_financial_screening(self) -> None:
-        """估值源坏掉时，一条纯财务筛选必须照常完成 —— 两路数据源相互独立。"""
-        financials = {"600519": make_financials("600519", roe=18.6)}
+    def test_valuation_failure_does_not_break_market_screening(self) -> None:
+        """估值源坏掉时，一条纯行情指标筛选必须照常完成 —— 两路数据源相互独立。"""
+        markets = {"600519": make_market("600519", change_pct=2.5)}
 
         with a_share_client(
             MappingQuoteProvider({}),
-            financials=financials,
+            markets=markets,
             valuation_provider=FailingValuationProvider(),
         ) as client:
-            body = run(client, rule(cond("roe", ">=", 15)))
+            body = run(client, rule(cond("change_pct", ">", 1)))
 
         assert body["matched_count"] == 1
 
@@ -1124,37 +1085,34 @@ class TestMarketValidateOverApi:
 
 
 class TestMarketMixedDimensions:
-    """行情指标与技术 / 估值 / 财务必须能混着用，且互不串味。"""
+    """行情指标与技术 / 估值必须能混着用，且互不串味。"""
 
-    def test_market_plus_financial(self, quotes_client: TestClient) -> None:
-        body = quotes_client.post(
-            "/screening/run",
-            json={
-                "universe": "a_share",
-                **rule(cond("change_pct", ">", 1), cond("roe", ">=", 15)),
-            },
-        ).json()
+    def test_market_plus_valuation(self) -> None:
+        markets = {"600519": make_market("600519", change_pct=2.5)}
+        valuations = {"600519": make_valuations("600519", pe=20.0)}
 
-        # 五粮液同时满足（涨 2.5% 且 ROE 16.4）；茅台 ROE 够但涨幅 0.11，
-        # 招商 / 平安 / 美的涨幅够但 ROE 不足 —— 命中的是交集
+        with a_share_client(
+            MappingQuoteProvider({}), markets=markets, valuations=valuations
+        ) as client:
+            body = run(client, rule(cond("change_pct", ">", 1), cond("pe", ">=", 0)))
+
+        # 两路都齐才命中；命中的是交集
         assert body["matched_count"] == 1
-        assert body["matched_stocks"][0]["symbol"] == "000858"
-        assert body["evaluated_count"] == 5
+        assert body["matched_stocks"][0]["symbol"] == "600519"
+        assert body["evaluated_count"] == 1
 
-    def test_market_plus_financial_intersection_can_be_empty(
-        self, quotes_client: TestClient
-    ) -> None:
+    def test_market_plus_valuation_intersection_can_be_empty(self) -> None:
         """抬到没有一只同时满足时，结果是 0 命中而不是报错。"""
-        body = quotes_client.post(
-            "/screening/run",
-            json={
-                "universe": "a_share",
-                **rule(cond("change_pct", ">", 1), cond("roe", ">=", 17)),
-            },
-        ).json()
+        markets = {"600519": make_market("600519", change_pct=2.5)}
+        valuations = {"600519": make_valuations("600519", pe=20.0)}
+
+        with a_share_client(
+            MappingQuoteProvider({}), markets=markets, valuations=valuations
+        ) as client:
+            body = run(client, rule(cond("change_pct", ">", 1), cond("pe", ">=", 40)))
 
         assert body["matched_count"] == 0
-        assert body["evaluated_count"] == 5
+        assert body["evaluated_count"] == 1
 
     def test_market_field_does_not_touch_other_namespaces(self, quotes_client: TestClient) -> None:
         """行情条件不会把技术条件也带上：MA20 在这种筛选里仍然是「没数据」以外的正常值。"""
@@ -1206,15 +1164,16 @@ class TestMarketOnDemandFetching:
 
         assert markets.calls == []
 
-    def test_financial_rule_does_not_touch_the_market_source(self) -> None:
+    def test_valuation_rule_does_not_touch_the_market_source(self) -> None:
+        """纯估值条件不去拉行情指标 —— 按需取数在行情指标这一路同样成立。"""
         markets = MappingMarketProvider()
 
         with a_share_client(
             MappingQuoteProvider({}),
-            financials={"600519": make_financials("600519", roe=18.6)},
+            valuations={"600519": make_valuations("600519", pe=20.0)},
             market_provider=markets,
         ) as client:
-            run(client, rule(cond("roe", ">=", 15)))
+            run(client, rule(cond("pe", ">=", 0)))
 
         assert markets.calls == []
 
@@ -1323,7 +1282,7 @@ class TestMarketDataSourceDisclosure:
             "/screening/run", json={"universe": "a_share", **rule(cond("change_pct", ">", 1))}
         ).json()
 
-        assert body["capabilities"] == ["financial", "market", "technical", "valuation"]
+        assert body["capabilities"] == ["market", "technical", "valuation"]
 
     def test_local_seed_market_source_is_not_live(self, quotes_client: TestClient) -> None:
         body = quotes_client.post(

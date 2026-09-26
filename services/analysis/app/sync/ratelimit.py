@@ -6,8 +6,16 @@
 | --- | --- | --- |
 | `daily` | 50 次/分钟 | **45 次/分钟**（留安全余量） |
 | `daily_basic` | **1 次/小时**（实测 40203 原文） | **1 次/小时**（3600s 间隔） |
-| `stock_basic` / `trade_cal` | 每次同步只调一次 | 不限制 |
+| `trade_cal` | **1 次/分钟 ~ 1 次/小时**（两种报文都实测到） | **1 次/分钟**（60s 间隔） |
+| `stock_basic` | 每次同步只调一次 | 不限制 |
 | `fina_indicator` | 无权限 | 1 次/分钟（并靠 no_permission 短路） |
+
+⚠️ `trade_cal` **不是**「每次同步只调一次就可以不限制」：连续两次 `sync`
+（日常定时任务 / 手工重跑）之间可能只隔十几秒，而节流器状态是**进程内**的
+（每个 CLI 进程各一份），跨进程完全不起作用 —— 第二个进程必然撞 40203。
+真实防线是「配成 1 次/分钟（进程内不再连打）+ 撞限频后**不重试**、
+直接明确失败」（见 `app.sync.date_loop.fetch_window_trade_dates`）：
+报文里出现过 `频率超限(1次/小时)`，等 60s 再重试必然还是超限。
 
 之前的实现里完全没有节流：一次 bootstrap 会对 `daily_basic` 连续打几百次请求，
 必然撞上 40203；撞上之后重试逻辑又是「立刻再打一次」，等于继续撞。
@@ -94,9 +102,13 @@ UNLIMITED = RateLimitPolicy(per_minute=0)
 #: 121 积分账号下的**保守**默认策略。
 #: 取值有意低于 / 等于 Tushare 公布值：同步是后台任务，宁可慢一点也不要撞 40203。
 DEFAULT_API_POLICIES: dict[str, RateLimitPolicy] = {
-    # stock_basic / trade_cal 每次同步只调用一次，限频没有意义
+    # stock_basic 每次同步只调用一次（且本地有股票池时根本不请求），限频没有意义
     "stock_basic": UNLIMITED,
-    "trade_cal": UNLIMITED,
+    # trade_cal 实测配额是 **1 次/分钟**
+    # （40203 原文：`访问接口(trade_cal)频率超限(1次/分钟)`）。
+    # 早期把它当作「每次只调一次」而不限制 —— 连续两次 sync 只隔几十秒时，
+    # 第二个进程的节流器是全新的，必然撞 40203。
+    "trade_cal": RateLimitPolicy(per_minute=1),
     # daily 官方 50 次/分钟 → 用 45 留出余量
     "daily": RateLimitPolicy(per_minute=45),
     # daily_basic 实测配额是 **1 次/小时**（不是 1 次/分钟）——

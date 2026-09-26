@@ -63,8 +63,10 @@ from app.sync.base import (
 )
 from app.sync.datasource import TushareBulkClient
 from app.sync.date_loop import (
+    TRADE_CAL_UNAVAILABLE_CODE,
     DateSyncResolution,
     DateSyncRun,
+    TradeCalendarUnavailable,
     build_plan,
     fetch_window_trade_dates,
 )
@@ -193,7 +195,19 @@ class ValuationSync:
         )
         end_iso = date.today().isoformat()
 
-        window_dates = await fetch_window_trade_dates(self._bulk, start=start_iso, end=end_iso)
+        try:
+            window_dates = await fetch_window_trade_dates(self._bulk, start=start_iso, end=end_iso)
+        except TradeCalendarUnavailable as error:
+            return await asyncio.to_thread(
+                self._record_outcome,
+                started_at,
+                SyncStatus.FAILED,
+                0,
+                local_latest,
+                TRADE_CAL_UNAVAILABLE_CODE,
+                str(error),
+                f"交易日历不可用，本轮不猜交易日、不派生估值：{error}",
+            )
         present = await asyncio.to_thread(self._read_present_dates, start_iso)
 
         plan = build_plan(

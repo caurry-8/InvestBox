@@ -148,6 +148,7 @@ class TushareBulkClient:
         self._token = (token or "").strip()
         self._timeout = timeout
         self._transport = transport
+        self._sleep = sleep
         self._unauthorized = unauthorized if unauthorized is not None else UNAUTHORIZED_APIS
         self._limiters = RateLimiterRegistry(
             DEFAULT_API_POLICIES if policies is None else policies,
@@ -170,6 +171,17 @@ class TushareBulkClient:
     @property
     def limiters(self) -> RateLimiterRegistry:
         return self._limiters
+
+    @property
+    def sleep(self) -> Callable[[float], Awaitable[None]]:
+        """本 client 注入的 sleep。
+
+        暴露出来是为了让**不经过 client 自身节流器**的调用方（例如
+        `app.sync.date_loop.fetch_window_trade_dates` 里 `fetch_with_retry`
+        的限频等待）也能复用同一份 sleep —— 否则测试注入的假 sleep 管不到那里，
+        `trade_cal` 撞限频时会真的睡满一个窗口。
+        """
+        return self._sleep
 
     def total_rate_limit_wait_seconds(self) -> float:
         """本次同步因为限频累计等待了多少秒（便于写进 sync 备注）。"""
