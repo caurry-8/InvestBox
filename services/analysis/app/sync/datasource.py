@@ -208,12 +208,15 @@ class TushareBulkClient:
         Tushare `daily` 在不传 `ts_code` 时按交易日拉全部 stock；
         传 `trade_date=YYYYMMDD` 即限定那一天。
 
-        返回字段：`ts_code, trade_date, open, high, low, close, pre_close, vol, amount`
+        返回字段：`ts_code, trade_date, open, high, low, close, pre_close, pct_chg, vol, amount`
+
+        注意 `pct_chg`（涨跌幅）来自 `daily` —— 按数据契约，涨跌幅的**唯一来源**
+        是 `daily`，`daily_basic` 只提供换手率与量比。
         """
         return await self._post(
             "daily",
             params={"trade_date": _to_tushare_date(trade_date)},
-            fields="ts_code,trade_date,open,high,low,close,pre_close,vol,amount",
+            fields="ts_code,trade_date,open,high,low,close,pre_close,pct_chg,vol,amount",
         )
 
     async def fetch_daily_quotes_range(
@@ -233,7 +236,7 @@ class TushareBulkClient:
                 "start_date": _to_tushare_date(start_date),
                 "end_date": _to_tushare_date(end_date),
             },
-            fields="ts_code,trade_date,open,high,low,close,pre_close,vol,amount",
+            fields="ts_code,trade_date,open,high,low,close,pre_close,pct_chg,vol,amount",
         )
 
     # ---------------------------------------------------------------- basic

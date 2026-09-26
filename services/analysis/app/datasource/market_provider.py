@@ -45,6 +45,7 @@
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
+from collections.abc import Sequence
 
 from app.datasource.base import DataSourceInfo, StockDataError
 from app.domain.market import MarketMetrics
@@ -97,6 +98,27 @@ class MarketProvider(ABC):
           取较新的日期，并对不在该日期的字段保持 `None`；
         - 数据源不可用时抛出 `MarketDataError` 的子类。
         """
+
+    async def fetch_market_metrics_many(
+        self,
+        symbols: Sequence[str],
+    ) -> dict[str, MarketMetrics | None]:
+        """批量取多只标的的当日行情指标。
+
+        默认实现就是**逐只顺序调用** `fetch_market_metrics` —— 对「一次只查一只」
+        的数据源（HTTP 接口、逐只查询的本地库）语义完全相同，只是多了个循环。
+
+        本地 SQLite 这类「一次查询就能覆盖全市场」的数据源可以覆写本方法，
+        用一条批量 SQL 换掉 N 次查询。**覆写必须与逐只调用逐位等价**：
+
+        - 键：请求的每一只标的都在返回字典里（没有数据的值为 `None`）；
+        - 值：与单独调用 `fetch_market_metrics` 得到的结果一致，
+          含「字段缺失保持 `None`」「三个字段同属一个交易日」这两条约束。
+
+        股票池用这个方法把「逐只开连接」的开销摊平（实测 5222 只标的的
+        连接开销远大于查询本身），但**不改变任何缺失 / 不可用的语义**。
+        """
+        return {symbol: await self.fetch_market_metrics(symbol) for symbol in symbols}
 
     @abstractmethod
     def describe(self) -> DataSourceInfo:

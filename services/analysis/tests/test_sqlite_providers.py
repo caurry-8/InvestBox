@@ -18,6 +18,7 @@ from app.datasource.sqlite import (
     SqliteStockProvider,
     SqliteValuationProvider,
 )
+from app.domain.market import MarketMetrics
 from app.storage import (
     DailyBasicRepository,
     DailyQuoteRepository,
@@ -26,6 +27,7 @@ from app.storage import (
     StockTableRepository,
     ValuationRepository,
 )
+from tests.fakes import MappingMarketProvider
 from tests.helpers import run_async
 
 
@@ -126,6 +128,115 @@ class TestSqliteQuoteProvider:
         assert quotes[-1].trade_date == date(2026, 9, 17)
 
 
+class TestSqliteQuoteProviderBatch:
+    """批量取行情必须与逐只调用**逐位等价**（含键集合、顺序、`days` 窗口）。
+
+    真实库实测：沪深 5222 只标的逐只各开一个连接 16.6s，一个连接跑完 1.0s。
+    批量不能顺手改变任何结果语义，否则「性能修复」会变成「口径变更」。
+    """
+
+    @staticmethod
+    def _seed(db: Database, ts_code: str, dates: tuple[str, ...]) -> None:
+        with db.connect() as conn:
+            _seed_stock(conn, ts_code)
+            DailyQuoteRepository(conn).upsert(
+                [
+                    {
+                        "ts_code": ts_code,
+                        "trade_date": d,
+                        "open": 100.0,
+                        "high": 110.0,
+                        "low": 95.0,
+                        "close": 105.0,
+                        "volume": 1000.0,
+                    }
+                    for d in dates
+                ]
+            )
+
+    def test_batch_equals_per_symbol_calls(self, db: Database) -> None:
+        symbol_dates = {
+            "600519": ("2026-09-15", "2026-09-16", "2026-09-17"),
+            "600036": ("2026-09-16", "2026-09-17", "2026-09-18", "2026-09-21"),
+            "000858": ("2026-09-17", "2026-09-18"),
+        }
+        for symbol, dates in symbol_dates.items():
+            suffix = "SH" if symbol.startswith("6") else "SZ"
+            self._seed(db, f"{symbol}.{suffix}", dates)
+
+        provider = SqliteQuoteProvider(db)
+        symbols = list(symbol_dates)
+        batch = run_async(provider.fetch_daily_quotes_many(symbols, days=3))
+        single = {
+            symbol: run_async(provider.fetch_daily_quotes(symbol, days=3)) for symbol in symbols
+        }
+
+        assert batch == single
+        assert set(batch) == set(symbols)
+        assert [q.trade_date for q in batch["000858"]] == [date(2026, 9, 17), date(2026, 9, 18)]
+
+    def test_missing_symbol_gets_an_empty_list(self, db: Database) -> None:
+        """没有数据的标的：键仍在，值为空列表（与逐只调用的缺失语义一致）。"""
+        self._seed(db, "600519.SH", ("2026-09-17",))
+
+        provider = SqliteQuoteProvider(db)
+        batch = run_async(provider.fetch_daily_quotes_many(["600519", "000001"]))
+
+        assert batch["600519"]
+        assert batch["000001"] == []
+
+    def test_same_code_written_two_ways_is_not_duplicated(self, db: Database) -> None:
+        """`600519` 与 `600519.SH` 会归一化成同一个 ts_code，两边都要拿到数据。"""
+        self._seed(db, "600519.SH", ("2026-09-16", "2026-09-17"))
+
+        provider = SqliteQuoteProvider(db)
+        batch = run_async(provider.fetch_daily_quotes_many(["600519", "600519.SH"]))
+
+        assert len(batch["600519"]) == 2
+        assert len(batch["600519.SH"]) == 2
+        assert batch["600519"] == batch["600519.SH"]
+
+    def test_days_zero_window_is_empty_for_every_symbol(self, db: Database) -> None:
+        """`days=0` 必须返回空列表（不能退化成「取全部」）—— 两条路径一致。"""
+        self._seed(db, "600519.SH", ("2026-09-16", "2026-09-17"))
+
+        provider = SqliteQuoteProvider(db)
+        batch = run_async(provider.fetch_daily_quotes_many(["600519"], days=0))
+
+        assert batch["600519"] == []
+
+    def test_batch_marks_the_source_as_connected(self, db: Database) -> None:
+        """批量成功也要把「已连通」标出来，否则 /data/status 会一直说未连接。"""
+        self._seed(db, "600519.SH", ("2026-09-17",))
+
+        provider = SqliteQuoteProvider(db)
+        assert provider.describe().is_live is False
+        run_async(provider.fetch_daily_quotes_many(["600519"]))
+        assert provider.describe().is_live is True
+
+    def test_default_batch_implementation_loops_single_calls(self) -> None:
+        """基类默认实现就是逐只循环 —— HTTP 类数据源不用改一行。"""
+        from app.datasource.quote_provider import QuoteProvider
+
+        calls: list[str] = []
+
+        class Counting(QuoteProvider):
+            name = "counting"
+
+            async def fetch_daily_quotes(self, symbol: str, **_kwargs: object):  # type: ignore[override]
+                calls.append(symbol)
+                return []
+
+            def describe(self):  # type: ignore[override]
+                raise NotImplementedError
+
+        provider = Counting()
+        result = run_async(provider.fetch_daily_quotes_many(["600519", "000858"]))
+
+        assert calls == ["600519", "000858"]
+        assert result == {"600519": [], "000858": []}
+
+
 class TestSqliteFinancialProvider:
     def test_fetch_financials_returns_latest(self, db: Database) -> None:
         with db.connect() as conn:
@@ -198,49 +309,195 @@ class TestSqliteValuationProvider:
 
 
 class TestSqliteMarketProvider:
-    def test_fetch_market_metrics(self, db: Database) -> None:
+    """当日行情指标**严格按项目数据契约**取数。
+
+    | 字段 | 来源表 |
+    | --- | --- |
+    | `change_pct` | `daily_quotes.pct_chg`（来自 Tushare `daily`） |
+    | `turnover_rate` | `daily_basic.turnover_rate` |
+    | `volume_ratio` | `daily_basic.volume_ratio` |
+
+    早期实现三个字段全从 `daily_basic` 取，而本库里 `daily_basic.pct_chg`
+    恒为 NULL —— 于是涨跌幅永远缺失、`change_pct > 3` 永远筛不出东西。
+    下面第一个用例就是这条回归。
+    """
+
+    def test_change_pct_comes_from_daily_quotes_not_daily_basic(self, db: Database) -> None:
+        """**回归**：涨跌幅必须来自 `daily_quotes.pct_chg`。
+
+        刻意让 `daily_basic.pct_chg` 与 `daily_quotes.pct_chg` 取**不同**的值，
+        这样「从哪张表读」是可以被证伪的。
+        """
         with db.connect() as conn:
             _seed_stock(conn)
             DailyBasicRepository(conn).upsert(
                 [
                     {
                         "ts_code": "600519.SH",
-                        "trade_date": "2026-09-18",
-                        "pct_chg": 5.0,
+                        "trade_date": "2026-09-24",
+                        "pct_chg": -99.0,  # 陷阱：不应该被读到
                         "turnover_rate": 1.5,
                         "volume_ratio": 1.2,
+                    }
+                ]
+            )
+            DailyQuoteRepository(conn).upsert(
+                [
+                    {
+                        "ts_code": "600519.SH",
+                        "trade_date": "2026-09-24",
+                        "open": 100.0,
+                        "high": 110.0,
+                        "low": 95.0,
                         "close": 105.0,
+                        "pre_close": 100.0,
+                        "pct_chg": 5.0,
+                        "volume": 1000.0,
                     }
                 ]
             )
 
-        provider = SqliteMarketProvider(db)
-        m = run_async(provider.fetch_market_metrics("600519"))
+        m = run_async(SqliteMarketProvider(db).fetch_market_metrics("600519"))
 
         assert m is not None
-        assert m.trade_date == date(2026, 9, 18)
-        assert m.turnover_rate == 1.5
-        assert m.volume_ratio == 1.2
-        # change_pct 直接来自 Tushare daily_basic.pct_chg
-        assert m.change_pct == pytest.approx(5.0, abs=0.01)
+        assert m.trade_date == date(2026, 9, 24)
+        assert m.change_pct == pytest.approx(5.0)
+        # 换手率 / 量比仍来自 daily_basic
+        assert m.turnover_rate == pytest.approx(1.5)
+        assert m.volume_ratio == pytest.approx(1.2)
 
-    def test_change_pct_unavailable_when_pct_chg_missing(self, db: Database) -> None:
-        """没有 pct_chg 时 change_pct 应保持 None —— 不能编造 0。"""
+    def test_change_pct_is_none_when_daily_quotes_has_no_pct_chg(self, db: Database) -> None:
+        """`daily_quotes.pct_chg` 缺失（历史行）时保持 None —— 不编造、不取 daily_basic。"""
         with db.connect() as conn:
             _seed_stock(conn)
             DailyBasicRepository(conn).upsert(
                 [
                     {
                         "ts_code": "600519.SH",
-                        "trade_date": "2026-09-18",
+                        "trade_date": "2026-09-24",
+                        "pct_chg": 5.0,  # 有值也不该被当成涨跌幅来源
                         "turnover_rate": 1.0,
                         "volume_ratio": 1.0,
-                        "close": 100.0,
+                    }
+                ]
+            )
+            DailyQuoteRepository(conn).upsert(
+                [
+                    {
+                        "ts_code": "600519.SH",
+                        "trade_date": "2026-09-24",
+                        "open": 100.0,
+                        "high": 110.0,
+                        "low": 95.0,
+                        "close": 105.0,
+                        "volume": 1000.0,
                     }  # 无 pct_chg
                 ]
             )
 
-        provider = SqliteMarketProvider(db)
-        m = run_async(provider.fetch_market_metrics("600519"))
+        m = run_async(SqliteMarketProvider(db).fetch_market_metrics("600519"))
+
         assert m is not None
         assert m.change_pct is None
+        assert m.turnover_rate == pytest.approx(1.0)
+
+    def test_fields_must_share_one_trade_date(self, db: Database) -> None:
+        """两个表的日期不一致时：取较新的日期，落后一侧的字段保持 None。"""
+        with db.connect() as conn:
+            _seed_stock(conn)
+            DailyBasicRepository(conn).upsert(
+                [
+                    {
+                        "ts_code": "600519.SH",
+                        "trade_date": "2026-09-23",  # 落后一天
+                        "turnover_rate": 1.5,
+                        "volume_ratio": 1.2,
+                    }
+                ]
+            )
+            DailyQuoteRepository(conn).upsert(
+                [
+                    {
+                        "ts_code": "600519.SH",
+                        "trade_date": "2026-09-24",
+                        "open": 100.0,
+                        "high": 110.0,
+                        "low": 95.0,
+                        "close": 105.0,
+                        "volume": 1000.0,
+                        "pct_chg": 5.0,
+                    }
+                ]
+            )
+
+        m = run_async(SqliteMarketProvider(db).fetch_market_metrics("600519"))
+
+        assert m is not None
+        assert m.trade_date == date(2026, 9, 24)
+        assert m.change_pct == pytest.approx(5.0)
+        assert m.turnover_rate is None
+        assert m.volume_ratio is None
+
+    def test_batch_equals_per_symbol_calls(self, db: Database) -> None:
+        """批量取数必须与逐只调用**逐位等价**。"""
+        symbols = ["600519", "600036", "000858"]
+        ts_codes = ["600519.SH", "600036.SH", "000858.SZ"]
+        with db.connect() as conn:
+            for ts_code in ts_codes:
+                _seed_stock(conn, ts_code)
+            DailyBasicRepository(conn).upsert(
+                [
+                    {
+                        "ts_code": ts_code,
+                        "trade_date": "2026-09-24",
+                        "turnover_rate": 1.0 + index,
+                        "volume_ratio": 0.5 + index,
+                    }
+                    for index, ts_code in enumerate(ts_codes)
+                ]
+            )
+            DailyQuoteRepository(conn).upsert(
+                [
+                    {
+                        "ts_code": ts_code,
+                        "trade_date": "2026-09-24",
+                        "open": 1.0,
+                        "high": 1.0,
+                        "low": 1.0,
+                        "close": 1.0,
+                        "volume": 1.0,
+                        "pct_chg": 4.0 + index,
+                    }
+                    for index, ts_code in enumerate(ts_codes)
+                ]
+            )
+
+        provider = SqliteMarketProvider(db)
+        batch = run_async(provider.fetch_market_metrics_many(symbols))
+        single = {symbol: run_async(provider.fetch_market_metrics(symbol)) for symbol in symbols}
+
+        assert batch == single
+        assert set(batch) == set(symbols)
+        assert batch["000858"] is not None
+        assert batch["000858"].change_pct == pytest.approx(6.0)
+
+    def test_batch_returns_none_for_unknown_symbols(self, db: Database) -> None:
+        """没有记录的标的：键仍在，值为 None（与逐只调用的缺失语义一致）。"""
+        with db.connect() as conn:
+            _seed_stock(conn)
+
+        provider = SqliteMarketProvider(db)
+        result = run_async(provider.fetch_market_metrics_many(["600519", "000001"]))
+
+        assert result == {"600519": None, "000001": None}
+        assert run_async(provider.fetch_market_metrics("600519")) is None
+
+    def test_default_batch_implementation_loops_single_calls(self) -> None:
+        """基类默认的批量实现就是逐只循环 —— 未覆写的数据源行为不变。"""
+        metrics = MarketMetrics(symbol="600519", trade_date=date(2026, 9, 24), change_pct=1.0)
+        provider = MappingMarketProvider({"600519": metrics})
+
+        result = run_async(provider.fetch_market_metrics_many(["600519", "000001"]))
+
+        assert result == {"600519": metrics, "000001": None}
+        assert provider.calls == ["600519", "000001"]

@@ -184,6 +184,7 @@ class DailyQuoteRepository:
                     row.get("low"),
                     row.get("close"),
                     row.get("pre_close"),
+                    row.get("pct_chg"),
                     row.get("volume"),
                     row.get("amount"),
                     now,
@@ -196,14 +197,15 @@ class DailyQuoteRepository:
             """
             INSERT INTO daily_quotes(
               ts_code, trade_date, open, high, low, close,
-              pre_close, volume, amount, updated_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+              pre_close, pct_chg, volume, amount, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(ts_code, trade_date) DO UPDATE SET
               open       = excluded.open,
               high       = excluded.high,
               low        = excluded.low,
               close      = excluded.close,
               pre_close  = excluded.pre_close,
+              pct_chg    = excluded.pct_chg,
               volume     = excluded.volume,
               amount     = excluded.amount,
               updated_at = excluded.updated_at

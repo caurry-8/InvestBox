@@ -11,8 +11,8 @@ StockProvider → StockRepository            股票列表（symbol / name / mark
       │        ↓  app.indicators.compute_technical_metrics   ← 指标算法唯一来源
       │   TechnicalMetrics
       │
-      ├── MarketProvider         逐只取当日行情指标（涨跌幅 / 换手率 / 量比）
-      │        ↓
+      ├── MarketProvider         当日行情指标（涨跌幅 / 换手率 / 量比）
+      │        ↓                 支持批量取数的数据源一次取回全池（见「性能」）
       │   MarketMetrics
       │
       ├── FinancialProvider      逐只取某个报告期的财务数据（Phase 2B-4A）
@@ -58,9 +58,30 @@ StockProvider → StockRepository            股票列表（symbol / name / mark
 
 ## 性能
 
-本阶段刻意用最直白的顺序 `await`，以正确、可测试、可扩展为先。
-`ScreeningUniverseProvider` 这个接缝就是留给后续加批量拉取 / 缓存 / 落库的位置；
-爬并发反而容易触发数据源限流，本阶段不做。
+取数整体仍是「顺序 `await`、不爬并发」—— 并发容易触发数据源限流，
+而且本地 SQLite 的瓶颈根本不在并发度上。
+
+行情指标这一路（`daily` + `daily_basic`，每只标的只有几个数字）改用
+**批量取数**：本地 SQLite 一次连接 + 两条批量 SQL 就能覆盖全市场，
+替换掉「每只标的各开一个连接」。实测（沪深 5222 只）：
+
+| 实现 | 耗时 |
+| --- | --- |
+| 逐只：每只各开一个连接 | ≈ 9.7 s |
+| 批量：一次连接 + 批量 SQL | ≈ 0.12 s |
+
+行情序列（技术指标用，每只 120 个交易日）是**同一个瓶颈**，也同样批量化：
+瓶颈是「每只各开一个连接」而不是查询本身。实测（沪深 5222 只、每只最近 120 天）：
+
+| 实现 | 耗时 |
+| --- | --- |
+| 逐只：每只各开一个连接 | ≈ 16.6 s |
+| 批量：一个连接跑完全部查询 | ≈ 1.0 s |
+
+财务 / 估值两路仍走逐只路径 —— 它们每只只有一行，且本地没有对应的批量收益
+（当前账号也拿不到财务数据），不做无谓改动。
+
+`ScreeningUniverseProvider` 这个接缝留给后续加缓存 / 落库。
 """
 
 from __future__ import annotations
@@ -174,9 +195,10 @@ class _ConsecutiveFailures:
         self.messages.append(f"{subject}: {error}")
         return self.consecutive >= self._threshold
 
-    def succeed(self) -> None:
+    def succeed(self, count: int = 1) -> None:
+        """记录成功；`count` 用于「一次批量调用覆盖了 count 只标的」。"""
         self.consecutive = 0
-        self.successes += 1
+        self.successes += count
 
     def detail(self) -> str:
         return "；".join(self.messages[:3]) or "未知原因"
@@ -281,6 +303,25 @@ class AShareUniverseProvider(ScreeningUniverseProvider):
         with_financial = 0
         with_valuation = 0
 
+        # 行情指标（涨跌幅 / 换手率 / 量比）只有「每只标的几个数字」，全池一次性
+        # 取回的内存开销可以忽略；而逐只取在本地 SQLite 上意味着每只各开一次连接
+        # （实测 5222 只 ≈ 9.7s，其中 9.6s 是连接开销）。支持批量取数的数据源
+        # 因此在这里一次取回，其余数据源仍走逐只路径（保留「单只失败只影响那一只」
+        # 的容错 —— 批量调用无法按标的归因）。
+        markets_by_symbol: dict[str, MarketMetrics | None] = {}
+        bulk_market = wants_market and _supports_bulk_market(self._market_provider)
+        if bulk_market:
+            markets_by_symbol = await self._fetch_markets_bulk(stocks, market_failures)
+
+        # 行情序列（每只标的最近 N 个交易日）同理：本地 SQLite 的瓶颈是「每只
+        # 各开一个连接」，不是查询本身（实测 5222 只：逐只 16.6s → 一个连接 1.0s）。
+        # 只在数据源真的覆写了批量取数时才走这条路，其余（HTTP 接口 / 测试替身）
+        # 保持逐只路径与原有的「单只失败只影响那一只」容错。
+        quotes_by_symbol: dict[str, Sequence[DailyQuote]] = {}
+        bulk_quotes = wants_technical and _supports_bulk_quotes(self._quote_provider)
+        if bulk_quotes:
+            quotes_by_symbol = await self._fetch_quotes_bulk(stocks, quote_failures)
+
         for stock in stocks:
             quotes: Sequence[DailyQuote] = ()
             financials: FinancialMetrics | None = None
@@ -288,10 +329,18 @@ class AShareUniverseProvider(ScreeningUniverseProvider):
             markets: MarketMetrics | None = None
 
             if wants_technical:
-                quotes = await self._fetch_quotes(stock, quote_failures)
+                quotes = (
+                    quotes_by_symbol.get(stock.symbol, ())
+                    if bulk_quotes
+                    else await self._fetch_quotes(stock, quote_failures)
+                )
 
             if wants_market:
-                markets = await self._fetch_markets(stock, market_failures)
+                markets = (
+                    markets_by_symbol.get(stock.symbol)
+                    if bulk_market
+                    else await self._fetch_markets(stock, market_failures)
+                )
 
             if wants_financial:
                 financials = await self._fetch_financials(stock, financial_failures)
@@ -389,6 +438,34 @@ class AShareUniverseProvider(ScreeningUniverseProvider):
         failures.succeed()
         return quotes
 
+    async def _fetch_quotes_bulk(
+        self,
+        stocks: Sequence[Stock],
+        failures: _ConsecutiveFailures,
+    ) -> dict[str, Sequence[DailyQuote]]:
+        """一次取回全池的日线行情（一个连接，取代「每只各开一个连接」）。
+
+        与逐只调用 `fetch_daily_quotes` **逐位等价**：返回字典覆盖每只标的，
+        没有数据的值为空序列。整体请求失败时按一次失败计入熔断，
+        并在全部失败时由 `_assert_source_alive` 判定为数据源不可用（503）。
+        """
+        symbols = [stock.symbol for stock in stocks]
+        try:
+            quotes = await self._quote_provider.fetch_daily_quotes_many(
+                symbols, days=self._quote_days
+            )
+        except QuoteProviderNotConfiguredError:
+            raise
+        except StockDataError as error:
+            if failures.fail(f"{len(symbols)} 只标的的行情批量查询", error):
+                raise UniverseUnavailableError(
+                    self._outage_message("行情", self._quote_provider.name, failures)
+                ) from error
+            return {}
+
+        failures.succeed(count=len(symbols))
+        return quotes
+
     async def _fetch_markets(
         self,
         stock: Stock,
@@ -407,6 +484,33 @@ class AShareUniverseProvider(ScreeningUniverseProvider):
             return None
 
         failures.succeed()
+        return markets
+
+    async def _fetch_markets_bulk(
+        self,
+        stocks: Sequence[Stock],
+        failures: _ConsecutiveFailures,
+    ) -> dict[str, MarketMetrics | None]:
+        """一次取回全池的当日行情指标（批量 SQL，取代逐只开连接）。
+
+        与逐只调用 `fetch_market_metrics` **逐位等价**：返回字典覆盖每只标的，
+        没有数据的值为 `None`。整体请求失败时按一次失败计入熔断，
+        并在全部失败时由 `_assert_source_alive` 判定为数据源不可用（503），
+        而不是把整池说成「都没有数据」。
+        """
+        symbols = [stock.symbol for stock in stocks]
+        try:
+            markets = await self._market_provider.fetch_market_metrics_many(symbols)
+        except MarketProviderNotConfiguredError:
+            raise
+        except StockDataError as error:
+            if failures.fail(f"{len(symbols)} 只标的的行情指标批量查询", error):
+                raise UniverseUnavailableError(
+                    self._outage_message("行情指标", self._market_provider.name, failures)
+                ) from error
+            return {}
+
+        failures.succeed(count=len(symbols))
         return markets
 
     async def _fetch_financials(
@@ -569,3 +673,19 @@ class AShareUniverseProvider(ScreeningUniverseProvider):
 def _wants(required: frozenset[UniverseCapability], capability: UniverseCapability) -> bool:
     """本轮是否需要某个维度的数据；`required` 为空表示不限定，全都取。"""
     return not required or capability in required
+
+
+def _supports_bulk_market(provider: MarketProvider) -> bool:
+    """行情指标数据源是否**覆写**了批量取数。
+
+    只看「是否覆写」而不是「能不能调」：基类给的默认实现就是逐只循环，
+    真正省下的是「一个连接覆盖全市场」这件事。没有覆写的数据源（HTTP 接口）
+    继续走原来那条逐只路径，好处是**单只失败只影响那一只** —— 批量调用
+    做不到按标的归因，一次瞬时失败会把整池的行情指标一起丢掉。
+    """
+    return type(provider).fetch_market_metrics_many is not MarketProvider.fetch_market_metrics_many
+
+
+def _supports_bulk_quotes(provider: QuoteProvider) -> bool:
+    """日线行情数据源是否**覆写**了批量取数（判定口径同上）。"""
+    return type(provider).fetch_daily_quotes_many is not QuoteProvider.fetch_daily_quotes_many

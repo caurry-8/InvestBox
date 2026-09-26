@@ -17,6 +17,7 @@ from app.storage import (
     TechnicalRepository,
     ValuationRepository,
 )
+from app.storage.schema import SCHEMA_VERSION
 
 
 @pytest.fixture
@@ -36,7 +37,7 @@ class TestSchemaInit:
         with database.connect() as conn:
             row = conn.query_one("SELECT value FROM schema_meta WHERE key='schema_version'")
         assert row is not None
-        assert row["value"] == "1"
+        assert row["value"] == str(SCHEMA_VERSION)
 
     def test_initialize_creates_all_tables(self, db: Database) -> None:
         with db.connect() as conn:

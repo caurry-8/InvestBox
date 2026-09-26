@@ -19,8 +19,20 @@
 
 from __future__ import annotations
 
-#: schema 版本号，每次破坏性变更要 +1
-SCHEMA_VERSION = 1
+#: schema 版本号，每次破坏性变更要 +1。
+#:
+#: - v1：Real Data V1 底座初始 schema。
+#: - v2：`daily_quotes` 增加 `pct_chg`（涨跌幅）—— 按数据契约，
+#:   涨跌幅来自 `daily`，不是 `daily_basic`。**追加可空列，不删除、不重建数据。**
+SCHEMA_VERSION = 2
+
+#: 增量迁移：为已存在的表**追加可空列**（幂等）。
+#:
+#: `CREATE TABLE IF NOT EXISTS` 不会给已存在的表加列，所以历史库需要单独补。
+#: 只允许「追加可空列」这种向后兼容的变更 —— 旧行自动为 NULL，
+#: 表示「这一列当时还没有采集」，而不是 0。
+#: 每项为 `(表名, 列名, 列类型)`。
+COLUMN_MIGRATIONS: tuple[tuple[str, str, str], ...] = (("daily_quotes", "pct_chg", "REAL"),)
 
 #: 全量 DDL，按依赖顺序排列（外键虽然没启用，仍按逻辑顺序写，便于迁移）
 SCHEMA_DDL: tuple[str, ...] = (
@@ -88,6 +100,7 @@ SCHEMA_DDL: tuple[str, ...] = (
       low         REAL,
       close       REAL,
       pre_close   REAL,
+      pct_chg     REAL,
       volume      REAL,
       amount      REAL,
       updated_at  TEXT NOT NULL,

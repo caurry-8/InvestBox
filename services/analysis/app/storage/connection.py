@@ -22,7 +22,7 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Final
 
-from app.storage.schema import SCHEMA_DDL, SCHEMA_VERSION
+from app.storage.schema import COLUMN_MIGRATIONS, SCHEMA_DDL, SCHEMA_VERSION
 
 logger = logging.getLogger(__name__)
 
@@ -68,6 +68,34 @@ def _create_schema(connection: sqlite3.Connection) -> None:
     """初始化所有表（幂等）。"""
     for ddl in SCHEMA_DDL:
         connection.execute(ddl)
+
+
+def _table_columns(connection: sqlite3.Connection, table: str) -> set[str]:
+    """列出表已有的列名（表不存在时返回空集合）。"""
+    rows = connection.execute(f'PRAGMA table_info("{table}")').fetchall()
+    return {str(row[1]) for row in rows}
+
+
+def _migrate_columns(connection: sqlite3.Connection) -> list[str]:
+    """给已存在的表追加缺失的列（幂等、向后兼容）。
+
+    `CREATE TABLE IF NOT EXISTS` 对已存在的表什么都不做，所以历史库需要
+    单独补列。这里**只做追加可空列**：不删除数据、不重建表、不改已有行 ——
+    旧行的新列为 NULL，语义是「这一列当时还没采集」，而不是 0。
+
+    返回本次真正执行的迁移描述（已是最新则返回空列表）。
+    """
+    applied: list[str] = []
+    for table, column, column_type in COLUMN_MIGRATIONS:
+        existing = _table_columns(connection, table)
+        if not existing:
+            # 表还没建出来（正常情况下 DDL 已经建过）—— 交给 DDL，跳过
+            continue
+        if column in existing:
+            continue
+        connection.execute(f'ALTER TABLE "{table}" ADD COLUMN "{column}" {column_type}')
+        applied.append(f"{table}.{column} {column_type}")
+    return applied
 
 
 class DatabaseConnection:
@@ -181,6 +209,11 @@ class Database:
             try:
                 _apply_pragmas(seed)
                 _create_schema(seed)
+                applied = _migrate_columns(seed)
+                if applied:
+                    logger.info(
+                        "SQLite schema 迁移：追加列 %s（%s）", ", ".join(applied), self._path
+                    )
 
                 # 写 schema_version（独立事务，避免被外层事务回滚）
                 seed.execute(

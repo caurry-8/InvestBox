@@ -14,6 +14,7 @@
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
+from collections.abc import Sequence
 from datetime import date
 
 from app.datasource.base import DataSourceInfo, StockDataError
@@ -121,6 +122,36 @@ class QuoteProvider(ABC):
         数据源无法提供数据时抛出 `QuoteDataError` 的子类。
         **任何情况下都不得返回编造的行情。**
         """
+
+    async def fetch_daily_quotes_many(
+        self,
+        symbols: Sequence[str],
+        *,
+        days: int | None = None,
+        start_date: date | None = None,
+        end_date: date | None = None,
+    ) -> dict[str, list[DailyQuote]]:
+        """批量拉取多只股票的日线行情。
+
+        默认实现就是**逐只顺序调用** `fetch_daily_quotes` —— 对「一次只查一只」
+        的数据源（HTTP 接口）语义完全相同，只是多了个循环。
+
+        本地 SQLite 这类「瓶颈在连接而不是查询」的数据源可以覆写本方法，
+        用**一个连接**跑完全部查询。覆写必须与逐只调用逐位等价：
+
+        - 键：请求的每一只标的都在返回字典里（没有数据的值为空列表）；
+        - 值：与单独调用 `fetch_daily_quotes` 得到的结果一致（同样的升序、
+          同样的 `days` 窗口、同样的过滤规则）。
+
+        股票池用这个方法把「逐只开连接」的开销摊平（实测沪深 5222 只标的的
+        连接开销是查询本身的 15 倍），但**不改变任何缺失 / 不可用的语义**。
+        """
+        return {
+            symbol: await self.fetch_daily_quotes(
+                symbol, days=days, start_date=start_date, end_date=end_date
+            )
+            for symbol in symbols
+        }
 
     @abstractmethod
     def describe(self) -> DataSourceInfo:

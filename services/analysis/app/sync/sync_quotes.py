@@ -250,6 +250,7 @@ def _prepare_rows(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
 
     - `trade_date`：`YYYYMMDD` → `YYYY-MM-DD`
     - `vol` → `volume`
+    - `pct_chg` 原样透传（涨跌幅的**唯一来源**就是 `daily`，不自行重算）
     - 校验 `trade_date` 不在未来
     """
     prepared: list[dict[str, Any]] = []
@@ -272,6 +273,7 @@ def _prepare_rows(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
                 "low": row.get("low"),
                 "close": row.get("close"),
                 "pre_close": row.get("pre_close"),
+                "pct_chg": row.get("pct_chg"),
                 "volume": row.get("vol"),
                 "amount": row.get("amount"),
             }
