@@ -26,6 +26,7 @@ import type {
   ScreeningRunResult,
 } from "@investbox/shared";
 
+import { SCREENING_SCOPE_LABEL } from "./screening-scope";
 import { childPath } from "./screening-path";
 
 /* ------------------------------------------------------------------ 常量 */
@@ -33,9 +34,9 @@ import { childPath } from "./screening-path";
 /**
  * 页面默认使用的股票池。
  *
- * 选 `a_share`（技术 + 财务 + 估值三路能力都在）而不是 `mock`：
+ * 选 `a_share`（技术 + 行情 + 估值三路能力都在）而不是 `mock`：
  * 本页面的主场景是「自然语言 → 条件 → 结果」，而自然语言里经常同时出现
- * 财务条件和技术条件（例如「ROE 大于 15 且 MA20 高于 MA60」）；
+ * 行情条件和技术条件（例如「涨幅大于 3% 且 MA20 高于 MA60」）；
  * `mock` 没有行情，技术条件会被能力闸门拒绝。
  *
  * 注意这是**前端页面**的默认值，与后端 API 的默认值（`mock`）刻意不同：
@@ -43,10 +44,18 @@ import { childPath } from "./screening-path";
  */
 export const DEFAULT_UNIVERSE = "a_share";
 
-/** 每个股票池的展示名。未收录的股票池直接用它的标识。 */
+/**
+ * 每个股票池的展示名。未收录的股票池直接用它的标识。
+ *
+ * **文案必须与后端真实能力一致**（后端事实来源：
+ * `/screening/fields` 的 `universes[].capabilities`）。当前 `a_share` 的能力是
+ * `technical / market / valuation` —— **不含 `financial`**：121 积分账号拿不到
+ * `fina_indicator`，财务条件会被能力闸门以 `UNSUPPORTED_DATA_CAPABILITY` 拒绝。
+ * 所以这里不再写「+ 财务」。范围口径（只含沪深两市）见 `lib/screening-scope.ts`。
+ */
 export const UNIVERSE_LABELS: Record<string, string> = {
   mock: "模拟指标（财务 / 估值，无行情）",
-  a_share: "A 股（技术 + 财务 + 估值 + 行情）",
+  a_share: `${SCREENING_SCOPE_LABEL}（技术 + 行情 + 估值）`,
 };
 
 /**
@@ -58,7 +67,7 @@ export const UNIVERSE_LABELS: Record<string, string> = {
  */
 export const UNIVERSE_SHORT_LABELS: Record<string, string> = {
   mock: "模拟指标",
-  a_share: "A 股",
+  a_share: "沪深 A 股",
 };
 
 /** 注入用的 fetch 签名，测试可以传一个只记录调用的假实现。 */

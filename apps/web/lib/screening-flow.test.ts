@@ -1165,15 +1165,27 @@ describe("resultSummaryLines", () => {
     );
     // 统计格子里用短名：完整的能力说明放在股票池下拉框里，
     // 塞进格子会折成三行，把整排数字撑得高低不齐
-    assert.equal(lines[0].value, "A 股");
+    assert.equal(lines[0].value, "沪深 A 股");
     assert.equal(lines[1].value, "56");
     assert.equal(lines[5].value, "2");
   });
 
   it("短展示名与下拉框里的完整展示名是两个映射，不要合并", () => {
-    assert.equal(UNIVERSE_LABELS.a_share, "A 股（技术 + 财务 + 估值 + 行情）");
-    assert.equal(UNIVERSE_SHORT_LABELS.a_share, "A 股");
+    // 文案必须与后端真实能力一致：a_share 只有 technical / market / valuation，
+    // **不含 financial**（121 积分拿不到 fina_indicator），所以不写「+ 财务」。
+    assert.equal(UNIVERSE_LABELS.a_share, "沪深 A 股（SSE + SZSE）（技术 + 行情 + 估值）");
+    assert.equal(UNIVERSE_SHORT_LABELS.a_share, "沪深 A 股");
     assert.notEqual(UNIVERSE_LABELS.mock, UNIVERSE_SHORT_LABELS.mock);
+  });
+
+  it("a_share 展示名不再宣传财务能力（后端 a_share 当前不声明 financial）", () => {
+    // a_share 是生产股票池，后端 `/screening/fields` 给出的能力是
+    // technical / market / valuation，不含 financial —— 121 积分拿不到
+    // fina_indicator，写上「+ 财务」就会让用户以为能筛财务条件、实际被闸门拒掉。
+    //
+    // 注意 mock 故意保留「财务」字样：它的能力集合是合成出来的、真的包含
+    // financial（合成 ROE 等），文案与后端能力一致是这件事的唯一准则。
+    assert.doesNotMatch(UNIVERSE_LABELS.a_share ?? "", /财务/);
   });
 
   it("每个已登记的股票池都有短展示名（新增股票池时两个映射都要补）", () => {

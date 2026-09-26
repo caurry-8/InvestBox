@@ -3,6 +3,7 @@ import Link from "next/link";
 
 import { DataStatusBadge } from "@/components/data-status-badge";
 import { StockSearch } from "@/components/stock-search";
+import { SCREENING_SCOPE_LABEL } from "@/lib/screening-scope";
 
 import styles from "./page.module.css";
 
@@ -17,6 +18,9 @@ import styles from "./page.module.css";
  * 「服务」列表 —— 后者把 `http://localhost:4000/health` 这类内网地址
  * 直接摆在了用户面前。用户需要知道的是「这个工具能干什么」和
  * 「现在这份数据是什么」，不是这套系统由几个进程组成。
+ *
+ * 范围口径统一走 `SCREENING_SCOPE_LABEL`（当前是沪深两市，不含北交所），
+ * 不在页面里另写一遍，避免以后再漂移。
  */
 export default function Home() {
   return (
@@ -24,7 +28,9 @@ export default function Home() {
       <main className={styles.main}>
         <header className={styles.header}>
           <h1 className={styles.title}>{APP_NAME}</h1>
-          <p className={styles.subtitle}>A 股全市场智能选股工具 · 用一句话描述你想找什么样的股票</p>
+          <p className={styles.subtitle}>
+            {SCREENING_SCOPE_LABEL} 智能选股工具 · 用一句话描述你想找什么样的股票
+          </p>
         </header>
 
         <DataStatusBadge />
@@ -32,7 +38,7 @@ export default function Home() {
         <nav className={styles.hero}>
           <h2 className={styles.heroTitle}>你想找什么样的股票？</h2>
           <p className={styles.heroLead}>
-            例如「ROE 大于 15，PE 低于 30」。AI 只负责把这句翻译成明确的筛选条件，
+            例如「涨幅大于 3%，且 MA20 高于 MA60」。AI 只负责把这句翻译成明确的筛选条件，
             你确认之后才由确定性引擎逐一计算 —— 模型不参与判断哪只股票入选。
           </p>
           <Link className={styles.heroCta} href="/screening">
@@ -48,8 +54,8 @@ export default function Home() {
         <footer className={styles.footer}>
           <p>筛选只回答「是否满足你明确给出的条件」，不做评分、排名、预测或买卖建议。</p>
           <p data-testid="home-data-scope">
-            当前仅支持 A 股。连接真实数据源时股票范围是 A 股全市场；
-            未连接时使用随项目附带的本地样本数据（仅少量标的），
+            当前筛选范围是{SCREENING_SCOPE_LABEL}，<strong>不含北交所</strong>。
+            未连接真实数据源时使用随项目附带的本地样本数据（仅少量标的），
             <strong>只用于体验功能，不能作为投资依据</strong>。
           </p>
         </footer>

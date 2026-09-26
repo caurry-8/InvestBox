@@ -5,10 +5,20 @@
  *
  * 显示在首页 / /screening 顶部：
  *
- * - A 股股票池：XXXX 只
+ * - 筛选范围：沪深 A 股（SSE + SZSE）XXXX 只
+ * - 库内标的：YYYYY 只（含北交所 ZZZ 只，不计入筛选）
  * - 数据日期：YYYY-MM-DD（最新交易日）
- * - 同步时间：YYYY-MM-DD HH:mm
- * - 状态：已更新 / 数据源异常 / 尚未同步
+ * - 同步时间：YYYY-MM-DD HH:MM
+ * - 状态：已更新 / 已更新（部分数据源异常）/ 数据底座未就绪 / 等待数据源
+ *
+ * 两条口径上的硬约束：
+ *
+ * 1. **股票池只数不能用 `/data/status` 的 `stock_count`**。那是数据库里的
+ *    标的**总数**（5568 只，含 346 只北交所），而当前筛选范围是沪深两市的
+ *    5222 只。展示口径见 `lib/screening-scope.ts`。
+ * 2. **状态由真实 data status 判定**，见 `lib/data-status.ts` 的
+ *    `pickDataStatusLabel` —— 已就绪时不会因为一条历史 `failed` 记录就报异常，
+ *    但也**不会把异常藏起来**（仍有失败类别时降为预警并点名）。
  *
  * 设计原则：
  * - **不阻塞渲染**。首屏即使还在请求中也直接展示骨架卡片，
@@ -21,6 +31,13 @@
 import type { DataStatusReport } from "@investbox/shared";
 import { useEffect, useState } from "react";
 
+import {
+  describeScope,
+  formatLastSynced,
+  pickDataStatusLabel,
+  type DataStatusTone,
+} from "@/lib/data-status";
+
 import styles from "./data-status-badge.module.css";
 
 const API_BASE_URL = process.env.NEXT_PUBLIC_API_BASE_URL ?? "http://localhost:4000";
@@ -29,6 +46,12 @@ type LoadState =
   | { kind: "loading" }
   | { kind: "ready"; report: DataStatusReport }
   | { kind: "error"; message: string };
+
+const TONE_CLASSES: Record<DataStatusTone, string> = {
+  ready: styles.badgeReady!,
+  pending: styles.badgePending!,
+  error: styles.badgeError!,
+};
 
 export function DataStatusBadge() {
   const [state, setState] = useState<LoadState>({ kind: "loading" });
@@ -87,17 +110,21 @@ export function DataStatusBadge() {
   }
 
   const { report } = state;
-  const statusLabel = pickStatusLabel(report);
+  const status = pickDataStatusLabel(report);
+  const scope = describeScope(report);
 
   return (
     <div
-      className={`${styles.badge} ${statusLabel.toneClass}`}
+      className={`${styles.badge} ${TONE_CLASSES[status.tone]}`}
       data-testid="data-status"
     >
       <span className={styles.label}>数据底座</span>
-      <span className={styles.row}>
-        A 股股票池：
-        <span className={styles.value}>{report.stock_count.toLocaleString()}</span> 只
+      <span className={styles.row} data-testid="data-status-scope">
+        筛选范围：
+        <span className={styles.value}>
+          {scope.label}（{scope.exchanges}）
+        </span>
+        <span className={styles.value}>{scope.stockCount}</span> 只
       </span>
       <span className={styles.row}>
         数据日期：
@@ -109,48 +136,23 @@ export function DataStatusBadge() {
       </span>
       <span className={styles.row}>
         状态：
-        <span className={styles.value}>{statusLabel.text}</span>
+        <span className={styles.value} data-testid="data-status-label">
+          {status.text}
+        </span>
       </span>
+      {scope.excludedCount ? (
+        <span className={styles.row}>
+          库内标的：
+          <span className={styles.value}>{report.stock_count.toLocaleString()}</span> 只（含北交所{" "}
+          {scope.excludedCount} 只，不计入筛选）
+        </span>
+      ) : null}
+      {status.issues.length > 0 ? (
+        <span className={styles.row} data-testid="data-status-issues">
+          说明：
+          <span className={styles.value}>{status.issues.join("；")}</span>
+        </span>
+      ) : null}
     </div>
   );
-}
-
-interface StatusBadge {
-  text: string;
-  toneClass: string;
-}
-
-/**
- * 把后端的多类同步状态聚合成一个对用户友好的整体状态。
- *
- * 优先级（从最差到最好）：
- *   1. 任何一类 failed  → 「数据源异常」
- *   2. 还没有任何 sync_state 行（数据库全新） → 「等待数据源」
- *   3. 全部 pending → 「等待数据源」
- *   4. 否则 → 「已更新」
- */
-function pickStatusLabel(report: DataStatusReport): StatusBadge {
-  if (report.sync_states.some((s) => s.sync_status === "failed")) {
-    return { text: "数据源异常", toneClass: styles.badgeError! };
-  }
-  if (
-    report.sync_states.length === 0 ||
-    report.sync_states.every((s) => s.sync_status === "pending")
-  ) {
-    return { text: "等待数据源", toneClass: styles.badgePending! };
-  }
-  return { text: "已更新", toneClass: styles.badgeReady! };
-}
-
-function formatLastSynced(report: DataStatusReport): string {
-  const latest = report.sync_states
-    .map((s) => s.last_synced_at)
-    .filter((t): t is string => !!t)
-    .sort()
-    .at(-1);
-  if (!latest) return "尚未同步";
-  // 把 "YYYY-MM-DDTHH:MM:SS" 截成 "YYYY-MM-DD HH:MM"
-  const datePart = latest.slice(0, 10);
-  const timePart = latest.slice(11, 16);
-  return `${datePart} ${timePart}`;
 }
