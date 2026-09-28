@@ -237,6 +237,146 @@ class TestSqliteQuoteProviderBatch:
         assert result == {"600519": [], "000858": []}
 
 
+class TestQuoteBatchConstructionIsEquivalent:
+    """批量路径里「行 → 对象」那一步的**逐位等价**（MA20 性能优化的一部分）。
+
+    全市场一次要构造几十万个 `DailyQuote`，所以批量路径绕开了
+    `dict` / `sqlite3.Row` 包装，改成**按列位置取值**、并从尾部往前构造
+    （落在 `days` 窗口外的行根本不构造）。这是纯性能改动，
+    结果必须与「先全量构造再截尾」一字不差 —— 这里把这条性质钉死。
+    """
+
+    @staticmethod
+    def _seed_rows(db: Database, ts_code: str, dates: tuple[str, ...]) -> None:
+        with db.connect() as conn:
+            _seed_stock(conn, ts_code)
+            DailyQuoteRepository(conn).upsert(
+                [
+                    {
+                        "ts_code": ts_code,
+                        "trade_date": d,
+                        "open": 100.0 + index,
+                        "high": 110.0 + index,
+                        "low": 95.0 + index,
+                        "close": 105.0 + index,
+                        "volume": 1000.0 + index,
+                        "amount": 900.0 + index,
+                        "pre_close": 99.0 + index,
+                    }
+                    for index, d in enumerate(dates)
+                ]
+            )
+
+    @staticmethod
+    def _date_series(count: int, *, start_day: int = 1) -> tuple[str, ...]:
+        return tuple(f"2026-08-{day:02d}" for day in range(start_day, start_day + count))
+
+    def test_positional_construction_matches_dict_construction(self, db: Database) -> None:
+        from app.datasource.quote_provider import apply_days_window
+        from app.datasource.sqlite.quote_provider import _to_quotes, _to_quotes_for_symbol
+
+        self._seed_rows(db, "600519.SH", self._date_series(30))
+
+        with db.connect() as conn:
+            repository = DailyQuoteRepository(conn)
+            dict_rows = repository.list_for_symbol("600519.SH")
+            tuple_rows = repository.list_rows_for_symbol("600519.SH")
+
+        for days in (None, 1, 2, 7, 30, 60):
+            expected = apply_days_window(_to_quotes(dict_rows), days)
+            actual = _to_quotes_for_symbol("600519.SH", tuple_rows, days)
+            assert actual == expected, days
+
+    def test_days_zero_is_empty_and_days_none_is_unbounded(self, db: Database) -> None:
+        from app.datasource.sqlite.quote_provider import _to_quotes_for_symbol
+
+        self._seed_rows(db, "600519.SH", self._date_series(5))
+
+        with db.connect() as conn:
+            tuple_rows = DailyQuoteRepository(conn).list_rows_for_symbol("600519.SH")
+
+        assert _to_quotes_for_symbol("600519.SH", tuple_rows, 0) == []
+        assert _to_quotes_for_symbol("600519.SH", tuple_rows, -3) == []
+        assert len(_to_quotes_for_symbol("600519.SH", tuple_rows, None)) == 5
+
+    def test_unparseable_rows_are_dropped_by_both_paths(self, db: Database) -> None:
+        """无法解析的行（收盘价越界）必须**同样**被丢弃，且不影响 `days` 计数。
+
+        这是尾部反序构造最容易出错的地方：丢弃一行之后要继续往前取，
+        而不是把窗口算少一格。
+        """
+        from app.datasource.quote_provider import apply_days_window
+        from app.datasource.sqlite.quote_provider import _to_quotes, _to_quotes_for_symbol
+
+        self._seed_rows(db, "600519.SH", self._date_series(6))
+        # 直接把一行的收盘价改成越界值，绕过 DailyQuote 的构造校验
+        with db.connect() as conn:
+            conn.execute(
+                "UPDATE daily_quotes SET close = 1.0, low = 999.0 "
+                "WHERE ts_code = '600519.SH' AND trade_date = '2026-08-03'"
+            )
+
+        with db.connect() as conn:
+            repository = DailyQuoteRepository(conn)
+            dict_rows = repository.list_for_symbol("600519.SH")
+            tuple_rows = repository.list_rows_for_symbol("600519.SH")
+
+        for days in (None, 2, 4, 5):
+            expected = apply_days_window(_to_quotes(dict_rows), days)
+            actual = _to_quotes_for_symbol("600519.SH", tuple_rows, days)
+            assert actual == expected, days
+        # 确认确实丢了一行，否则这个测试什么也没验证
+        assert len(_to_quotes(dict_rows)) == 5
+
+    def test_row_tuple_reader_does_not_leak_row_factory(self, db: Database) -> None:
+        """`query_all_tuples` 只在**游标**上关掉 `row_factory`，不能影响连接。"""
+        self._seed_rows(db, "600519.SH", self._date_series(3))
+
+        with db.connect() as conn:
+            tuples = conn.query_all_tuples(
+                "SELECT ts_code, trade_date FROM daily_quotes WHERE ts_code = ?",
+                ("600519.SH",),
+            )
+            assert all(isinstance(row, tuple) for row in tuples)
+            assert tuples[0][0] == "600519.SH"
+
+            # 同一个连接上的后续查询仍是 Row（可按列名取值）
+            row = conn.query_one("SELECT COUNT(*) AS n FROM daily_quotes")
+            assert row is not None
+            assert row["n"] == 3
+
+            # Repository 的字典路径也仍然正常
+            assert len(DailyQuoteRepository(conn).list_for_symbol("600519.SH")) == 3
+
+    def test_raw_tuple_read_matches_dict_read(self, db: Database) -> None:
+        """两种读取给出的行内容一致（列顺序是 `_QUOTE_COLUMNS` 的对外契约）。"""
+        from app.storage.repository import _QUOTE_COLUMNS
+
+        self._seed_rows(db, "600519.SH", self._date_series(4))
+
+        with db.connect() as conn:
+            repository = DailyQuoteRepository(conn)
+            dict_rows = repository.list_for_symbol("600519.SH")
+            tuple_rows = repository.list_rows_for_symbol("600519.SH")
+
+        # SQL 的列清单就是 _QUOTE_COLUMNS，字典路径按同一顺序打包
+        assert list(dict_rows[0]) == list(_QUOTE_COLUMNS)
+        assert [tuple(row.values()) for row in dict_rows] == [tuple(row) for row in tuple_rows]
+
+    def test_batch_construction_keeps_symbol_from_the_requested_ts_code(self, db: Database) -> None:
+        """`symbol` 取自查询用的 ts_code，与字典路径「从行里取 ts_code」等价。"""
+        from app.datasource.sqlite.quote_provider import _to_quotes_for_symbol
+
+        self._seed_rows(db, "000001.SZ", self._date_series(3))
+
+        with db.connect() as conn:
+            tuple_rows = DailyQuoteRepository(conn).list_rows_for_symbol("000001.SZ")
+
+        quotes = _to_quotes_for_symbol("000001.SZ", tuple_rows, None)
+
+        assert {quote.symbol for quote in quotes} == {"000001"}
+
+
 class TestSqliteFinancialProvider:
     def test_fetch_financials_returns_latest(self, db: Database) -> None:
         with db.connect() as conn:

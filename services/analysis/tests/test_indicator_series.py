@@ -25,6 +25,7 @@ from app.indicators.series import (
     last_defined,
     macd_histogram_series,
     simple_moving_average,
+    simple_moving_average_tail,
     trend_of,
     wilder_rsi,
 )
@@ -70,6 +71,74 @@ class TestSimpleMovingAverage:
         for window in (0, -1):
             with pytest.raises(ValueError, match="SMA 窗口"):
                 simple_moving_average([1.0, 2.0], window)
+
+
+class TestSimpleMovingAverageTail:
+    """SMA 尾部计算 —— 与「完整数列取尾」必须**逐位相同**。
+
+    这个函数只算数列末尾 `count` 个位置（筛选路径只读最后一个值与最后两个值），
+    它是一个**纯性能**改动：如果哪天它算出的数与完整版本有一个 bit 不同，
+    筛选结果就会变。这里用「与完整版本逐位相等」把这条性质钉死。
+    """
+
+    def test_matches_full_series_tail_bit_for_bit(self) -> None:
+        # 用一类不能精确表示的小数，确保比较的是真实的浮点结果而不是巧合
+        for length in (0, 1, 2, 5, 19, 20, 21, 60, 61, 120, 137):
+            values = [0.1 + index * 0.7 for index in range(length)]
+            for window in (2, 3, 20, 60):
+                full = simple_moving_average(values, window)
+                for count in (1, 2, 3):
+                    tail = simple_moving_average_tail(values, window, count)
+                    expected = full[-count:] if count <= len(full) else full
+                    assert tail == expected, (length, window, count)
+                    # 不是 approx：位模式必须完全一致
+                    assert [repr(v) for v in tail] == [repr(v) for v in expected]
+
+    def test_default_count_is_two(self) -> None:
+        values = [1.0, 2.0, 3.0, 4.0, 5.0]
+        assert simple_moving_average_tail(values, 2) == simple_moving_average(values, 2)[-2:]
+
+    def test_returns_at_most_count_positions(self) -> None:
+        values = [float(index) for index in range(10)]
+        assert len(simple_moving_average_tail(values, 3, 2)) == 2
+        # 输入比 count 还短时返回与输入等长
+        assert len(simple_moving_average_tail([1.0], 3, 2)) == 1
+        assert len(simple_moving_average_tail([], 3, 2)) == 0
+
+    def test_window_larger_than_input_is_all_none(self) -> None:
+        assert simple_moving_average_tail([1.0, 2.0], 20, 2) == [None, None]
+
+    def test_length_equal_to_window_only_last_position_has_value(self) -> None:
+        tail = simple_moving_average_tail([1.0, 2.0, 3.0], 3, 2)
+
+        assert tail[0] is None
+        assert tail[1] == pytest.approx(2.0)
+
+    def test_tail_feeds_last_defined_and_trend_like_the_full_series(self) -> None:
+        """筛选路径的真实用法：末尾 2 个值足以支撑 `last_defined` 与 `trend_of`。"""
+        values = [float(index) for index in range(30)]
+        full = simple_moving_average(values, 20)
+        tail = simple_moving_average_tail(values, 20)
+
+        assert last_defined(tail) == last_defined(full)
+        assert trend_of(tail) == trend_of(full)
+
+    def test_flat_series_stays_exactly_stable(self) -> None:
+        """与 `simple_moving_average` 同一精度纪律：不用滚动累加。"""
+        tail = simple_moving_average_tail([0.1] * 6, 3, 2)
+
+        assert tail[0] == tail[1]
+        assert trend_of(tail) == TrendState.STABLE
+
+    def test_rejects_non_positive_window(self) -> None:
+        for window in (0, -1):
+            with pytest.raises(ValueError, match="SMA 窗口"):
+                simple_moving_average_tail([1.0, 2.0], window)
+
+    def test_rejects_non_positive_count(self) -> None:
+        for count in (0, -1):
+            with pytest.raises(ValueError, match="SMA 尾部长度"):
+                simple_moving_average_tail([1.0, 2.0], 2, count)
 
 
 class TestExponentialMovingAverage:

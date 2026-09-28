@@ -39,6 +39,7 @@ import {
   screeningFlowReducer,
   UNIVERSE_LABELS,
   UNIVERSE_SHORT_LABELS,
+  SELECTABLE_UNIVERSES,
   type RunOutcome,
 } from "@/lib/screening-flow";
 import {
@@ -48,6 +49,8 @@ import {
   describeResultState,
   EXAMPLE_PROMPTS,
   insufficientStocks,
+  interpretationRowText,
+  interpretationValueText,
   logicHint,
   matchedTable,
   NO_DATA_TEXT,
@@ -109,6 +112,20 @@ export function ScreeningBuilder() {
    * 而且会禁用「重新筛选」，避免拿着旧值跑出和他的输入无关的结果。
    */
   const [valueDrafts, setValueDrafts] = useState<Record<string, string>>({});
+
+  /**
+   * 正在就地把数值改成输入框的那一行（`row.key`）；没有在编辑时为 null。
+   *
+   * 为什么不是「永远显示一个输入框」：输入框里的值是**表单状态**，
+   * 不属于页面的文本内容 —— 选中复制、读屏、任何按文本取值的检查都读不到它。
+   * 于是「涨跌幅 > 3%」在文本层面会变成「涨跌幅 > %」，一个孤零零的百分号
+   * 挂在操作符后面，看上去就像数值丢了。
+   *
+   * 所以默认按**纯文本**渲染「字段 操作符 数值+单位」，
+   * 只有用户真的要改这一行时（点它 / 键盘激活它）才在原位换成输入框。
+   * 编辑能力一点没少，只是不再让数值只活在输入框里。
+   */
+  const [editingKey, setEditingKey] = useState<string | null>(null);
 
   const editorRef = useRef<HTMLElement | null>(null);
   const resultRef = useRef<HTMLElement | null>(null);
@@ -215,6 +232,9 @@ export function ScreeningBuilder() {
     setEditorNotice(null);
     // 上一份规则上的输入草稿同理
     setValueDrafts({});
+    // 行标识就是叶子的 path（`conditions[0]`），换一份规则会**重名** ——
+    // 不在这里收起来的话，新解析出来的那一行会莫名其妙地直接处于编辑态
+    setEditingKey(null);
     dispatch({ type: "parse_started" });
 
     // 用 mock 词表还是真实 LLM 完全由服务端的 SCREENING_PARSER 决定，
@@ -543,9 +563,9 @@ export function ScreeningBuilder() {
               onChange={(event) => setUniverse(event.target.value)}
               aria-label="股票池"
             >
-              {Object.entries(UNIVERSE_LABELS).map(([name, label]) => (
+              {SELECTABLE_UNIVERSES.map((name) => (
                 <option key={name} value={name}>
-                  {label}
+                  {UNIVERSE_LABELS[name]}
                 </option>
               ))}
             </select>
@@ -683,34 +703,64 @@ export function ScreeningBuilder() {
                         <span>你说的是「{row.phrase}」</span>
 
                         {row.editable && row.path ? (
-                          /* 可编辑：直接在原地把数值改掉。改的是 activeRule 里那一个叶子 */
+                          /* 可编辑：默认是**纯文本**的「字段 操作符 数值+单位」，
+                             点它才在原位换成输入框（原因见 `editingKey` 的说明）。
+                             改的始终是 activeRule 里那一个叶子。 */
                           <span className={styles.interpretationEdit}>
                             <span aria-hidden="true">→</span>
-                            <span className={styles.interpretationField}>{row.fieldLabel}</span>
-                            <span className={styles.groupCardOp}>{row.operatorText}</span>
-                            <input
-                              className={`${styles.input} ${styles.assumptionInput} ${
-                                invalid ? styles.assumptionInputInvalid : ""
-                              }`}
-                              value={shown}
-                              inputMode="decimal"
-                              aria-label={`${row.fieldLabel} ${row.operatorText} 的数值`}
-                              data-testid={`screening-assumption-input-${row.path}`}
-                              onChange={(event) =>
-                                handleAssumptionChange(row.path!, row.key, event.target.value)
-                              }
-                              onBlur={(event) => handleAssumptionBlur(row.key, event.target.value)}
-                              onKeyDown={(event) => {
-                                if (event.key === "Enter") {
-                                  // 回车只是收尾输入 —— **不**触发筛选，
-                                  // 跑不跑由「重新筛选」决定
-                                  event.currentTarget.blur();
-                                }
-                              }}
-                            />
-                            {row.unit ? (
-                              <span className={styles.interpretationUnit}>{row.unit}</span>
-                            ) : null}
+                            {editingKey === row.key ? (
+                              <>
+                                <span className={styles.interpretationField}>{row.fieldLabel}</span>
+                                <span className={styles.groupCardOp}>{row.operatorText}</span>
+                                <span className={styles.interpretationValueToken}>
+                                  <input
+                                    className={`${styles.input} ${styles.assumptionInput} ${
+                                      invalid ? styles.assumptionInputInvalid : ""
+                                    }`}
+                                    value={shown}
+                                    inputMode="decimal"
+                                    autoFocus
+                                    aria-label={`${row.fieldLabel} ${row.operatorText} 的数值`}
+                                    data-testid={`screening-assumption-input-${row.path}`}
+                                    onChange={(event) =>
+                                      handleAssumptionChange(row.path!, row.key, event.target.value)
+                                    }
+                                    onBlur={(event) => {
+                                      handleAssumptionBlur(row.key, event.target.value);
+                                      setEditingKey(null);
+                                    }}
+                                    onKeyDown={(event) => {
+                                      if (event.key === "Enter") {
+                                        // 回车只是收尾输入 —— **不**触发筛选，
+                                        // 跑不跑由「重新筛选」决定
+                                        event.currentTarget.blur();
+                                      }
+                                      if (event.key === "Escape") {
+                                        setEditingKey(null);
+                                      }
+                                    }}
+                                  />
+                                  {row.unit ? (
+                                    <span className={styles.interpretationUnit}>{row.unit}</span>
+                                  ) : null}
+                                </span>
+                              </>
+                            ) : (
+                              <button
+                                type="button"
+                                className={styles.interpretationValue}
+                                onClick={() => setEditingKey(row.key)}
+                                aria-label={`修改「${interpretationRowText(row)}」，当前值 ${interpretationValueText(row)}`}
+                                title="点击修改这个数值"
+                                data-testid={`screening-assumption-value-${row.path}`}
+                              >
+                                <span className={styles.interpretationField}>{row.fieldLabel}</span>
+                                <span className={styles.groupCardOp}>{row.operatorText}</span>
+                                <span className={styles.interpretationValueText}>
+                                  {interpretationValueText(row)}
+                                </span>
+                              </button>
+                            )}
                           </span>
                         ) : (
                           <span>→ {row.appliedAsText}</span>

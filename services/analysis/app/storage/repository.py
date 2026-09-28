@@ -159,6 +159,22 @@ class StockTableRepository:
 
 # ====================================================================== Daily quote
 
+#: `daily_quotes` 的读取列**顺序**。批量读全市场时按位置取值
+#: （见 `SqliteQuoteProvider`），所以这里的顺序是一份对外契约，不要随意调整。
+_QUOTE_COLUMNS: tuple[str, ...] = (
+    "ts_code",
+    "trade_date",
+    "open",
+    "high",
+    "low",
+    "close",
+    "pre_close",
+    "volume",
+    "amount",
+)
+
+_QUOTE_SELECT = ", ".join(_QUOTE_COLUMNS)
+
 
 class DailyQuoteRepository:
     """`daily_quotes` 表。"""
@@ -240,10 +256,34 @@ class DailyQuoteRepository:
         limit: int | None = None,
     ) -> list[dict[str, Any]]:
         """按 ts_code 读一段行情，按 trade_date 升序。"""
-        sql = (
-            "SELECT ts_code, trade_date, open, high, low, close, "
-            "pre_close, volume, amount FROM daily_quotes WHERE ts_code = ?"
-        )
+        return [
+            dict(zip(_QUOTE_COLUMNS, row, strict=True))
+            for row in self.list_rows_for_symbol(
+                ts_code,
+                start_date=start_date,
+                end_date=end_date,
+                limit=limit,
+            )
+        ]
+
+    def list_rows_for_symbol(
+        self,
+        ts_code: str,
+        *,
+        start_date: str | None = None,
+        end_date: str | None = None,
+        limit: int | None = None,
+    ) -> list[tuple[object, ...]]:
+        """按 ts_code 读一段行情的**原始行**（元组），按 trade_date 升序。
+
+        与 `list_for_symbol` 是**同一条 SQL**，只是省掉 `Row`/`dict` 包装：
+        批量读全市场时那是几十万次对象构造与逐列取值，开销实打实
+        （实测沪深 5222 只：其中 `dict` 转换一项 ≈ 0.68 s）。
+
+        列顺序见模块级 `_QUOTE_COLUMNS` —— 按位置取值的调用方
+        （`SqliteQuoteProvider`）必须与它保持一致。
+        """
+        sql = f"SELECT {_QUOTE_SELECT} FROM daily_quotes WHERE ts_code = ?"
         params: list[object] = [ts_code]
         if start_date:
             sql += " AND trade_date >= ?"
@@ -254,8 +294,7 @@ class DailyQuoteRepository:
         sql += " ORDER BY trade_date"
         if limit is not None and limit > 0:
             sql += f" LIMIT {int(limit)}"
-        rows = self._conn.query_all(sql, tuple(params))
-        return [dict(row) for row in rows]
+        return self._conn.query_all_tuples(sql, tuple(params))
 
 
 # ====================================================================== Daily basic

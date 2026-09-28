@@ -70,6 +70,34 @@ export const UNIVERSE_SHORT_LABELS: Record<string, string> = {
   a_share: "沪深 A 股",
 };
 
+/**
+ * **只在开发 / 测试里用**的股票池，不出现在用户的股票池下拉框里。
+ *
+ * `mock` 读的是随项目附带的本地样本指标（`load_mock_universe`），
+ * 界面上会明说「这些指标是人工编造的测试数据」。把它摆在生产用户的
+ * 下拉框里有两个坏处：
+ *
+ * 1. 它是**唯一**还在宣传财务能力的股票池（`financial / valuation`），
+ *    而当前账号拿不到 `fina_indicator`、真实财务数据一行都没有 ——
+ *    让用户以为能按财务条件筛选，选下去只会得到编造的数据；
+ * 2. 它跟「当前真实的股票池是什么」是两回事，混在下拉框里会让人
+ *    把样本池的能力误当成真实数据的口径。
+ *
+ * `/screening/fields` 仍然会列出它（后端接口与测试照旧），
+ * 这里只控制**前端给不给用户选**。
+ */
+const DEVELOPER_ONLY_UNIVERSES: ReadonlySet<string> = new Set(["mock"]);
+
+/**
+ * 用户在下拉框里能选的股票池。
+ *
+ * 从 `UNIVERSE_LABELS` 派生而不是另写一份清单：以后新增股票池时
+ * 只要登记了展示名就会自动出现，不会因为漏改这里而"消失"。
+ */
+export const SELECTABLE_UNIVERSES: readonly string[] = Object.keys(UNIVERSE_LABELS).filter(
+  (name) => !DEVELOPER_ONLY_UNIVERSES.has(name),
+);
+
 /** 注入用的 fetch 签名，测试可以传一个只记录调用的假实现。 */
 export type FetchLike = (input: string, init?: RequestInit) => Promise<Response>;
 

@@ -14,6 +14,8 @@
  */
 
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import path from "node:path";
 import { describe, it } from "node:test";
 
 import type {
@@ -36,6 +38,8 @@ import {
   describeResultState,
   EXAMPLE_PROMPTS,
   insufficientStocks,
+  interpretationRowText,
+  interpretationValueText,
   logicHint,
   matchedTable,
   NO_DATA_TEXT,
@@ -1221,6 +1225,65 @@ describe("当日行情指标（涨跌幅 / 换手率 / 量比）", () => {
     assert.equal(rows[0].valueText, "1.5");
   });
 
+  it("数值与单位拼成**一个记号**：百分比字段读成 `3%`，不能只剩一个 `%`", () => {
+    const rows = assumptionEditorRows({
+      interpretations: [interpretation("涨跌幅超过 3%", "涨跌幅 > 3%")],
+      activeRule: MARKET_RULE,
+      originalRule: MARKET_RULE,
+      fields: MARKET_FIELDS,
+    });
+
+    assert.equal(interpretationValueText(rows[0]), "3%");
+    assert.equal(interpretationRowText(rows[0]), "涨跌幅 > 3%");
+  });
+
+  it("**回归**：非百分比字段不会被追加 %（市盈率是 `30倍`、量比没有单位）", () => {
+    // 曾经的展示把数字放进 <input>、把单位当兄弟节点单独渲染 ——
+    // 页面的文本内容里就只剩一个孤零零的 `%`（输入框的值不算文本），
+    // 看上去像是「涨跌幅 > %」。数值与单位必须一起构成文本。
+    const rule: ScreeningGroupNode = {
+      logic: "and",
+      conditions: [
+        { field: "pe", operator: "<", value: 30 },
+        { field: "volume_ratio", operator: ">", value: 2 },
+      ],
+    };
+    const rows = assumptionEditorRows({
+      interpretations: [
+        interpretation("市盈率低于 30 倍", "市盈率 < 30倍"),
+        interpretation("量比大于 2", "量比 > 2"),
+      ],
+      activeRule: rule,
+      originalRule: rule,
+      fields: MARKET_FIELDS,
+    });
+
+    assert.equal(interpretationValueText(rows[0]), "30倍");
+    assert.equal(interpretationRowText(rows[0]), "市盈率 < 30倍");
+    assert.equal(interpretationValueText(rows[1]), "2");
+    assert.equal(interpretationRowText(rows[1]), "量比 > 2");
+
+    // 单位来自字段注册表，不是"所有数值都补一个 %"
+    for (const row of rows) {
+      assert.doesNotMatch(interpretationValueText(row), /%/);
+    }
+  });
+
+  it("用户改过数值后，展示出来的文本同步变成新值", () => {
+    const next = replaceLeaf(MARKET_RULE, "conditions[0]", { value: 5 });
+    assert.ok(next);
+
+    const rows = assumptionEditorRows({
+      interpretations: [interpretation("涨跌幅超过 3%", "涨跌幅 > 3%")],
+      activeRule: next,
+      originalRule: MARKET_RULE,
+      fields: MARKET_FIELDS,
+    });
+
+    assert.equal(interpretationValueText(rows[0]), "5%");
+    assert.equal(interpretationRowText(rows[0]), "涨跌幅 > 5%");
+  });
+
   it("改过之后输入框显示新值，原始值仍然留着做对照", () => {
     const next = replaceLeaf(MARKET_RULE, "conditions[0]", { value: 5 });
     assert.ok(next);
@@ -1265,5 +1328,38 @@ describe("当日行情指标（涨跌幅 / 换手率 / 量比）", () => {
     assert.equal(rows[0].editable, true);
     assert.equal(rows[1].editable, false);
     assert.match(rows[1].reason ?? "", /或 \/ 非/);
+  });
+});
+
+describe("「可以直接改数值」区的渲染结构", () => {
+  /**
+   * 这一层用**源码结构**做断言，因为这条约束本身是渲染结构而不是数值口径：
+   * 「数值 + 单位」必须是页面上的文本，不能只活在 `<input>` 里。
+   *
+   * 为什么值得钉：`<input>` 的 `value` 不属于页面的文本内容 ——
+   * 选中复制、读屏、任何按文本取值的检查都读不到它。曾经把数字放进 84px 的
+   * 输入框、把 `%` 当兄弟节点单独渲染，于是「涨跌幅 > 3%」在文本层面变成
+   * 「涨跌幅 > %」，一个孤零零的百分号挂在操作符后面。
+   *
+   * 处理办法是「默认纯文本 + 点击才变输入框」，所以这里断言两件事：
+   * 默认渲染走的是文本记号，输入框只在编辑那一行时才出现。
+   */
+  const webRoot = path.resolve(import.meta.dirname, "..");
+  const source = readFileSync(path.join(webRoot, "components/screening-builder.tsx"), "utf8");
+
+  it("数值 + 单位以文本渲染（使用 interpretationValueText）", () => {
+    assert.match(source, /interpretationValueText\(row\)/);
+    assert.match(source, /styles\.interpretationValueText/);
+  });
+
+  it("输入框只在「正在编辑这一行」时才渲染", () => {
+    assert.match(source, /editingKey === row\.key/);
+    // 默认态是一个按钮（可聚焦、可键盘激活），点它才切换到输入框
+    assert.match(source, /styles\.interpretationValue\b/);
+    assert.match(source, /data-testid=\{`screening-assumption-value-\$\{row\.path\}`\}/);
+  });
+
+  it("编辑态里单位紧贴输入框（同一个记号，不是各自为政）", () => {
+    assert.match(source, /styles\.interpretationValueToken/);
   });
 });

@@ -369,6 +369,45 @@
   font-weight: 500;
 }
 
+/*
+ * 默认态的那一段「字段 操作符 数值+单位」。
+ *
+ * 它看起来就是正文文本（不带边框、背景），但**是真正的文本节点** ——
+ * 数值和单位都在里面，所以选中复制、读屏、以及任何按文本取值的检查
+ * 都能读到完整的「涨跌幅 > 3%」。
+ *
+ * 底线虚线只是提示「这里可以点开改」，点它会在原位换成输入框。
+ */
+.interpretationValue {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 0;
+  border: none;
+  background: none;
+  color: inherit;
+  font: inherit;
+  cursor: text;
+  border-bottom: 1px dashed color-mix(in srgb, currentColor 32%, transparent);
+}
+
+.interpretationValue:hover {
+  border-bottom-color: color-mix(in srgb, currentColor 65%, transparent);
+}
+
+.interpretationValue:focus-visible {
+  outline: 2px solid color-mix(in srgb, currentColor 45%, transparent);
+  outline-offset: 3px;
+  border-radius: 3px;
+}
+
+/* 数值 + 单位整体：数字与单位必须读起来是一个记号（`3%`），不能各自为政 */
+.interpretationValueText {
+  font-variant-numeric: tabular-nums;
+  font-weight: 500;
+  white-space: nowrap;
+}
+
 /* 数值输入框：窄、跟正文同高，不喧宾夺主 */
 .assumptionInput {
   width: 84px;
@@ -376,6 +415,33 @@
   font-size: 13.5px;
   font-variant-numeric: tabular-nums;
   text-align: right;
+}
+
+/*
+ * 编辑态：把「输入框 + 单位」拼成**一个**视觉上连续的方框，
+ * 否则会看到 `[    3]` 和 `%` 各占一块，百分号像是从别处飘过来的。
+ */
+.interpretationValueToken {
+  display: inline-flex;
+  align-items: center;
+  gap: 0;
+}
+
+.interpretationValueToken .assumptionInput {
+  padding-right: 4px;
+  border-right: none;
+  border-top-right-radius: 0;
+  border-bottom-right-radius: 0;
+}
+
+.interpretationValueToken .interpretationUnit {
+  padding: 4px 8px 4px 1px;
+  border: 1px solid color-mix(in srgb, currentColor 20%, transparent);
+  border-left: none;
+  border-top-right-radius: 8px;
+  border-bottom-right-radius: 8px;
+  opacity: 0.85;
+  font-variant-numeric: tabular-nums;
 }
 
 .assumptionInputInvalid {

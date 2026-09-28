@@ -619,6 +619,27 @@ export function assumptionEditorRows(options: AssumptionEditorOptions): Assumpti
   });
 }
 
+/**
+ * 一条解读行里「数值 + 单位」的展示文本。
+ *
+ * 数值和单位必须拼成**一个记号**：`3` 与 `%` 分开渲染时，页面上会出现
+ * 一个 84px 宽的输入框和一个孤零零的 `%`，文本层面更是只剩 `%`
+ * （输入框的值不属于页面的文本内容）。拼在一起之后
+ * 「涨跌幅 > 3%」在视觉、选中复制、读屏三种读法下都是完整的。
+ *
+ * 单位**只来自字段注册表**（`unit`），所以百分比字段带 `%`、
+ * 市盈率的 `倍` 原样带出、量比这种没有单位的就什么都不加 ——
+ * 不会出现「给所有数值都补一个 %」那种错。
+ */
+export function interpretationValueText(row: AssumptionEditorRow): string {
+  return `${row.valueText}${row.unit}`;
+}
+
+/** 一条解读行在默认（非编辑）状态下应当读成的整句话，例如 `涨跌幅 > 3%`。 */
+export function interpretationRowText(row: AssumptionEditorRow): string {
+  return `${row.fieldLabel} ${row.operatorText} ${interpretationValueText(row)}`.trim();
+}
+
 /** 唯一匹配上了，还要看这条条件本身适不适合「就地改一个数」。 */
 function readOnlyReason(
   leaf: LeafEntry,

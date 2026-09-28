@@ -41,7 +41,7 @@ from app.indicators.series import (
     exponential_moving_average,
     last_defined,
     macd_histogram_series,
-    simple_moving_average,
+    simple_moving_average_tail,
     trend_of,
     wilder_rsi,
 )
@@ -123,23 +123,30 @@ def _validate_bar(bar: DailyQuote) -> None:
     这里是**防御性校验**：`DailyQuote` 在构造时已经做过同样的检查，
     但技术指标不应该假设上游一定会用这个模型（也不该假设它没被绕过）。
     宁可多查一遍，也不要算出一个"看起来合理"的错误结果。
-    """
-    stamp = bar.trade_date.isoformat()
 
+    日期前缀通过 `_stamp` **惰性**取得：`isoformat()` 只在真的要报错时才算。
+    全市场一轮要校验 60 万根 K 线，为一条不会抛出的异常消息付出这个开销
+    并不值得（报错文案完全不变）。
+    """
     if bar.close <= 0:
-        raise IndicatorInputError(f"{stamp} 的收盘价必须大于 0，当前为 {bar.close}")
+        raise IndicatorInputError(f"{_stamp(bar)} 的收盘价必须大于 0，当前为 {bar.close}")
     if bar.high < max(bar.open, bar.close):
         raise IndicatorInputError(
-            f"{stamp} 的最高价 {bar.high} 小于开盘价与收盘价的最大值"
+            f"{_stamp(bar)} 的最高价 {bar.high} 小于开盘价与收盘价的最大值"
             f"（开盘 {bar.open}、收盘 {bar.close}）"
         )
     if bar.low > min(bar.open, bar.close):
         raise IndicatorInputError(
-            f"{stamp} 的最低价 {bar.low} 大于开盘价与收盘价的最小值"
+            f"{_stamp(bar)} 的最低价 {bar.low} 大于开盘价与收盘价的最小值"
             f"（开盘 {bar.open}、收盘 {bar.close}）"
         )
     if bar.volume < 0:
-        raise IndicatorInputError(f"{stamp} 的成交量不能为负，当前为 {bar.volume}")
+        raise IndicatorInputError(f"{_stamp(bar)} 的成交量不能为负，当前为 {bar.volume}")
+
+
+def _stamp(bar: DailyQuote) -> str:
+    """错误消息里的日期前缀，只在报错路径上求值。"""
+    return bar.trade_date.isoformat()
 
 
 # ---------------------------------------------------------------- 计算入口
@@ -155,9 +162,13 @@ def compute_technical_metrics(quotes: Sequence[DailyQuote]) -> TechnicalMetrics:
     closes = [bar.close for bar in bars]
     volumes = [bar.volume for bar in bars]
 
-    ma20_series = simple_moving_average(closes, MA20_PERIOD)
-    ma60_series = simple_moving_average(closes, MA60_PERIOD)
-    volume_ma_series = simple_moving_average(volumes, VOLUME_MA_PERIOD)
+    # 输出是**最新交易日上的快照**（标量），所以 SMA 只需要末尾两个位置：
+    # `last_defined` 读最后一个值、`trend_of` 读最后两个。结果与
+    # 「先算完整数列再取尾部」逐位相同（见 `simple_moving_average_tail`），
+    # 只是前面那些位置没有被算出来。
+    ma20_tail = simple_moving_average_tail(closes, MA20_PERIOD)
+    ma60_tail = simple_moving_average_tail(closes, MA60_PERIOD)
+    volume_ma_tail = simple_moving_average_tail(volumes, VOLUME_MA_PERIOD)
 
     macd_dif, macd_dea, macd_histogram, macd_signal = _compute_macd(closes)
     rsi_series = wilder_rsi(closes, RSI_PERIOD)
@@ -169,17 +180,17 @@ def compute_technical_metrics(quotes: Sequence[DailyQuote]) -> TechnicalMetrics:
         trade_date=latest.trade_date,
         bar_count=len(bars),
         price_basis=PriceBasis.RAW,
-        ma20=last_defined(ma20_series),
-        ma60=last_defined(ma60_series),
-        ma20_trend=trend_of(ma20_series),
-        ma60_trend=trend_of(ma60_series),
+        ma20=last_defined(ma20_tail),
+        ma60=last_defined(ma60_tail),
+        ma20_trend=trend_of(ma20_tail),
+        ma60_trend=trend_of(ma60_tail),
         macd=macd_histogram,
         macd_dif=macd_dif,
         macd_dea=macd_dea,
         macd_signal=macd_signal,
         rsi=last_defined(rsi_series),
         volume=latest.volume,
-        volume_ma20=last_defined(volume_ma_series),
+        volume_ma20=last_defined(volume_ma_tail),
     )
 
 

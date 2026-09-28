@@ -42,6 +42,7 @@ import {
   resultSummaryLines,
   runRule,
   screeningFlowReducer,
+  SELECTABLE_UNIVERSES,
   UNIVERSE_LABELS,
   UNIVERSE_SHORT_LABELS,
   type FetchLike,
@@ -559,6 +560,41 @@ describe("PARSE_MISS_MESSAGE", () => {
   it("给的是下一步怎么做，而不是一句「失败」", () => {
     assert.match(PARSE_MISS_MESSAGE, /更明确的说法/);
     assert.match(PARSE_MISS_MESSAGE, /ROE/);
+  });
+});
+
+describe("解析失败后的页面状态", () => {
+  /**
+   * 解析失败时，「股票池 / 能力」那一块**不能**出现一个跟当前真实股票池无关的状态。
+   *
+   * 曾经的坏状态：用户输入解析不出来，页面一边说「未识别出条件」，
+   * 一边在股票池区域显示「模拟指标（财务 / 估值，无行情）」——
+   * 那是随项目附带的人造样本池（界面上会明说"人工编造的测试数据"），
+   * 它既不是当前真实的 `a_share` 口径，也是全站唯一还在宣传财务能力的地方。
+   */
+  it("失败态是「未识别出条件」，手里没有可执行的规则", () => {
+    const state = apply(
+      initialFlowState,
+      { type: "text_changed", text: "今天天气不错" },
+      { type: "parse_succeeded", text: "今天天气不错", result: parseOk(null) },
+    );
+
+    assert.equal(flowStatusLabel(state), "未识别出条件");
+    assert.equal(state.parseResult?.recognized, false);
+    // 没有规则 → 既没有东西可确认，也不可能被误执行
+    assert.equal(state.activeRule, null);
+    assert.equal(canRun(state), false);
+    assert.equal(needsConfirmation(state), false);
+  });
+
+  it("**回归**：股票池下拉框里只有真实股票池，mock 不再出现", () => {
+    // mock 是人造样本池（唯一还在宣传财务能力），不给用户选，
+    // 失败态里也就不会再冒出「模拟指标（财务 / 估值，无行情）」。
+    assert.equal(SELECTABLE_UNIVERSES.includes("mock"), false);
+    assert.deepEqual(SELECTABLE_UNIVERSES, ["a_share"]);
+    for (const name of SELECTABLE_UNIVERSES) {
+      assert.doesNotMatch(UNIVERSE_LABELS[name] ?? "", /模拟指标/);
+    }
   });
 });
 
@@ -1182,10 +1218,29 @@ describe("resultSummaryLines", () => {
     // a_share 是生产股票池，后端 `/screening/fields` 给出的能力是
     // technical / market / valuation，不含 financial —— 121 积分拿不到
     // fina_indicator，写上「+ 财务」就会让用户以为能筛财务条件、实际被闸门拒掉。
-    //
-    // 注意 mock 故意保留「财务」字样：它的能力集合是合成出来的、真的包含
-    // financial（合成 ROE 等），文案与后端能力一致是这件事的唯一准则。
     assert.doesNotMatch(UNIVERSE_LABELS.a_share ?? "", /财务/);
+  });
+
+  it("mock 依然是「只给开发/测试用」的股票池，不出现在用户的下拉框里", () => {
+    // mock 是唯一还在宣传财务能力的股票池（financial / valuation），
+    // 但它是随项目附带的**人造样本**（界面上会明说"人工编造的测试数据"）。
+    // 摆在生产用户的下拉框里会让人以为能按财务条件筛真实股票 ——
+    // 选下去只会拿到编造的数据。文案与能力仍按后端如实登记，
+    // 只是不给用户选。
+    assert.match(UNIVERSE_LABELS.mock ?? "", /财务/);
+    assert.ok(!SELECTABLE_UNIVERSES.includes("mock"), "mock 不该出现在下拉框里");
+  });
+
+  it("用户可选的股票池就是生产股票池，且每个都有展示名", () => {
+    assert.deepEqual(SELECTABLE_UNIVERSES, ["a_share"]);
+    for (const name of SELECTABLE_UNIVERSES) {
+      assert.equal(typeof UNIVERSE_LABELS[name], "string", `${name} 缺展示名`);
+    }
+    // 从 UNIVERSE_LABELS 派生：新增股票池会自动出现，不用记得改两处
+    assert.equal(
+      SELECTABLE_UNIVERSES.length,
+      Object.keys(UNIVERSE_LABELS).filter((name) => name !== "mock").length,
+    );
   });
 
   it("每个已登记的股票池都有短展示名（新增股票池时两个映射都要补）", () => {

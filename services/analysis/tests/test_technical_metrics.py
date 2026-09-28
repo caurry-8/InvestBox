@@ -272,6 +272,31 @@ class TestMovingAverageBoundaries:
         disturbed[0] = disturbed[0] + 100.0
         assert compute_technical_metrics(make_quotes(disturbed)).ma20 == pytest.approx(baseline)
 
+    @pytest.mark.parametrize("count", [20, 21, 25, 60, 61, 100, 137])
+    def test_tail_only_computation_is_bit_identical_to_the_full_series(self, count: int) -> None:
+        """「只算 SMA 末尾」的优化必须与「先算完整数列再取尾」**逐位相同**。
+
+        输出是快照（最后一个值 + 趋势要的最后两个值），前面那些位置从来不会被读到；
+        但读到的必须是同一批数、同一套运算 —— 这里用 `repr` 比较浮点位模式，
+        **不**用 `approx`，否则优化引入的精度漂移会被悄悄放过。
+        """
+        from app.indicators.series import last_defined, simple_moving_average, trend_of
+
+        closes = zigzag_closes(count)
+        quotes = make_quotes(closes)
+        metrics = compute_technical_metrics(quotes)
+        volumes = [bar.volume for bar in prepare_quotes(quotes)]
+
+        expected_ma20 = simple_moving_average(closes, 20)
+        expected_ma60 = simple_moving_average(closes, 60)
+        expected_volume_ma = simple_moving_average(volumes, 20)
+
+        assert repr(metrics.ma20) == repr(last_defined(expected_ma20))
+        assert repr(metrics.ma60) == repr(last_defined(expected_ma60))
+        assert repr(metrics.volume_ma20) == repr(last_defined(expected_volume_ma))
+        assert metrics.ma20_trend == trend_of(expected_ma20)
+        assert metrics.ma60_trend == trend_of(expected_ma60)
+
 
 class TestMovingAverageTrend:
     """趋势三态：只看最新两个有效 MA，不做任何阈值判断。"""
