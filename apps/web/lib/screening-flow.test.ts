@@ -559,7 +559,17 @@ describe("flowStatusLabel", () => {
 describe("PARSE_MISS_MESSAGE", () => {
   it("给的是下一步怎么做，而不是一句「失败」", () => {
     assert.match(PARSE_MISS_MESSAGE, /更明确的说法/);
-    assert.match(PARSE_MISS_MESSAGE, /ROE/);
+    // 举例要用当前股票池真能执行的条件：a_share 只有 market / technical / valuation
+    assert.match(PARSE_MISS_MESSAGE, /涨幅大于 3%/);
+    assert.match(PARSE_MISS_MESSAGE, /换手率大于 5%/);
+  });
+
+  it("**回归**：举例不再推荐当前不支持的财务条件", () => {
+    // 曾经举的是「ROE 大于 15 且 PE 小于 30」。a_share 的能力里**没有**
+    // financial（121 积分拿不到 fina_indicator），用户照着打会在执行前
+    // 被能力闸门以 UNSUPPORTED_DATA_CAPABILITY 拒掉 ——
+    // 一条把用户直接引向失败的建议，比不给建议更糟。
+    assert.doesNotMatch(PARSE_MISS_MESSAGE, /ROE|净资产收益率|净利润|营业收入|营收|资产负债率|现金流/);
   });
 });
 
@@ -1369,7 +1379,13 @@ describe("runSource（结果用的是哪份规则）", () => {
  *    改的是 `activeRule`。两者一旦混在一起，页面就再也说不清「原值是多少」。
  */
 describe("直接改 AI 理解出的阈值", () => {
-  /** 页面上第一条示例（「找 ROE 高、估值合理的股票」）的真实结构。 */
+  /**
+   * 夹具用的嵌套规则（AND 套 OR）。
+   *
+   * 刻意保留这个形状：它同时带着「单层嵌套」与「或分组」两件事 ——
+   * 前者用来验展示会折叠、后者用来验「或 / 非 里的阈值不给就地改」。
+   * 与输入框下方的示例**没有关系**（解析器在这里是桩，句子本身不参与解析）。
+   */
   const NESTED_RULE: ScreeningGroupNode = {
     logic: "and",
     conditions: [

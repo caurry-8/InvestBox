@@ -436,9 +436,15 @@ export function flowStatusLabel(state: ScreeningFlowState): string {
   return STATUS_LABELS[state.status];
 }
 
-/** 解析完成但没识别出条件时的提示语。 */
+/**
+ * 解析完成但没识别出条件时的提示语。
+ *
+ * 举例**必须用当前股票池真正能执行的条件**（见 `EXAMPLE_PROMPTS` 的说明）：
+ * `a_share` 不含 financial，举「ROE 大于 15」这类例子会让用户照着打、
+ * 然后被执行前的能力闸门拒掉。
+ */
 export const PARSE_MISS_MESSAGE =
-  "没能从这句话里识别出可以执行的筛选条件。换一种更明确的说法试试，例如「ROE 大于 15 且 PE 小于 30」。";
+  "没能从这句话里识别出可以执行的筛选条件。换一种更明确的说法试试，例如「涨幅大于 3% 且换手率大于 5%」。";
 
 /* ------------------------------------------------------------------ 错误 */
 
@@ -454,7 +460,7 @@ export const PARSE_ERROR_TITLES: Record<string, string> = {
   LLM_EMPTY_RESPONSE: "模型没有返回任何内容，请重新描述一次。",
   LLM_INVALID_JSON: "模型返回的内容无法解析，请重新描述一次。",
   LLM_INVALID_SCHEMA: "模型返回的结构不符合要求，请重新描述一次。",
-  LLM_UNPARSABLE: "这句话里没有可以执行的筛选条件。试试「ROE 大于 15」这样的说法。",
+  LLM_UNPARSABLE: "这句话里没有可以执行的筛选条件。试试「量比大于 2」这样的说法。",
   VALIDATOR_ERROR: "解析出的条件没有通过校验，请调整描述里的字段或数值。",
   // 代理层的问题：Node API 连不上分析服务，或分析服务本身出错
   ANALYSIS_SERVICE_UNAVAILABLE: "解析服务暂时不可用，请稍后重试。",
@@ -484,7 +490,7 @@ export function describeParseError(code: string | null, message: string | null):
   if (title) return { title, detail: detail === title ? "" : detail };
   return {
     title: "没能理解这句话",
-    detail: detail || "请换一种更明确的说法，例如「ROE 大于 15 且 PE 小于 30」。",
+    detail: detail || "请换一种更明确的说法，例如「涨幅大于 3% 且换手率大于 5%」。",
   };
 }
 

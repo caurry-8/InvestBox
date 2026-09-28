@@ -250,9 +250,15 @@ class MockScreeningParser(ScreeningParser):
 
         if not conditions:
             warnings.append(
+                # 举例必须用**当前股票池真正能执行**的条件。`a_share` 的能力是
+                # market / technical / valuation，**不含 financial**：这里举
+                # 「ROE 大于 15」这类财务例子，用户照着打会被能力闸门拒掉 ——
+                # 一条把用户引向失败的建议比没有建议更糟。
+                # 这里只举 market 条件（涨跌幅 / 换手率 / 量比）：
+                # 它们既有解析别名，又能在全池上秒级跑完。
                 "没有从这句话里识别出可用的筛选条件。"
-                "可以试试更明确的说法，例如「ROE 大于 15 且 PE 小于 30」，"
-                "或使用「ROE 较高」「估值合理」这类已收录的表达。"
+                "可以试试更明确的说法，例如「涨幅大于 3% 且换手率大于 5%」"
+                "或「量比大于 2」。"
             )
             return ParseResult(
                 text=original,

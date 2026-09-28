@@ -222,7 +222,7 @@ export function ScreeningBuilder() {
         type: "parse_failed",
         text: flow.text,
         title: "请先描述你的筛选条件。",
-        detail: "例如：ROE 大于 15，PE 低于 30。",
+        detail: "例如：涨幅大于 3% 且换手率大于 5%。",
         code: null,
       });
       return;
@@ -527,7 +527,7 @@ export function ScreeningBuilder() {
           }}
           aria-label="自然语言筛选描述"
           rows={2}
-          placeholder="例如：ROE 大于 15，PE 低于 30"
+          placeholder="例如：涨幅大于 3% 且换手率大于 5%"
         />
 
         <div className={styles.examples} data-testid="screening-examples">

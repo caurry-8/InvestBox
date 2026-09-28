@@ -153,20 +153,39 @@ function runResult(overrides: Partial<ScreeningRunResult> = {}): ScreeningRunRes
 /* ============================================================ 输入示例 */
 
 describe("EXAMPLE_PROMPTS", () => {
-  it("给出 3 条示例，覆盖 嵌套假设 / 字面精确 / 跨分类 三种问法", () => {
+  it("给出 3 条示例，分别演示单条件 / 两条件 / 三条件", () => {
     assert.equal(EXAMPLE_PROMPTS.length, 3);
     for (const prompt of EXAMPLE_PROMPTS) {
       assert.ok(prompt.length > 0);
     }
-  });
-
-  it("示例里包含一条带默认假设的口语化问法，暗示可以用人话描述", () => {
-    // 「高」「合理」这类口语在默认假设下会被翻译成明确阈值并请用户确认
-    assert.ok(EXAMPLE_PROMPTS.some((prompt) => /高|合理/.test(prompt)));
-  });
-
-  it("示例里包含一条字面精确的数值问法", () => {
+    // 至少有一条是带数字的明确问法（另两条按同样口径写的也是数值条件）
     assert.ok(EXAMPLE_PROMPTS.some((prompt) => /\d/.test(prompt)));
+  });
+
+  it("**回归**：示例只用当前 a_share 真能执行的条件，不推荐财务字段", () => {
+    // 曾经的示例是「找 ROE 高、估值合理的股票」「ROE 大于 15，PE 低于 30」
+    // 「找高股息、低负债、现金流健康的公司」—— 全是财务 / 估值。
+    //
+    // a_share 的能力是 market / technical / valuation，**不含 financial**：
+    // 示例里出现 ROE / 净利润 这类财务字段，用户照着打会被能力闸门拒掉。
+    // 示例的作用是让人一次成功，不是展示「理论上支持什么」。
+    //
+    // 这里只守 financial（当前明确不支持的那一类）。估值字段虽然声明了能力，
+    // 但本地估值取数是逐只路径、全池一轮 9s 以上，实际跑不通，
+    // 所以示例里也不该出现 —— 一并挡掉。
+    const UNUSABLE = /ROE|净资产收益率|净利润|营业收入|营收|资产负债率|现金流|市盈率|市净率|股息|市值|PE|PB/;
+    for (const prompt of EXAMPLE_PROMPTS) {
+      assert.doesNotMatch(prompt, UNUSABLE, `示例不该用当前跑不通的条件：${prompt}`);
+    }
+  });
+
+  it("示例提到的字段都在当前解析器认得的 market 别名里", () => {
+    // mock 解析器的字段别名：涨跌幅 / 涨幅 -> change_pct、换手率 -> turnover_rate、
+    // 量比 -> volume_ratio。写别的词（尤其 MA / RSI 这类技术字段）解析不出来。
+    const MARKET_WORDS = /涨幅|换手率|量比/;
+    for (const prompt of EXAMPLE_PROMPTS) {
+      assert.match(prompt, MARKET_WORDS, prompt);
+    }
   });
 });
 
