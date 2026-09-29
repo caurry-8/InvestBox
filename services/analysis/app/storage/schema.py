@@ -24,7 +24,11 @@ from __future__ import annotations
 #: - v1：Real Data V1 底座初始 schema。
 #: - v2：`daily_quotes` 增加 `pct_chg`（涨跌幅）—— 按数据契约，
 #:   涨跌幅来自 `daily`，不是 `daily_basic`。**追加可空列，不删除、不重建数据。**
-SCHEMA_VERSION = 2
+#: - v3：`sync_state` 增加 `last_attempted_at` / `last_successful_sync_at` ——
+#:   把「最近一次**尝试**」与「最近一次**成功**」分开。此前只有一个
+#:   `last_synced_at`，且**失败也会写**，于是前端把一次失败的尝试显示成
+#:   「同步时间」，看起来像数据刚更新过。**同样只追加可空列。**
+SCHEMA_VERSION = 3
 
 #: 增量迁移：为已存在的表**追加可空列**（幂等）。
 #:
@@ -32,7 +36,27 @@ SCHEMA_VERSION = 2
 #: 只允许「追加可空列」这种向后兼容的变更 —— 旧行自动为 NULL，
 #: 表示「这一列当时还没有采集」，而不是 0。
 #: 每项为 `(表名, 列名, 列类型)`。
-COLUMN_MIGRATIONS: tuple[tuple[str, str, str], ...] = (("daily_quotes", "pct_chg", "REAL"),)
+COLUMN_MIGRATIONS: tuple[tuple[str, str, str], ...] = (
+    ("daily_quotes", "pct_chg", "REAL"),
+    ("sync_state", "last_attempted_at", "TEXT"),
+    ("sync_state", "last_successful_sync_at", "TEXT"),
+)
+
+#: 追加列之后要跑的**幂等**回填（每次 `initialize()` 都会执行，条件自带 guard）。
+#:
+#: 历史库里的 `last_synced_at` **是「最近一次尝试」**（含失败），所以：
+#:
+#: - `last_attempted_at` 直接继承它 —— 语义完全一致，是纯粹的改名补位；
+#: - `last_successful_sync_at` 只在 `sync_status = 'success'` 时继承它 ——
+#:   那一行的 `last_synced_at` 确实由一次成功的同步写下；`failed` 的行
+#:   继承不了，宁可留 NULL（= 「尚未成功同步」），也不拿失败时间冒充成功。
+COLUMN_BACKFILLS: tuple[str, ...] = (
+    "UPDATE sync_state SET last_attempted_at = last_synced_at "
+    "WHERE last_attempted_at IS NULL AND last_synced_at IS NOT NULL",
+    "UPDATE sync_state SET last_successful_sync_at = last_synced_at "
+    "WHERE last_successful_sync_at IS NULL "
+    "AND sync_status = 'success' AND last_synced_at IS NOT NULL",
+)
 
 #: 全量 DDL，按依赖顺序排列（外键虽然没启用，仍按逻辑顺序写，便于迁移）
 SCHEMA_DDL: tuple[str, ...] = (
@@ -49,6 +73,8 @@ SCHEMA_DDL: tuple[str, ...] = (
       data_type          TEXT PRIMARY KEY,
       latest_trade_date  TEXT,
       last_synced_at     TEXT,
+      last_attempted_at       TEXT,
+      last_successful_sync_at TEXT,
       sync_status        TEXT NOT NULL DEFAULT 'pending',
       records_synced     INTEGER NOT NULL DEFAULT 0,
       notes              TEXT

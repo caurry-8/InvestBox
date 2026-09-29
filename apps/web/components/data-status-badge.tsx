@@ -8,7 +8,7 @@
  * - 筛选范围：沪深 A 股（SSE + SZSE）XXXX 只
  * - 库内标的：YYYYY 只（含北交所 ZZZ 只，不计入筛选）
  * - 数据日期：YYYY-MM-DD（最新交易日）
- * - 同步时间：YYYY-MM-DD HH:MM
+ * - 最近成功同步：YYYY-MM-DD HH:MM（**已按用户本地时区换算**）
  * - 状态：已更新 / 已更新（部分数据源异常）/ 数据底座未就绪 / 等待数据源
  *
  * 两条口径上的硬约束：
@@ -18,7 +18,11 @@
  *    5222 只。展示口径见 `lib/screening-scope.ts`。
  * 2. **状态由真实 data status 判定**，见 `lib/data-status.ts` 的
  *    `pickDataStatusLabel` —— 已就绪时不会因为一条历史 `failed` 记录就报异常，
- *    但也**不会把异常藏起来**（仍有失败类别时降为预警并点名）。
+ *    也不会因为**当前能力不依赖**的数据源（`financial`）失败把整块行情标成异常。
+ *
+ * 关于「同步时间」：显示的是 `last_successful_sync_at`（**真正成功**的那次），
+ * 不是 `last_synced_at`（失败也写）—— 后者会让一次失败的尝试看起来像刚同步过。
+ * 库里的时间戳是 UTC，展示前必须按本地时区换算（见 `formatUtcToLocal`）。
  *
  * 设计原则：
  * - **不阻塞渲染**。首屏即使还在请求中也直接展示骨架卡片，
@@ -33,7 +37,7 @@ import { useEffect, useState } from "react";
 
 import {
   describeScope,
-  formatLastSynced,
+  formatLastSuccessfulSync,
   pickDataStatusLabel,
   type DataStatusTone,
 } from "@/lib/data-status";
@@ -131,8 +135,10 @@ export function DataStatusBadge() {
         <span className={styles.value}>{report.latest_trade_date ?? "尚未同步"}</span>
       </span>
       <span className={styles.row}>
-        同步时间：
-        <span className={styles.value}>{formatLastSynced(report)}</span>
+        最近成功同步：
+        <span className={styles.value} data-testid="data-status-last-successful">
+          {formatLastSuccessfulSync(report)}
+        </span>
       </span>
       <span className={styles.row}>
         状态：

@@ -13,6 +13,13 @@
   记 `throttled` 而不是 `failed`。
 - **当天数据未发布**：交易日已到但返回 0 行 → 记 `waiting_for_source`，
   连续水位停在昨天，**不伪造当天数据、不推进 latest_trade_date**。
+- **交易日历不可用时不放弃 daily**（本模块 2026-09-29 新增）：
+  `trade_cal` 只是一种辅助数据源，它挂掉不该让当日行情永远进不来。
+  拿不到日历时改走**自然日探测**（`fallback_candidate_dates`）：
+  只看「本地最新行情之后 → 今天」（最多 10 个自然日），逐日请求 `daily`，
+  由**返回值**决定真相 —— 有行就写（幂等），0 行就不写并**继续往后看**。
+  周末与节假日因为只会返回 0 行而天然被排除；全程没有任何
+  「今天是交易日」的假设，也没有任何手写日期。
 - **幂等**：写入用 `INSERT ... ON CONFLICT DO UPDATE`，重复同步同一日会覆盖。
 - **未来日期**：`> today` 的日期直接丢掉；Tushare 返回里的未来行被
   `assert_not_future` 拒收。
@@ -40,7 +47,6 @@ from app.storage.repository import (
 )
 from app.sync.base import (
     SyncOutcome,
-    SyncStatus,
     assert_not_future,
     next_day_iso,
     record_status_for,
@@ -49,10 +55,13 @@ from app.sync.base import (
 )
 from app.sync.datasource import TushareBulkClient, TushareBulkFetchError, fetch_with_retry
 from app.sync.date_loop import (
+    DEFAULT_FALLBACK_WINDOW_DAYS,
     TRADE_CAL_UNAVAILABLE_CODE,
     DateSyncRun,
     TradeCalendarUnavailable,
+    build_fallback_plan,
     build_plan,
+    fallback_candidate_dates,
     fetch_window_trade_dates,
 )
 
@@ -78,6 +87,7 @@ class DailyQuoteSync:
         *,
         bootstrap_lookback_days: int = DEFAULT_BOOTSTRAP_LOOKBACK_DAYS,
         max_dates_per_run: int = DEFAULT_MAX_DATES_PER_RUN,
+        fallback_window_days: int = DEFAULT_FALLBACK_WINDOW_DAYS,
         sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
         rate_limit_wait_seconds: float | None = None,
     ) -> None:
@@ -85,6 +95,7 @@ class DailyQuoteSync:
         self._bulk = bulk
         self._bootstrap_lookback_days = max(1, bootstrap_lookback_days)
         self._max_dates_per_run = max(0, max_dates_per_run)
+        self._fallback_window_days = max(1, fallback_window_days)
         self._sleep = sleep
         self._rate_limit_wait_seconds = rate_limit_wait_seconds
 
@@ -102,18 +113,9 @@ class DailyQuoteSync:
         try:
             window_dates = await fetch_window_trade_dates(self._bulk, start=start_iso, end=end_iso)
         except TradeCalendarUnavailable as error:
-            # 交易日历拿不到 → 本轮**一个 daily 请求都不发**。
-            # 早期实现会退化成「自然日 − 周末」，把法定节假日当交易日去请求。
-            return await asyncio.to_thread(
-                self._record_outcome,
-                started_at,
-                SyncStatus.FAILED,
-                0,
-                local_latest,
-                TRADE_CAL_UNAVAILABLE_CODE,
-                str(error),
-                f"交易日历不可用，本轮不猜交易日、不请求 daily：{error}",
-            )
+            # 交易日历拿不到 → 走**不依赖任何日历**的回退路径（见模块说明）。
+            return await self._sync_without_calendar(started_at, local_latest, error)
+
         present = await asyncio.to_thread(self._read_present_dates, start_iso)
 
         plan = build_plan(
@@ -138,7 +140,72 @@ class DailyQuoteSync:
                 f"窗口 {plan.start}..{plan.end} 内全部已同步，无需请求 Tushare。",
             )
 
-        for trade_date in plan.pending:
+        await self._fetch_pending(run)
+        return await self._finish(run, started_at)
+
+    # ------------------------------------------------------- 无日历回退
+
+    async def _sync_without_calendar(
+        self,
+        started_at: str,
+        local_latest: str | None,
+        calendar_error: BaseException,
+    ) -> SyncOutcome:
+        """`trade_cal` 不可用时的兜底：按自然日逐日探测 `daily`。
+
+        判据完全来自 `daily` 的**实际返回**：
+
+        - 返回有行 → 这一天确实开市且有数据 → 正常写入（幂等）；
+        - 返回 0 行 → 非交易日或尚未发布 → **不写**，且**继续检查后面的日期**
+          （周日没数据、周一有数据是常态，中间空一天绝不能中止）。
+
+        因此周末 / 法定节假日永远不会被写进 `daily_quotes`；
+        也**从不**用系统「今天」当交易日，更没有任何手写日期。
+        """
+        anchor = date.today()
+        candidates = fallback_candidate_dates(
+            local_latest=local_latest,
+            today=anchor,
+            window_days=self._fallback_window_days,
+        )
+        start_iso = candidates[0] if candidates else anchor.isoformat()
+        present = await asyncio.to_thread(self._read_present_dates, start_iso)
+
+        plan = build_fallback_plan(
+            candidates=candidates,
+            present=frozenset(present),
+            local_latest=local_latest,
+            today=anchor,
+            limit=self._max_dates_per_run,
+        )
+        run = DateSyncRun(plan=plan, fallback=True)
+        run.add_note(
+            f"交易日历不可用（{TRADE_CAL_UNAVAILABLE_CODE}：{calendar_error}），"
+            f"已回退为「按自然日逐日探测 daily」（候选 {plan.start}..{plan.end}，"
+            f"共 {len(plan.window_dates)} 天，仅当 daily 返回数据时才写入）"
+        )
+
+        if plan.is_up_to_date:
+            # 候选窗口内本地都已有数据 → 无需请求，直接收工
+            return await asyncio.to_thread(
+                self._record_outcome,
+                started_at,
+                "success",
+                0,
+                run.frontier(),
+                None,
+                None,
+                run.resolve().notes,
+            )
+
+        await self._fetch_pending(run)
+        return await self._finish(run, started_at)
+
+    # ---------------------------------------------------------- 逐日请求
+
+    async def _fetch_pending(self, run: DateSyncRun) -> None:
+        """按计划逐日请求 `daily` 并写入 —— 主路径与回退路径共用同一份循环。"""
+        for trade_date in run.plan.pending:
             try:
                 rows = await fetch_with_retry(
                     lambda td=trade_date: self._bulk.fetch_daily_quotes(trade_date=td),
@@ -152,7 +219,8 @@ class DailyQuoteSync:
                 continue
 
             if not rows:
-                # 交易日却没有数据 —— 只能是数据源还没发布，绝不当成「没这条股票」
+                # 没有数据 —— 主路径下是「交易日但尚未发布」，
+                # 回退路径下还可能是「非交易日」。两种情况都不写、也不中止。
                 run.record_not_published(trade_date)
                 continue
 
@@ -160,6 +228,8 @@ class DailyQuoteSync:
             inserted = await asyncio.to_thread(self._upsert, prepared)
             run.record_success(trade_date, inserted)
 
+    async def _finish(self, run: DateSyncRun, started_at: str) -> SyncOutcome:
+        """把累积器的结论落库并返回结果。"""
         resolution = run.resolve()
         return await asyncio.to_thread(
             self._record_outcome,

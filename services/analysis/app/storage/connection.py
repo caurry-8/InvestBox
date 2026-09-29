@@ -22,7 +22,12 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Final
 
-from app.storage.schema import COLUMN_MIGRATIONS, SCHEMA_DDL, SCHEMA_VERSION
+from app.storage.schema import (
+    COLUMN_BACKFILLS,
+    COLUMN_MIGRATIONS,
+    SCHEMA_DDL,
+    SCHEMA_VERSION,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -96,6 +101,19 @@ def _migrate_columns(connection: sqlite3.Connection) -> list[str]:
         connection.execute(f'ALTER TABLE "{table}" ADD COLUMN "{column}" {column_type}')
         applied.append(f"{table}.{column} {column_type}")
     return applied
+
+
+def _backfill_columns(connection: sqlite3.Connection) -> int:
+    """跑 `COLUMN_BACKFILLS` 里的幂等回填语句，返回受影响的行数合计。
+
+    每条语句自带 `WHERE ... IS NULL` 条件，所以重复执行是安全的
+    （已经填过的行不会被再改一次）。
+    """
+    changed = 0
+    for sql in COLUMN_BACKFILLS:
+        cursor = connection.execute(sql)
+        changed += cursor.rowcount if cursor.rowcount and cursor.rowcount > 0 else 0
+    return changed
 
 
 class DatabaseConnection:
@@ -233,6 +251,9 @@ class Database:
                     logger.info(
                         "SQLite schema 迁移：追加列 %s（%s）", ", ".join(applied), self._path
                     )
+                backfilled = _backfill_columns(seed)
+                if backfilled:
+                    logger.info("SQLite schema 迁移：回填 %d 行（%s）", backfilled, self._path)
 
                 # 写 schema_version（独立事务，避免被外层事务回滚）
                 seed.execute(

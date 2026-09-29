@@ -10,15 +10,20 @@
  *    - 一条同步记录都还没有，或全部 `pending` → 「等待数据源」（预警色，不是错误）
  *    - 其余情况 → 「数据底座未就绪」（错误色），并把 `reason` 带出来
  * 2. **底座已就绪**（`is_ready=true`）→ 正常。
- *    - 但若仍有 `failed` 的同步类别，**不隐藏**：降为预警色并在后缀点出是哪几类，
- *      例如「已更新（部分数据源异常）」。这样既不会把可用的底座说成坏的，
- *      也不会把异常状态永久藏起来。
+ *    - 若**当前能力依赖的**数据源里还有 `failed`，**不隐藏**：降为预警色并点名，
+ *      例如「已更新（部分数据源异常）」。
  *
- * 之所以要区分 1 和 2：`sync_states` 里的 `failed` 是**历史同步尝试**的记录，
- * 它不等于「现在没有数据」。真实例子 —— 2026-09-26 那轮 `daily_quote` 因为
- * `trade_cal` 1 次/分钟的限频而记了一次 `failed`，但行情其实早就同步齐全
- * （`is_ready=true`、`latest_trade_date=2026-09-24`）。只看 `failed` 就把整个
- * 底座标成「数据源异常」是误报。
+ * 两处容易做错的边界，都在这里被钉住：
+ *
+ * - **历史 `failed` 不等于「现在没有数据」**。2026-09-26 那轮 `daily_quote`
+ *   因为 `trade_cal` 限频记过一次 `failed`，但行情其实早就同步齐全
+ *   （`is_ready=true`、`latest_trade_date=2026-09-24`）。只看 `failed` 就把
+ *   整个底座标成「数据源异常」是误报。
+ * - **辅助数据源失败 ≠ 行情异常**。`financial` 不在当前 `a_share` 的能力集合里
+ *   （后端 `/screening/fields` 给的是 market / technical / valuation），
+ *   它的失败不代表**可用的筛选项**有问题，因此不进徽标 ——
+ *   它的完整状态仍然原样出现在 `/data/status` 的 `sync_states` 与
+ *   `python -m app.sync.cli status` 输出里，需要时随时可查。
  */
 
 import type { DataStatusReport } from "@investbox/shared";
@@ -58,6 +63,25 @@ const DATA_TYPE_LABELS: Record<string, string> = {
   financial: "财务",
 };
 
+/**
+ * 徽标会为之报警的同步类别 = **当前能力真正依赖的**那几类。
+ *
+ * 判定依据是后端 `/screening/fields` 暴露的能力与 `is_ready` 的口径：
+ * `universe` + `daily_quote` + `daily_basic` 是底座就绪条件，
+ * `valuation` / `technical` 是当前 `a_share` 声明并可执行的能力。
+ *
+ * `financial` 刻意不在里面：它既不是 `is_ready` 的条件，也不在 `a_share`
+ * 的能力集合里 —— 为一个「本来就不提供的能力」把整块行情标成异常，
+ * 只会制造误报（这正是本轮要修的）。
+ */
+const BADGE_RELEVANT_DATA_TYPES: ReadonlySet<string> = new Set([
+  "universe",
+  "daily_quote",
+  "daily_basic",
+  "valuation",
+  "technical",
+]);
+
 /** 单条问题摘要的最大长度，避免把整段技术报文塞进徽标。 */
 const ISSUE_EXCERPT = 72;
 
@@ -92,26 +116,92 @@ export function pickDataStatusLabel(report: StatusSignal): DataStatusLabel {
     };
   }
 
-  const failed = report.sync_states
-    .filter((state) => state.sync_status === "failed")
+  const faults = report.sync_states
+    .filter(
+      (state) =>
+        state.sync_status === "failed" && BADGE_RELEVANT_DATA_TYPES.has(state.data_type),
+    )
     .map(describeIssue);
-  if (failed.length === 0) {
+  if (faults.length === 0) {
     return { text: "已更新", tone: "ready", issues: [] };
   }
-  return { text: "已更新（部分数据源异常）", tone: "pending", issues: failed };
+  return { text: "已更新（部分数据源异常）", tone: "pending", issues: faults };
 }
 
-/** 最近一次同步时间，`YYYY-MM-DDTHH:MM:SS` → `YYYY-MM-DD HH:MM`。 */
-export function formatLastSynced(report: {
-  sync_states: ReadonlyArray<{ last_synced_at?: string | null }>;
-}): string {
+/** 从未成功同步过时的文案。 */
+export const NOT_SYNCED_TEXT = "尚未成功同步";
+
+/** 带时区标记的时间串（`Z` 或 `±HH:MM`）。 */
+const HAS_TIMEZONE = /(?:Z|[+-]\d{2}:?\d{2})$/;
+
+/**
+ * 把后端存的 **UTC** 时间串转成**用户本地时间**，输出 `YYYY-MM-DD HH:MM`。
+ *
+ * 为什么必须转换：后端统一用 `datetime.utcnow()`（见 `app.storage` 的约定），
+ * 存进库的是 `2026-09-26T13:59:09`（**北京时间其实是 21:59**）。
+ * 直接 `slice()` 截字符串会把它显示成 `13:59` —— 比真实时间早 8 小时。
+ *
+ * 约定：
+ *
+ * - 不带时区标记的一律**当作 UTC** 解析（后端就是这么写的）；
+ * - 已经带 `Z` / `±HH:MM` 的按原样解析，不再叠加偏移；
+ * - 解析不出来（空串 / 非法格式）→ `null`，由调用方决定怎么呈现；
+ * - `timeZone` 不传 = 用**运行环境（用户机器）的本地时区**；
+ *   显式传入则按该时区渲染（测试用，保证结果与 CI 的 TZ 无关）。
+ */
+export function formatUtcToLocal(
+  value: string | null | undefined,
+  options: { timeZone?: string } = {},
+): string | null {
+  if (!value) return null;
+  const text = value.trim();
+  if (!text) return null;
+
+  const parsed = new Date(HAS_TIMEZONE.test(text) ? text : `${text}Z`);
+  if (Number.isNaN(parsed.getTime())) return null;
+
+  const parts = new Intl.DateTimeFormat("en-CA", {
+    timeZone: options.timeZone,
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+    hourCycle: "h23",
+  }).formatToParts(parsed);
+  const pick = (type: Intl.DateTimeFormatPartTypes) =>
+    parts.find((part) => part.type === type)?.value ?? "";
+
+  const year = pick("year");
+  const month = pick("month");
+  const day = pick("day");
+  const hour = pick("hour");
+  const minute = pick("minute");
+  if (!year || !month || !day || !hour || !minute) return null;
+  return `${year}-${month}-${day} ${hour}:${minute}`;
+}
+
+/**
+ * 「最近成功同步」时间：取全部类别里**真正成功过**的那次，转成本地时间。
+ *
+ * 读的是 `last_successful_sync_at`，**不是** `last_synced_at` ——
+ * 后者连失败的尝试也写，用它会让一次失败的运行看起来像「刚同步过」。
+ * 从未成功过 → 「尚未成功同步」。
+ */
+export function formatLastSuccessfulSync(
+  report: {
+    sync_states: ReadonlyArray<{ last_successful_sync_at?: string | null }>;
+  },
+  options: { timeZone?: string } = {},
+): string {
+  // 都是同一格式的 UTC 串，字典序最大值就是时间最大值
   const latest = report.sync_states
-    .map((state) => state.last_synced_at)
+    .map((state) => state.last_successful_sync_at)
     .filter((value): value is string => !!value)
     .sort()
     .at(-1);
-  if (!latest) return "尚未同步";
-  return `${latest.slice(0, 10)} ${latest.slice(11, 16)}`.trim();
+  if (!latest) return NOT_SYNCED_TEXT;
+  return formatUtcToLocal(latest, options) ?? NOT_SYNCED_TEXT;
 }
 
 export interface ScopeSummary {

@@ -17,6 +17,7 @@ from app.storage.repository import (
     StockTableRepository,
     SyncRecordRepository,
     SyncStateRepository,
+    SyncStateRow,
     TechnicalRepository,
     ValuationRepository,
 )
@@ -48,22 +49,26 @@ class DataStatus:
         }
 
 
+def _state_dict(row: SyncStateRow) -> dict[str, Any]:
+    """`SyncStateRow` → 对外的 JSON 形状（前端契约，字段名与 `packages/shared` 对齐）。"""
+    return {
+        "data_type": row.data_type,
+        "latest_trade_date": row.latest_trade_date,
+        "last_synced_at": row.last_synced_at,
+        "last_attempted_at": row.last_attempted_at,
+        "last_successful_sync_at": row.last_successful_sync_at,
+        "sync_status": row.sync_status,
+        "records_synced": row.records_synced,
+        "notes": row.notes,
+    }
+
+
 def list_sync_states(database: Database) -> list[dict[str, Any]]:
     """每类数据的最新同步状态（list 输出，便于前端表格）。"""
     database.initialize()
     with database.connect() as conn:
         rows = SyncStateRepository(conn).list_all()
-    return [
-        {
-            "data_type": row.data_type,
-            "latest_trade_date": row.latest_trade_date,
-            "last_synced_at": row.last_synced_at,
-            "sync_status": row.sync_status,
-            "records_synced": row.records_synced,
-            "notes": row.notes,
-        }
-        for row in rows
-    ]
+    return [_state_dict(row) for row in rows]
 
 
 def build_data_status(database: Database) -> DataStatus:
@@ -84,17 +89,7 @@ def build_data_status(database: Database) -> DataStatus:
         candidates = [v for v in (latest_quotes, latest_basic) if v]
         latest_trade_date = max(candidates) if candidates else None
 
-        states = [
-            {
-                "data_type": row.data_type,
-                "latest_trade_date": row.latest_trade_date,
-                "last_synced_at": row.last_synced_at,
-                "sync_status": row.sync_status,
-                "records_synced": row.records_synced,
-                "notes": row.notes,
-            }
-            for row in SyncStateRepository(conn).list_all()
-        ]
+        states = [_state_dict(row) for row in SyncStateRepository(conn).list_all()]
         recent = [
             {
                 "id": rec.id,

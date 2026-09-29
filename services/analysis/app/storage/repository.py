@@ -645,18 +645,50 @@ class TechnicalRepository:
 
 @dataclass(frozen=True, slots=True)
 class SyncStateRow:
-    """`sync_state` 表的一行（read-only 视图）。"""
+    """`sync_state` 表的一行（read-only 视图）。
+
+    三个时间字段的语义（**别混用**）：
+
+    | 字段 | 含义 | 失败时写不写 |
+    | --- | --- | --- |
+    | `last_synced_at` | 最近一次同步**尝试**时间（历史遗留名，等价于 `last_attempted_at`） | 写 |
+    | `last_attempted_at` | 最近一次同步**尝试**时间 | 写 |
+    | `last_successful_sync_at` | 最近一次**真正成功**的同步时间 | **不写**（保留旧值） |
+
+    前端展示的「同步时间」必须读 `last_successful_sync_at` ——
+    读 `last_synced_at` 会把一次失败的尝试说成「刚同步过」。
+    """
 
     data_type: str
     latest_trade_date: str | None
     last_synced_at: str | None
+    last_attempted_at: str | None
+    last_successful_sync_at: str | None
     sync_status: str
     records_synced: int
     notes: str | None
 
 
+#: `sync_state` 的列清单（读路径与写路径共用，避免两处列顺序漂移）
+_SYNC_STATE_COLUMNS = (
+    "data_type, latest_trade_date, last_synced_at, "
+    "last_attempted_at, last_successful_sync_at, "
+    "sync_status, records_synced, notes"
+)
+
+
 class SyncStateRepository:
-    """`sync_state` 表：每类数据源的最新同步状态。"""
+    """`sync_state` 表：每类数据源的最新同步状态。
+
+    「尝试时间」与「成功时间」的语义**在这里集中维护**，调用方不需要（也不该）
+    自己判断 —— 十个 `sync_*` 模块都只提供 `last_synced_at` + `sync_status`：
+
+    - `last_attempted_at` 默认等于本次的 `last_synced_at`（每一次收尾都是一次尝试）；
+    - `last_successful_sync_at` 只在 `sync_status = 'success'` 时前移，
+      否则**保留旧值**（`NULL` 保持 `NULL`）。
+
+    这样「一次失败把成功时间冲掉」在类型层面就不可能发生。
+    """
 
     _VALID_STATUS = frozenset({"pending", "running", "success", "failed", "waiting_for_source"})
 
@@ -672,11 +704,19 @@ class SyncStateRepository:
             status = str(row.get("sync_status") or "pending").strip()
             if status not in self._VALID_STATUS:
                 raise ValueError(f"非法 sync_status：{status!r}")
+            synced_at = row.get("last_synced_at")
+            attempted_at = row.get("last_attempted_at") or synced_at
+            #: 只有成功的收尾才提供这个值；传 None 表示「不要动旧值」
+            successful_at = row.get("last_successful_sync_at")
+            if successful_at is None and status == "success":
+                successful_at = synced_at
             params.append(
                 (
                     data_type,
                     row.get("latest_trade_date"),
-                    row.get("last_synced_at"),
+                    synced_at,
+                    attempted_at,
+                    successful_at,
                     status,
                     int(row.get("records_synced") or 0),
                     row.get("notes"),
@@ -689,14 +729,20 @@ class SyncStateRepository:
             """
             INSERT INTO sync_state(
               data_type, latest_trade_date, last_synced_at,
+              last_attempted_at, last_successful_sync_at,
               sync_status, records_synced, notes
-            ) VALUES (?, ?, ?, ?, ?, ?)
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(data_type) DO UPDATE SET
-              latest_trade_date = excluded.latest_trade_date,
-              last_synced_at    = excluded.last_synced_at,
-              sync_status       = excluded.sync_status,
-              records_synced    = excluded.records_synced,
-              notes             = excluded.notes
+              latest_trade_date       = excluded.latest_trade_date,
+              last_synced_at          = excluded.last_synced_at,
+              last_attempted_at       = excluded.last_attempted_at,
+              -- 失败/等待的收尾传 NULL：保留上一次成功的时间，绝不用失败时间覆盖
+              last_successful_sync_at = COALESCE(
+                  excluded.last_successful_sync_at, sync_state.last_successful_sync_at
+              ),
+              sync_status             = excluded.sync_status,
+              records_synced          = excluded.records_synced,
+              notes                   = excluded.notes
             """,
             params,
         )
@@ -704,18 +750,14 @@ class SyncStateRepository:
 
     def get(self, data_type: str) -> SyncStateRow | None:
         row = self._conn.query_one(
-            "SELECT data_type, latest_trade_date, last_synced_at, "
-            "sync_status, records_synced, notes "
-            "FROM sync_state WHERE data_type = ?",
+            f"SELECT {_SYNC_STATE_COLUMNS} FROM sync_state WHERE data_type = ?",
             (data_type,),
         )
         return _to_sync_state(row) if row else None
 
     def list_all(self) -> list[SyncStateRow]:
         rows = self._conn.query_all(
-            "SELECT data_type, latest_trade_date, last_synced_at, "
-            "sync_status, records_synced, notes "
-            "FROM sync_state ORDER BY data_type"
+            f"SELECT {_SYNC_STATE_COLUMNS} FROM sync_state ORDER BY data_type"
         )
         return [_to_sync_state(row) for row in rows if row is not None]
 
@@ -725,6 +767,8 @@ def _to_sync_state(row: Any) -> SyncStateRow:
         data_type=str(row["data_type"]),
         latest_trade_date=row["latest_trade_date"],
         last_synced_at=row["last_synced_at"],
+        last_attempted_at=row["last_attempted_at"],
+        last_successful_sync_at=row["last_successful_sync_at"],
         sync_status=str(row["sync_status"]),
         records_synced=int(row["records_synced"] or 0),
         notes=row["notes"],

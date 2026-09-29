@@ -692,8 +692,17 @@ export interface DataSyncState {
   data_type: string;
   /** 该数据源的最新交易日（YYYY-MM-DD），可能为 null */
   latest_trade_date: string | null;
-  /** 最近一次同步时间（ISO 8601），可能为 null */
+  /**
+   * 最近一次同步**尝试**时间（UTC，ISO 8601），失败也会写 —— 历史遗留名。
+   *
+   * 展示「同步时间」**不要**用它（会把一次失败的尝试说成「刚同步过」），
+   * 用 `last_successful_sync_at`。保留这个字段只为兼容旧读取方。
+   */
   last_synced_at: string | null;
+  /** 最近一次同步**尝试**时间（UTC，ISO 8601），失败也写。 */
+  last_attempted_at: string | null;
+  /** 最近一次**真正成功**的同步时间（UTC，ISO 8601）；从未成功过则为 null。 */
+  last_successful_sync_at: string | null;
   sync_status: DataSyncStatus;
   records_synced: number;
   notes: string | null;

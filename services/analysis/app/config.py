@@ -131,6 +131,15 @@ class Settings(BaseSettings):
     #: 固定回看而不是「本地最新 + 1」，是为了让被限频打断留下的缺口能被补齐。
     sync_lookback_days: int = 200
 
+    #: `trade_cal` 不可用时，`daily` 回退探测的自然日上限。
+    #:
+    #: 交易日历只是**辅助**数据源（实测 1 次/分钟 ~ 1 次/小时，极不稳定）。
+    #: 它挂掉时改由「本地最新行情之后 → 今天」逐日请求 `daily`、由返回值
+    #: 决定哪一天真的是交易日 —— 而不是让当日行情永远进不来。
+    #: 10 天足够覆盖周末 + 小长假，且远在 `daily`（45 次/分钟）的配额之内。
+    #: 设为 0 或负数会被夹到 1。见 `app.sync.date_loop.fallback_candidate_dates`。
+    sync_fallback_window_days: int = 10
+
     #: 无权限的接口类型是否在**全链路同步**里跳过。
     #: 只影响 `bootstrap` / `sync`（不带 `--type`）；显式
     #: `sync --type=financial` 仍然会尝试（人为意图优先）。

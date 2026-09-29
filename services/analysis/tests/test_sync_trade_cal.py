@@ -6,10 +6,21 @@
    `访问接口(trade_cal)频率超限(1次/分钟)`）。节流器状态是**进程内**的，
    连续两次 `sync`（两个 CLI 进程）之间只隔几十秒时它完全不起作用 ——
    必须靠「撞限频后等待一个窗口再重试」兜住；
-2. 交易日历最终拿不到时**不得**回退到「自然日 − 周末」：那会把法定节假日
-   当成交易日去请求，既白耗配额，又让 `daily_quote` 被误标 `waiting_for_source`；
-3. 因此「哪些天是交易日」只能来自交易日历 —— 工作日里的法定休市日
-   永远进不了待同步列表。
+2. 交易日历最终拿不到时**不得**回退到「自然日 − 周末」—— 那只是**猜**，
+   会把法定节假日当成交易日去请求，并把 `daily_quote` 误标 `waiting_for_source`；
+3. 因此「哪些天是交易日」只能来自**真实数据**：要么交易日历，要么
+   `daily` 自己的返回（2026-09-29 新增的「自然日探测」回退路径）。
+
+第 3 条是这里最容易被误读的地方，展开说：
+
+- 「不猜交易日」这条硬约束**始终成立** —— 我们从不根据「是不是工作日」
+  假设某天开市；
+- 但「拿不到日历就什么都不做」会让当日行情**永远进不来**
+  （真实故障：09-27/28/29 三天没跑同步，库里停在 09-24；
+  而 `daily` 对 09-28 / 09-29 其实都能返回 5千+ 行）。
+- 所以现在的语义是：日历拿不到 → **逐日去问 `daily`** →
+  **有返回才算这一天有行情**。周末与节假日因为只会返回 0 行而天然被排除，
+  依旧没有任何「猜」的成分。细节见 `tests/test_sync_fallback.py`。
 """
 
 from __future__ import annotations
@@ -188,33 +199,116 @@ def _seed_quote(database: Database, trade_date: str) -> None:
 
 
 class TestDailyQuoteSyncWithoutCalendar:
-    def test_no_daily_request_when_calendar_is_unavailable(self, tmp_path: Path) -> None:
-        """日历拿不到时，`daily` 一个请求都不发 —— 绝不猜交易日。"""
+    """日历拿不到时的兜底语义：**不猜交易日，但也不放弃 daily**。"""
+
+    def test_no_fabricated_rows_when_daily_has_nothing(self, tmp_path: Path) -> None:
+        """日历不可用 + `daily` 对候选自然日全部返回 0 行。
+
+        此时既可能是非交易日、也可能是尚未发布 —— 无日历可依赖时这两种情形
+        本来就无法区分。**唯一正确的反应是：一行都不写**，
+        状态记 `waiting_for_source`（不是成功，也没有任何假数据）。
+        """
         clock = FakeClock()
         recorder = Recorder()
 
         def handler(request: httpx.Request) -> httpx.Response:
             payload = json.loads(request.content)
-            recorder.bump(str(payload.get("api_name")), payload.get("params"))
-            return _rate_limited()
+            api = str(payload.get("api_name"))
+            recorder.bump(api, payload.get("params"))
+            if api == "trade_cal":
+                return _rate_limited()
+            # daily：所有候选日都空
+            return _ok(["ts_code", "trade_date"], [])
 
         database = _database(tmp_path)
         bulk = _client(handler, clock)
 
-        outcome = asyncio.run(DailyQuoteSync(database, bulk, sleep=clock.sleep).sync())
+        outcome = asyncio.run(
+            DailyQuoteSync(database, bulk, bootstrap_lookback_days=30, sleep=clock.sleep).sync()
+        )
 
-        assert outcome.status == SyncStatus.FAILED
-        assert outcome.error_code == TRADE_CAL_UNAVAILABLE_CODE
+        # 不是成功，也没有任何写入
+        assert outcome.status == SyncStatus.WAITING_FOR_SOURCE
         assert outcome.records_count == 0
-        assert recorder.count("daily") == 0
-        # 不重试：小时级窗口内再打只会白等 + 白打一次请求
+        with database.connect() as conn:
+            assert DailyQuoteRepository(conn).count() == 0, "绝不能凭空造出任何一天的数据"
+        # 日历只尝试一次（小时级窗口内重试没有意义）
         assert recorder.count("trade_cal") == 1
-        assert "trade_cal" in (outcome.error_message or "")
-        assert "不猜交易日" in (outcome.notes or "")
+        assert "trade_cal" in (outcome.notes or "")
+        assert "自然日" in (outcome.notes or "")
+
+    def test_fallback_writes_only_days_daily_actually_returns(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """日历不可用时，真交易日仍然能进来；0 行的候选日一行都不写。"""
+        fixed_today = date(2026, 9, 29)
+
+        class _FixedDate(date):
+            @classmethod
+            def today(cls) -> date:
+                return fixed_today
+
+        monkeypatch.setattr("app.sync.sync_quotes.date", _FixedDate)
+
+        clock = FakeClock()
+        recorder = Recorder()
+        # 真实的 2026-09-25 是中秋休市、26/27 是周末 —— daily 只对 28/29 有数据
+        trading_days = {"20260928", "20260929"}
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            payload = json.loads(request.content)
+            api = str(payload.get("api_name"))
+            recorder.bump(api, payload.get("params"))
+            if api == "trade_cal":
+                return _rate_limited()
+            compact = str((payload.get("params") or {}).get("trade_date") or "")
+            if compact not in trading_days:
+                return _ok(["ts_code", "trade_date"], [])
+            return _ok(
+                [
+                    "ts_code",
+                    "trade_date",
+                    "open",
+                    "high",
+                    "low",
+                    "close",
+                    "pre_close",
+                    "vol",
+                    "amount",
+                ],
+                [["600519.SH", compact, 10.0, 11.0, 9.0, 10.5, 10.0, 1000.0, 10000.0]],
+            )
+
+        database = _database(tmp_path)
+        _seed_quote(database, "2026-09-24")
+        bulk = _client(handler, clock)
+
+        outcome = asyncio.run(
+            DailyQuoteSync(database, bulk, bootstrap_lookback_days=30, sleep=clock.sleep).sync()
+        )
+
+        assert outcome.status == SyncStatus.SUCCESS
+        assert outcome.records_count == 2
+        # 只有真交易日被写入
+        with database.connect() as conn:
+            days = {
+                str(row["trade_date"])
+                for row in conn.query_all("SELECT DISTINCT trade_date FROM daily_quotes")
+            }
+        assert days == {"2026-09-24", "2026-09-28", "2026-09-29"}
+        assert outcome.latest_trade_date == "2026-09-29"
+        # 只探测「本地最新之后 → 今天」这一小段自然日（09-25..09-29），不无限回溯
+        assert recorder.daily_dates == [
+            "20260925",
+            "20260926",
+            "20260927",
+            "20260928",
+            "20260929",
+        ]
 
 
 class TestHolidayIsNeverTreatedAsTradingDay:
-    """工作日里的法定休市日（例如 2026-09-25 中秋节）绝不被请求。"""
+    """工作日里的法定休市日（例如 2026-09-25 中秋节）绝不被写成交易日。"""
 
     def test_weekday_holiday_is_not_requested(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -277,14 +371,14 @@ class TestHolidayIsNeverTreatedAsTradingDay:
     def test_consecutive_syncs_do_not_degrade_to_a_weekday_calendar(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        """**验收场景复现**：连续两次 sync，第二次的 `trade_cal` 撞 40203 ——
+        """**验收场景复现**：连续两次 sync，第二次的 `trade_cal` 撞 40203。
 
-        旧实现会静默退化成「自然日 − 周末」，把 2026-09-25（中秋休市）当成
-        待同步日发出请求，并把 `daily_quote` 误标成 `waiting_for_source`。
-        现在第二次会**明确失败**（`TUSHARE_TRADE_CAL_UNAVAILABLE` + 原始报文），
-        而且**一个 `daily` 请求都不发** —— 休市日永远不会被请求。
+        旧实现会静默退化成「自然日 − 周末」，把 2026-09-25（中秋休市）
+        当成待同步日**并写入**。现在第二次会走「自然日探测」回退：
+        09-25 / 09-26 / 09-27 因为 `daily` 返回 0 行而**一行都不写**，
+        而真正开市的 09-28 照常同步进来 —— 既没有猜交易日，也没有丢数据。
         """
-        fixed_today = date(2026, 9, 26)
+        fixed_today = date(2026, 9, 28)
 
         class _FixedDate(date):
             @classmethod
@@ -294,6 +388,8 @@ class TestHolidayIsNeverTreatedAsTradingDay:
         monkeypatch.setattr("app.sync.sync_quotes.date", _FixedDate)
 
         calendar = [["20260923", 1], ["20260924", 1]]
+        #: 真实世界里有行情的那几天（09-25 中秋休市，26/27 周末）
+        trading_days = {"20260921", "20260922", "20260923", "20260924", "20260928"}
 
         def make_handler(recorder: Recorder, *, rate_limited: bool) -> object:
             def handler(request: httpx.Request) -> httpx.Response:
@@ -307,6 +403,8 @@ class TestHolidayIsNeverTreatedAsTradingDay:
                     return _ok(["cal_date", "is_open"], calendar)
                 if api == "daily":
                     compact = str((payload.get("params") or {}).get("trade_date") or "")
+                    if compact not in trading_days:
+                        return _ok(["ts_code", "trade_date"], [])  # 休市 / 周末
                     return _ok(
                         [
                             "ts_code",
@@ -336,7 +434,7 @@ class TestHolidayIsNeverTreatedAsTradingDay:
             DailyQuoteSync(database, bulk1, bootstrap_lookback_days=30, sleep=clock1.sleep).sync()
         )
 
-        # --- 第二次：日历撞限频 → 明确失败，绝不猜交易日
+        # --- 第二次：日历撞限频 → 回退为自然日探测
         clock2 = FakeClock()
         recorder2 = Recorder()
         bulk2 = _client(make_handler(recorder2, rate_limited=True), clock2)
@@ -347,16 +445,26 @@ class TestHolidayIsNeverTreatedAsTradingDay:
         assert first.status == SyncStatus.SUCCESS
         assert recorder1.daily_dates == ["20260923", "20260924"]
 
-        assert second.status == SyncStatus.FAILED
-        assert second.error_code == TRADE_CAL_UNAVAILABLE_CODE
-        assert recorder2.daily_dates == [], "日历不可用时一个 daily 请求都不能发"
-        assert recorder2.count("trade_cal") == 1, "小时级窗口内不重试"
-        assert clock2.slept == []
+        # 日历只尝试一次（`SINGLE_ATTEMPT`），daily 确实被请求了（本轮的核心修复）
+        assert recorder2.count("trade_cal") == 1
+        assert recorder2.count("daily") > 0, "日历不可用不该让 daily 完全停摆"
+        # 唯一出现的等待是 `daily` 自身的 45 次/分钟节流（60/45 ≈ 1.33s），
+        # 没有 60s 级别的「撞限频后等待一个窗口」—— 说明日历的 40203 没有被重试
+        assert all(wait < 5.0 for wait in clock2.slept), clock2.slept
 
-        # 两次都没有把 09-25（中秋休市）当交易日
-        for recorder in (recorder1, recorder2):
-            assert "20260925" not in recorder.daily_dates
-            assert all(day in {"20260923", "20260924"} for day in recorder.daily_dates)
-        assert first.latest_trade_date == "2026-09-24"
-        # 拿不到日历时水位保持不变，既不清空也不推进
-        assert second.latest_trade_date == "2026-09-24"
+        # 第二次把 09-28 补了进来，状态是 success（不是 failed）
+        assert second.status == SyncStatus.SUCCESS
+        assert second.latest_trade_date == "2026-09-28"
+
+        with database.connect() as conn:
+            written = {
+                str(row["trade_date"])
+                for row in conn.query_all("SELECT DISTINCT trade_date FROM daily_quotes")
+            }
+        # 两次运行都**没有**把 09-25（中秋休市）/ 09-26 / 09-27（周末）写成交易日
+        assert "2026-09-25" not in written
+        assert "2026-09-26" not in written
+        assert "2026-09-27" not in written
+        # 回退路径只负责「本地最新之后」那一段（09-25..09-28），
+        # 更早的历史缺口由 `trade_cal` 主路径的固定回看窗口负责 —— 这是有意的分工
+        assert written == {"2026-09-20", "2026-09-23", "2026-09-24", "2026-09-28"}

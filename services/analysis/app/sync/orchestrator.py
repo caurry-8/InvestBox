@@ -231,6 +231,7 @@ class SyncOrchestrator:
                 self.bulk_client,
                 bootstrap_lookback_days=settings.sync_lookback_days,
                 max_dates_per_run=settings.sync_daily_max_dates_per_run,
+                fallback_window_days=settings.sync_fallback_window_days,
                 sleep=self.sleep,
             ).sync
         if name == "daily_basic":
