@@ -37,15 +37,20 @@ import {
   DATA_STATUS_LABELS,
   describeResultState,
   EXAMPLE_PROMPTS,
+  formatMetricText,
   insufficientStocks,
   interpretationRowText,
   interpretationValueText,
   logicHint,
   matchedTable,
+  nextSort,
   NO_DATA_TEXT,
   resultNextStep,
   simplifyRule,
+  sortableColumnPaths,
+  sortResultTable,
   UNCATEGORIZED_LABEL,
+  type ResultTable,
 } from "./screening-view";
 
 /* ------------------------------------------------------------------ 夹具 */
@@ -488,9 +493,10 @@ describe("conditionGroups", () => {
 
 describe("buildResultTable", () => {
   it("列就是规则里的叶子条件，顺序即规则书写顺序", () => {
-    const table = buildResultTable([
-      stock("贵州茅台", "600519.SH", { passed: true, actuals: [18.2, 24.1, null] }),
-    ]);
+    const table = buildResultTable(
+      [stock("贵州茅台", "600519.SH", { passed: true, actuals: [18.2, 24.1, null] })],
+      FIELDS,
+    );
 
     // 后端的 `ROE >= 15%` 在这里被统一成 `≥`：
     // 表头必须和上面「AI 理解的筛选条件」用同一套写法
@@ -504,27 +510,43 @@ describe("buildResultTable", () => {
     );
   });
 
-  it("单元格里是后端算出的实际值 + 是否通过，前端不重算", () => {
-    const table = buildResultTable([
-      stock("贵州茅台", "600519.SH", { passed: true, actuals: [18.2, 24.1, null] }),
-    ]);
+  it("单元格里是格式化后的实际值 + 是否通过，前端不重算", () => {
+    const table = buildResultTable(
+      [stock("贵州茅台", "600519.SH", { passed: true, actuals: [18.2, 24.1, null] })],
+      FIELDS,
+    );
 
     const [row] = table.rows;
     assert.equal(row.name, "贵州茅台");
+    // 2 位小数 + 字段自己的单位（roe → %、pe → 倍、ma20 → 元）
     assert.deepEqual(
       row.cells.map((cell) => [cell.text, cell.passed]),
       [
-        ["18.2", true],
-        ["24.1", true],
+        ["18.20%", true],
+        ["24.10倍", true],
         [NO_DATA_TEXT, true],
       ],
     );
   });
 
+  it("单元格保留后端原始值，供排序使用（不是格式化后的文本）", () => {
+    const table = buildResultTable(
+      [stock("贵州茅台", "600519.SH", { passed: true, actuals: [18.234, 24.1, null] })],
+      FIELDS,
+    );
+
+    const [row] = table.rows;
+    // 展示被格式化成 2 位，但 value 仍是原始数 —— 否则排序会变成按字符串比
+    assert.equal(row.cells[0].text, "18.23%");
+    assert.equal(row.cells[0].value, 18.234);
+    assert.equal(row.cells[2].value, null);
+  });
+
   it("actual 为 null 时是「无数据」且标记 missing，不是 0", () => {
-    const table = buildResultTable([
-      stock("某公司", "000001.SZ", { passed: false, actuals: [null, null, null] }),
-    ]);
+    const table = buildResultTable(
+      [stock("某公司", "000001.SZ", { passed: false, actuals: [null, null, null] })],
+      FIELDS,
+    );
 
     for (const cell of table.rows[0].cells) {
       assert.equal(cell.text, NO_DATA_TEXT);
@@ -539,19 +561,23 @@ describe("buildResultTable", () => {
   it("passed 直接取自后端，不由前端根据单元格重算", () => {
     // 单元格全通过，但后端说这只没入选
     // （真实场景：规则里带 NOT 或 OR 分支时，叶子全绿也可能整体不成立）
-    const table = buildResultTable([
-      stock("某公司", "600001.SH", { passed: false, cellPassed: true, actuals: [20, 10, 5] }),
-    ]);
+    const table = buildResultTable(
+      [stock("某公司", "600001.SH", { passed: false, cellPassed: true, actuals: [20, 10, 5] })],
+      FIELDS,
+    );
 
     assert.equal(table.rows[0].passed, false);
     assert.ok(table.rows[0].cells.every((cell) => cell.passed));
   });
 
   it("多只标的共用同一组列", () => {
-    const table = buildResultTable([
-      stock("贵州茅台", "600519.SH", { passed: true, actuals: [18.2, 24.1, 10] }),
-      stock("五粮液", "000858.SZ", { passed: true, actuals: [16.4, 18.3, 11] }),
-    ]);
+    const table = buildResultTable(
+      [
+        stock("贵州茅台", "600519.SH", { passed: true, actuals: [18.2, 24.1, 10] }),
+        stock("五粮液", "000858.SZ", { passed: true, actuals: [16.4, 18.3, 11] }),
+      ],
+      FIELDS,
+    );
 
     assert.equal(table.columns.length, 3);
     assert.equal(table.rows.length, 2);
@@ -574,20 +600,23 @@ describe("buildResultTable", () => {
       ],
     };
 
-    const table = buildResultTable([
-      stock("完整", "600519.SH", { passed: true, actuals: [18.2, 24.1, 10] }),
-      partial,
-    ]);
+    const table = buildResultTable(
+      [
+        stock("完整", "600519.SH", { passed: true, actuals: [18.2, 24.1, 10] }),
+        partial,
+      ],
+      FIELDS,
+    );
 
     const row = table.rows[1];
-    assert.equal(row.cells[0].text, "18");
+    assert.equal(row.cells[0].text, "18.00%");
     assert.equal(row.cells[1].text, NO_DATA_TEXT);
     assert.equal(row.cells[1].passed, false);
     assert.equal(row.cells[1].missing, true);
   });
 
   it("空列表给出空表而不是崩掉", () => {
-    const table = buildResultTable([]);
+    const table = buildResultTable([], FIELDS);
     assert.deepEqual(table.columns, []);
     assert.deepEqual(table.rows, []);
   });
@@ -601,10 +630,271 @@ describe("buildResultTable", () => {
         ],
         failed_stocks: [stock("五粮液", "000858.SZ", { passed: false, actuals: [1, 2, 3] })],
       }),
+      FIELDS,
     );
 
     assert.equal(table.rows.length, 1);
     assert.equal(table.rows[0].name, "贵州茅台");
+  });
+});
+
+/* ============================================================ 数值展示格式 */
+
+describe("formatMetricText", () => {
+  it("百分比字段：保留 2 位小数并带上字段声明的 %", () => {
+    assert.equal(formatMetricText(7.6019, "%"), "7.60%");
+    assert.equal(formatMetricText(35.0013, "%"), "35.00%");
+    assert.equal(formatMetricText(-2.3456, "%"), "-2.35%");
+  });
+
+  it("压掉浮点尾巴：13.120500000000002 → 13.12", () => {
+    assert.equal(formatMetricText(13.120500000000002, ""), "13.12");
+  });
+
+  it("整数与短小数也补齐 2 位，列里数位对齐", () => {
+    assert.equal(formatMetricText(2.3, ""), "2.30");
+    assert.equal(formatMetricText(2.301, ""), "2.30");
+    assert.equal(formatMetricText(3, "%"), "3.00%");
+    assert.equal(formatMetricText(0, "%"), "0.00%");
+  });
+
+  it("单位只来自字段声明：没有单位就什么都不加，不会硬塞一个 %", () => {
+    // 量比没有单位
+    assert.equal(formatMetricText(2.301, ""), "2.30");
+    // 市盈率是「倍」
+    assert.equal(formatMetricText(24.1, "倍"), "24.10倍");
+    // MA 是「元」
+    assert.equal(formatMetricText(12.345, "元"), "12.35元");
+  });
+
+  it("null / undefined / NaN / Infinity 一律落到「无数据」，不泄漏到界面", () => {
+    assert.equal(formatMetricText(null, "%"), NO_DATA_TEXT);
+    assert.equal(formatMetricText(undefined, "%"), NO_DATA_TEXT);
+    assert.equal(formatMetricText(Number.NaN, "%"), NO_DATA_TEXT);
+    assert.equal(formatMetricText(Number.POSITIVE_INFINITY, "%"), NO_DATA_TEXT);
+    assert.equal(formatMetricText(Number.NEGATIVE_INFINITY, "%"), NO_DATA_TEXT);
+  });
+
+  it("字符串取值（趋势 / 交叉事件）沿用既有枚举文案，不追加单位", () => {
+    assert.equal(formatMetricText("rising", "%"), formatActual("rising"));
+    assert.equal(formatMetricText("none", "元"), formatActual("none"));
+    // 未知字符串原样带出，不静默变成「无数据」
+    assert.equal(formatMetricText("something_else", "%"), "something_else");
+  });
+
+  it("**回归**：展示被四舍五入，但条件判断用的仍是后端原始值", () => {
+    // 2.9996 与 3.0004 都显示成 3.00%，但一个是「不满足 > 3」、一个是「满足」——
+    // 说明比较走的是原始 numeric value，不是这个格式化后的字符串
+    const below = stock("差一点", "600001.SH", {
+      passed: false,
+      cellPassed: false,
+      actuals: [2.9996, 3.0004, 1],
+    });
+    const above = stock("刚够", "600002.SH", {
+      passed: true,
+      cellPassed: true,
+      actuals: [3.0004, 2.9996, 1],
+    });
+
+    const table = buildResultTable([below, above], FIELDS);
+
+    assert.equal(table.rows[0].cells[0].text, "3.00%");
+    assert.equal(table.rows[1].cells[0].text, "3.00%");
+    assert.equal(table.rows[0].cells[0].passed, false);
+    assert.equal(table.rows[1].cells[0].passed, true);
+    // 原始值原样留着
+    assert.equal(table.rows[0].cells[0].value, 2.9996);
+  });
+});
+
+/* ============================================================ 结果表排序 */
+
+/** 三只标的，第一列数值 3 / 1 / 2（第三只的第一列缺失）。 */
+function tableForSort(): ResultTable {
+  return buildResultTable(
+    [
+      stock("甲", "600001.SH", { passed: true, actuals: [3, 1, 9] }),
+      stock("乙", "600002.SH", { passed: true, actuals: [1, 3, 8] }),
+      stock("丙", "600003.SH", { passed: true, actuals: [2, 2, 7] }),
+      stock("丁", "600004.SH", { passed: true, actuals: [null, null, null] }),
+    ],
+    FIELDS,
+  );
+}
+
+describe("nextSort", () => {
+  it("点同一列：高→低 → 低→高 → 恢复默认", () => {
+    const path = "$[0]";
+
+    const first = nextSort(null, path);
+    assert.deepEqual(first, { path, direction: "desc" });
+
+    const second = nextSort(first, path);
+    assert.deepEqual(second, { path, direction: "asc" });
+
+    assert.equal(nextSort(second, path), null);
+    // 再点一次又从头开始
+    assert.deepEqual(nextSort(null, path), { path, direction: "desc" });
+  });
+
+  it("换一列从「高→低」重新开始，不继承上一列的方向", () => {
+    const current = nextSort(nextSort(null, "$[0]"), "$[0]"); // $[0] 升序
+    assert.deepEqual(current, { path: "$[0]", direction: "asc" });
+
+    assert.deepEqual(nextSort(current, "$[1]"), { path: "$[1]", direction: "desc" });
+  });
+});
+
+describe("sortResultTable", () => {
+  const column = "$[0]";
+
+  it("第一次是「高→低」，再次是「低→高」", () => {
+    const table = tableForSort();
+
+    const desc = sortResultTable(table, { path: column, direction: "desc" });
+    assert.deepEqual(
+      desc.rows.map((row) => row.name),
+      ["甲", "丙", "乙", "丁"],
+    );
+
+    const asc = sortResultTable(table, { path: column, direction: "asc" });
+    assert.deepEqual(
+      asc.rows.map((row) => row.name),
+      ["乙", "丙", "甲", "丁"],
+    );
+
+    // 取消排序 → 回到后端给的默认顺序
+    assert.deepEqual(
+      sortResultTable(table, null).rows.map((row) => row.name),
+      ["甲", "乙", "丙", "丁"],
+    );
+  });
+
+  it("缺失值恒定排在最后，与方向无关（它既不是最大也不是最小）", () => {
+    const table = tableForSort();
+
+    for (const direction of ["desc", "asc"] as const) {
+      const sorted = sortResultTable(table, { path: column, direction });
+      assert.equal(sorted.rows.at(-1)?.name, "丁", direction);
+    }
+  });
+
+  it("相等时保留后端给的相对顺序（稳定排序）", () => {
+    const table = buildResultTable(
+      [
+        stock("甲", "600001.SH", { passed: true, actuals: [2, 1, 1] }),
+        stock("乙", "600002.SH", { passed: true, actuals: [2, 2, 2] }),
+        stock("丙", "600003.SH", { passed: true, actuals: [2, 3, 3] }),
+      ],
+      FIELDS,
+    );
+
+    const sorted = sortResultTable(table, { path: column, direction: "desc" });
+    assert.deepEqual(
+      sorted.rows.map((row) => row.name),
+      ["甲", "乙", "丙"],
+    );
+  });
+
+  it("只重排行，不改行数、不改任何判断、不改列", () => {
+    const table = tableForSort();
+    const before = table.rows.map((row) => [row.ts_code, row.passed, row.cells.map((c) => c.passed)]);
+
+    const sorted = sortResultTable(table, { path: column, direction: "desc" });
+
+    assert.equal(sorted.rows.length, table.rows.length);
+    assert.deepEqual(sorted.columns, table.columns);
+    const after = sorted.rows
+      .map((row) => [row.ts_code, row.passed, row.cells.map((c) => c.passed)])
+      .sort((left, right) => String(left[0]).localeCompare(String(right[0])));
+    assert.deepEqual(after, [...before].sort((l, r) => String(l[0]).localeCompare(String(r[0]))));
+  });
+
+  it("按原始数值排，不是按格式化后的字符串排", () => {
+    // 文本是 "9.00%" / "10.00%"：按字符串比会得到 10 < 9，按数值比才对
+    const table = buildResultTable(
+      [
+        stock("小", "600001.SH", { passed: true, actuals: [9, 1, 1] }),
+        stock("大", "600002.SH", { passed: true, actuals: [10, 2, 2] }),
+      ],
+      FIELDS,
+    );
+
+    const sorted = sortResultTable(table, { path: column, direction: "desc" });
+    assert.deepEqual(
+      sorted.rows.map((row) => row.name),
+      ["大", "小"],
+    );
+  });
+
+  it("列已经不在表里时原样返回默认顺序", () => {
+    const table = tableForSort();
+    const sorted = sortResultTable(table, { path: "$[99]", direction: "desc" });
+    assert.deepEqual(
+      sorted.rows.map((row) => row.name),
+      ["甲", "乙", "丙", "丁"],
+    );
+  });
+
+  it("不改动传入的表（返回新对象）", () => {
+    const table = tableForSort();
+    const original = table.rows.map((row) => row.name);
+
+    sortResultTable(table, { path: column, direction: "desc" });
+
+    assert.deepEqual(
+      table.rows.map((row) => row.name),
+      original,
+    );
+  });
+});
+
+describe("sortableColumnPaths", () => {
+  /** 第三列是状态列（趋势，`actual` 是字符串）—— 用来验证它排不了。 */
+  function withTrend(
+    name: string,
+    tsCode: string,
+    actuals: (number | string | null)[],
+  ): ScreeningStockEvaluation {
+    const base = stock(name, tsCode, { passed: true, actuals: [null, null, null] });
+    return {
+      ...base,
+      conditions: [
+        { path: "$[0]", field: "roe", label: "ROE >= 15%", operator: ">=", expected: 15, actual: actuals[0], passed: true },
+        { path: "$[1]", field: "pe", label: "PE < 30倍", operator: "<", expected: 30, actual: actuals[1], passed: true },
+        { path: "$[2]", field: "ma20_trend", label: "MA20 趋势 = 上升", operator: "=", expected: "rising", actual: actuals[2], passed: true },
+      ],
+    };
+  }
+
+  it("拿到过数值的列可排；状态 / 枚举列不可排", () => {
+    const table = buildResultTable(
+      [withTrend("甲", "600001.SH", [3, 1, "rising"]), withTrend("乙", "600002.SH", [null, null, "none"])],
+      FIELDS,
+    );
+
+    const sortable = sortableColumnPaths(table);
+
+    assert.ok(sortable.has("$[0]"));
+    assert.ok(sortable.has("$[1]"));
+    // 第三列只有字符串取值（趋势），排不了
+    assert.ok(!sortable.has("$[2]"));
+  });
+
+  it("一整列都没有数值时也不可排", () => {
+    const table = buildResultTable(
+      [stock("甲", "600001.SH", { passed: true, actuals: [null, 1, 9] })],
+      FIELDS,
+    );
+
+    const sortable = sortableColumnPaths(table);
+
+    assert.ok(!sortable.has("$[0]"));
+    assert.ok(sortable.has("$[1]"));
+  });
+
+  it("空表的可排集合是空的", () => {
+    assert.equal(sortableColumnPaths(buildResultTable([], FIELDS)).size, 0);
   });
 });
 

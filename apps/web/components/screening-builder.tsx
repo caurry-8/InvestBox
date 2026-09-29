@@ -53,9 +53,13 @@ import {
   interpretationValueText,
   logicHint,
   matchedTable,
+  nextSort,
   NO_DATA_TEXT,
   resultNextStep,
   simplifyRule,
+  sortableColumnPaths,
+  sortResultTable,
+  type ResultSort,
 } from "@/lib/screening-view";
 
 import styles from "./screening-builder.module.css";
@@ -469,9 +473,47 @@ export function ScreeningBuilder() {
   });
   const editedCount = assumptionRows.filter((row) => row.edited).length;
 
-  const table = useMemo(() => (result ? matchedTable(result) : null), [result]);
+  const table = useMemo(() => (result ? matchedTable(result, fields) : null), [result, fields]);
   const resultState = useMemo(() => (result ? describeResultState(result) : null), [result]);
   const insufficient = useMemo(() => (result ? insufficientStocks(result) : []), [result]);
+
+  /**
+   * 结果表的排序状态。`null` = 后端返回的默认顺序。
+   *
+   * 排序**只作用于已经拿到手的那批命中结果** —— 不重新请求、不重跑筛选、
+   * 不改任何条件判断，也不改命中数量。
+   *
+   * 状态里连「它属于哪一份结果」一起记：换了一份结果，排序就自动失效，
+   * 而不必用 effect 把它 setState 回 null —— 那样既多一轮渲染，
+   * 又把「effect 与结果到达的先后」变成一个容易写错的时序问题。
+   */
+  const [sortState, setSortState] = useState<{
+    forResult: ScreeningRunResult | null;
+    sort: ResultSort | null;
+  }>({ forResult: null, sort: null });
+
+  const resultSort = sortState.forResult === result ? sortState.sort : null;
+
+  const sortablePaths = useMemo(
+    () => (table ? sortableColumnPaths(table) : new Set<string>()),
+    [table],
+  );
+
+  const sortedTable = useMemo(
+    () => (table ? sortResultTable(table, resultSort) : null),
+    [table, resultSort],
+  );
+
+  /** 点表头：高→低 → 低→高 → 恢复默认（规则在 `nextSort` 里，可单测）。 */
+  const handleSort = useCallback(
+    (path: string) => {
+      setSortState((current) => ({
+        forResult: result,
+        sort: nextSort(current.forResult === result ? current.sort : null, path),
+      }));
+    },
+    [result],
+  );
 
   /** 「逻辑关系」那句话的后半句（含子分组时不能只说顶层逻辑） */
   const logicNote = useMemo(() => logicHint(description), [description]);
@@ -948,7 +990,7 @@ export function ScreeningBuilder() {
             </p>
           ) : null}
 
-          {table.rows.length > 0 ? (
+          {sortedTable && sortedTable.rows.length > 0 ? (
             <>
               <h3 className={styles.sectionLabel}>命中股票</h3>
               <div className={styles.tableWrap}>
@@ -956,16 +998,52 @@ export function ScreeningBuilder() {
                   <thead>
                     <tr>
                       <th className={styles.stockColumn}>股票</th>
-                      {table.columns.map((column) => (
-                        <th key={column.path} className={styles.valueColumn}>
-                          {column.label}
-                        </th>
-                      ))}
+                      {sortedTable.columns.map((column) => {
+                        // 只有拿到过有限数值的列才可排序；状态 / 枚举列不给点
+                        const sortable = sortablePaths.has(column.path);
+                        const active =
+                          resultSort?.path === column.path ? resultSort.direction : null;
+
+                        return (
+                          <th
+                            key={column.path}
+                            className={`${styles.valueColumn} ${
+                              active ? styles.sortHeaderActive : ""
+                            }`}
+                            aria-sort={
+                              active === "desc"
+                                ? "descending"
+                                : active === "asc"
+                                  ? "ascending"
+                                  : "none"
+                            }
+                          >
+                            {sortable ? (
+                              <button
+                                type="button"
+                                className={`${styles.sortButton} ${
+                                  active ? styles.sortButtonActive : ""
+                                }`}
+                                onClick={() => handleSort(column.path)}
+                                title={`按「${column.label}」排序：高→低 → 低→高 → 恢复默认顺序`}
+                                data-testid={`screening-sort-${column.path}`}
+                              >
+                                <span>{column.label}</span>
+                                <span className={styles.sortMark} aria-hidden="true">
+                                  {active === "desc" ? "↓" : active === "asc" ? "↑" : "↕"}
+                                </span>
+                              </button>
+                            ) : (
+                              <span className={styles.sortStatic}>{column.label}</span>
+                            )}
+                          </th>
+                        );
+                      })}
                       <th className={styles.verdictColumn}>结果</th>
                     </tr>
                   </thead>
                   <tbody>
-                    {table.rows.map((row) => (
+                    {sortedTable.rows.map((row) => (
                       <tr key={row.ts_code}>
                         <td className={styles.stockColumn}>
                           <span className={styles.stockName}>{row.name}</span>
@@ -973,7 +1051,7 @@ export function ScreeningBuilder() {
                         </td>
                         {row.cells.map((cell, index) => (
                           <td
-                            key={table.columns[index].path}
+                            key={sortedTable.columns[index].path}
                             className={`${styles.valueColumn} ${
                               cell.missing
                                 ? styles.cellMissing
@@ -1005,23 +1083,32 @@ export function ScreeningBuilder() {
               <p className={styles.tableLegend}>
                 表头就是筛选条件（与上方「AI 理解的筛选条件」一一对应），
                 单元格是系统算出的实际值。{`${NO_DATA_TEXT} 表示该标的没有这个值，缺失部分按不满足处理。`}
+                {sortablePaths.size > 0
+                  ? "点带 ↕ 的表头可按该列排序：高→低 → 低→高 → 恢复默认顺序；排序只重排已筛出的这些股票，不改变命中数量。"
+                  : ""}
               </p>
             </>
           ) : null}
 
           {result.rule_statistics.length > 0 ? (
             <>
-              <h3 className={styles.sectionLabel}>每条条件的通过情况</h3>
+              <h3 className={styles.sectionLabel}>各条件独立通过情况</h3>
               <ul className={styles.statistics}>
                 {result.rule_statistics.map((stat) => (
                   <li key={stat.path} className={styles.statRow}>
                     <span>{displayConditionLabel(stat.label)}</span>
                     <span className={styles.statCounts}>
-                      通过 {stat.passed_count} / 不通过 {stat.failed_count}
+                      {/* 分母是该条件**自己能算**的标的数（passed + failed），
+                          不是最终命中数 —— 用「单独满足 X / Y」说清这一点 */}
+                      单独满足 {stat.passed_count} / {stat.passed_count + stat.failed_count}
                     </span>
                   </li>
                 ))}
               </ul>
+              <p className={styles.note} data-testid="screening-statistics-note">
+                以上为各条件<strong>分别单独</strong>应用于可计算股票后的统计；
+                最终结果按全部条件同时满足计算。
+              </p>
             </>
           ) : null}
 

@@ -726,6 +726,60 @@
   font-variant-numeric: tabular-nums;
 }
 
+/*
+ * 可排序表头。
+ *
+ * 做成按钮是为了**键盘可达**（Tab 能聚焦、Enter 能触发），不是为了把它画成一颗按钮——
+ * 观感上仍然是表头文字，只多一个很轻的方向记号。
+ */
+.sortButton {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 0;
+  border: none;
+  background: none;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+
+.sortButton:hover {
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+.sortButton:focus-visible {
+  outline: 2px solid color-mix(in srgb, currentColor 45%, transparent);
+  outline-offset: 2px;
+  border-radius: 3px;
+}
+
+/* 方向记号：未排序时是两个方向的淡提示，排好后只留一个箭头 */
+.sortMark {
+  font-size: 11px;
+  opacity: 0.7;
+}
+
+.sortButtonActive .sortMark {
+  opacity: 1;
+}
+
+/* 排不了的列（状态 / 枚举）：保持旧观感，不给任何可点的暗示 */
+.sortStatic {
+  white-space: nowrap;
+}
+
+/*
+ * 当前排序列的表头。
+ *
+ * `.table th` 把整行表头压到 0.6 透明度，只有这一列提回不透明，
+ * 用户才能一眼扫到「现在按哪一列排的」。
+ */
+.table th.sortHeaderActive {
+  opacity: 1;
+}
+
 .cellValue {
   margin-right: 6px;
 }

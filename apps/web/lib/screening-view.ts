@@ -200,6 +200,40 @@ export function logicHint(described: RuleDescription | null): string {
 /** 缺失数值的统一文案。与 `formatActual(null)` 必须是同一个字符串。 */
 export const NO_DATA_TEXT = "无数据";
 
+/**
+ * 指标展示统一保留的小数位。
+ *
+ * 2 位是「够用且不吵」的折中：压掉 `13.120500000000002` 这种浮点尾巴，
+ * 又不会像整数那样把 7.6019 和 7.3998 显示成同一个数。
+ */
+export const METRIC_DECIMALS = 2;
+
+/**
+ * 把指标取值渲染成给用户看的文本：**固定小数位 + 字段声明的单位**。
+ *
+ * ⚠️ 这里**只**影响展示。条件是否满足用的始终是后端算出的 `passed`
+ * 与原始 `actual`，前端不重算、也不拿这个字符串去做任何比较 ——
+ * 所以不存在「显示 3.00 但实际是 2.9996 就被判通过」这种事。
+ *
+ * 单位只从字段注册表来（`unit`），不在这里猜：涨跌幅 / 换手率声明了 `%`，
+ * 量比没有单位就什么都不加，市盈率是 `倍` —— 于是不会出现
+ * 「给所有数值都补一个 %」那种错。
+ *
+ * 边界：`null` / `undefined` / `NaN` / `Infinity` 一律落到「无数据」。
+ * 绝不让 `NaN` 或 `Infinity` 泄漏到界面上 —— 它既不是数字、也不该被读成 0。
+ *
+ * 字符串取值（趋势、MACD 交叉事件这类枚举）沿用既有口径，**不追加单位**。
+ */
+export function formatMetricText(
+  value: number | string | null | undefined,
+  unit = "",
+): string {
+  if (typeof value === "number") {
+    return Number.isFinite(value) ? `${value.toFixed(METRIC_DECIMALS)}${unit}` : NO_DATA_TEXT;
+  }
+  return formatActual(value ?? null);
+}
+
 export interface ResultColumn {
   /** 条件在规则树里的路径，用作 React key */
   path: string;
@@ -210,6 +244,13 @@ export interface ResultColumn {
 
 export interface ResultCell {
   text: string;
+  /**
+   * 后端算出的**原始**取值，原样留着。
+   *
+   * 展示层排序按它比较 —— 绝不能用 `text`（那是格式化后、带单位的字符串），
+   * 否则「按数值大小排」会变成「按字典序排」。
+   */
+  value: number | string | null;
   passed: boolean;
   /** 该标的没有这个值（数据缺失 / 指标因 K 线不足无值） */
   missing: boolean;
@@ -250,7 +291,11 @@ function columnsOf(stocks: ScreeningStockEvaluation[]): ResultColumn[] {
   return [...seen.values()];
 }
 
-function cellsOf(stock: ScreeningStockEvaluation, columns: ResultColumn[]): ResultCell[] {
+function cellsOf(
+  stock: ScreeningStockEvaluation,
+  columns: ResultColumn[],
+  unitOf: (field: string) => string,
+): ResultCell[] {
   const byPath = new Map<string, ScreeningConditionOutcome>();
   for (const outcome of stock.conditions) byPath.set(outcome.path, outcome);
 
@@ -258,10 +303,13 @@ function cellsOf(stock: ScreeningStockEvaluation, columns: ResultColumn[]): Resu
     const outcome = byPath.get(column.path);
     // 列来自本轮所有标的的并集，理论上每只都有；真的缺了就按「无数据」处理，
     // 而不是假装它通过了
-    if (!outcome) return { text: NO_DATA_TEXT, passed: false, missing: true };
+    if (!outcome) return { text: NO_DATA_TEXT, value: null, passed: false, missing: true };
 
     return {
-      text: formatActual(outcome.actual),
+      // 展示成 `7.60%` 这样 —— 单位取自字段注册表，不是所有数值都补 `%`
+      text: formatMetricText(outcome.actual, unitOf(column.field)),
+      // 原始值原样保留：排序按它比较，格式化只发生在展示层
+      value: outcome.actual,
       passed: outcome.passed,
       missing: outcome.actual === null || outcome.actual === undefined,
     };
@@ -274,15 +322,25 @@ function cellsOf(stock: ScreeningStockEvaluation, columns: ResultColumn[]): Resu
  * 列 = 规则里的叶子条件（按首次出现的顺序，即规则书写顺序），
  * 单元格 = 后端算出来的实际值 + 是否通过。
  * 于是「某只股票为什么被筛出来」直接就是它那一行。
+ *
+ * `fields` 是字段注册表（`/screening/fields` 的 `fields`）—— 展示指标值需要它
+ * 提供**单位**（`%` / `倍` / `元` …）。**必填**：拿不到注册表就该由调用方显式传空数组，
+ * 而不是让「忘了传」静默退化成「所有数值都没有单位」—— 那正是上一轮把
+ * `涨跌幅 > 3%` 显示成 `涨跌幅 > %` 的同一类错误。
  */
-export function buildResultTable(stocks: ScreeningStockEvaluation[]): ResultTable {
+export function buildResultTable(
+  stocks: ScreeningStockEvaluation[],
+  fields: readonly ScreeningFieldDefinition[],
+): ResultTable {
   const columns = columnsOf(stocks);
+  const units = new Map(fields.map((field) => [field.name, field.unit]));
+
   const rows = stocks.map((stock) => ({
     symbol: stock.symbol,
     ts_code: stock.ts_code,
     name: stock.name,
     data_status: stock.data_status,
-    cells: cellsOf(stock, columns),
+    cells: cellsOf(stock, columns, (field) => units.get(field) ?? ""),
     passed: stock.passed,
   }));
 
@@ -290,8 +348,93 @@ export function buildResultTable(stocks: ScreeningStockEvaluation[]): ResultTabl
 }
 
 /** 命中的股票表。 */
-export function matchedTable(result: ScreeningRunResult): ResultTable {
-  return buildResultTable(result.matched_stocks);
+export function matchedTable(
+  result: ScreeningRunResult,
+  fields: readonly ScreeningFieldDefinition[],
+): ResultTable {
+  return buildResultTable(result.matched_stocks, fields);
+}
+
+/* ------------------------------------------------------------------ 结果表排序 */
+
+/** 排序方向。`desc` = 从高到低。 */
+export type ResultSortDirection = "desc" | "asc";
+
+/** 当前排序状态。`null` 表示「后端返回的默认顺序」。 */
+export interface ResultSort {
+  path: string;
+  direction: ResultSortDirection;
+}
+
+/**
+ * 点一次表头之后的排序状态：**高→低 → 低→高 → 恢复默认**。
+ *
+ * 点别的列一律从「高→低」重新开始（不从上一列的方向接着来），
+ * 否则「我点了换手率，怎么是升序」会很难解释。
+ *
+ * 放在这里而不是组件里：这是可测试的**规则**，
+ * 「第三次点击回到默认顺序」这种约定最容易在重构里被悄悄改掉。
+ */
+export function nextSort(current: ResultSort | null, path: string): ResultSort | null {
+  if (current === null || current.path !== path) return { path, direction: "desc" };
+  if (current.direction === "desc") return { path, direction: "asc" };
+  return null;
+}
+
+function isNumeric(value: unknown): value is number {
+  return typeof value === "number" && Number.isFinite(value);
+}
+
+/**
+ * 结果表里**可以排序**的列：至少有一行拿到了有限数值。
+ *
+ * 状态 / 枚举列（趋势、MACD 交叉事件）的 `actual` 是字符串，一律排不了 ——
+ * 让它们可点只会给出一个说不出规则的顺序。
+ */
+export function sortableColumnPaths(table: ResultTable): Set<string> {
+  const sortable = new Set<string>();
+  table.rows.forEach((row) =>
+    row.cells.forEach((cell, index) => {
+      if (isNumeric(cell.value)) sortable.add(table.columns[index].path);
+    }),
+  );
+  return sortable;
+}
+
+/**
+ * 按当前排序返回一份「行序被调整过」的表。**纯展示**：
+ * 不改任何判断、不改行数、不重新请求 —— 排的只是已经拿到手的那批命中结果。
+ *
+ * 两点刻意的取舍：
+ *
+ * - **缺失值恒定排在最后**，与方向无关。跟着方向翻到最前面会被读成
+ *   「它最小」，而它的真实含义是「没有这个值」；
+ * - 比较用 `cell.value`（后端原始数值），**不是** `cell.text` ——
+ *   拿格式化后的 `"7.60%"` 去比会变成字典序。
+ *
+ * `sort` 为 `null`、或该列已经不在表里（换了一次筛选结果）时原样返回默认顺序。
+ */
+export function sortResultTable(table: ResultTable, sort: ResultSort | null): ResultTable {
+  if (sort === null) return table;
+
+  const index = table.columns.findIndex((column) => column.path === sort.path);
+  if (index < 0) return table;
+
+  const factor = sort.direction === "desc" ? -1 : 1;
+  const hasValue = (row: ResultRow): boolean => isNumeric(row.cells[index]?.value);
+
+  const ordered = table.rows
+    .filter(hasValue)
+    // Array.prototype.sort 是稳定排序：相等时保留后端给的原始相对顺序
+    .sort((left, right) => {
+      const a = left.cells[index].value as number;
+      const b = right.cells[index].value as number;
+      return (a - b) * factor;
+    });
+
+  const missing = table.rows.filter((row) => !hasValue(row));
+
+  return { columns: table.columns, rows: [...ordered, ...missing] };
 }
 
 /* ------------------------------------------------------------------ 结果状态 */
