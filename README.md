@@ -131,10 +131,10 @@ cd services/analysis && source .venv/Scripts/activate \
 > 没有 Tushare Token 时：`local` 模式可跑；`sqlite` / `tushare` 模式报 `*_PROVIDER_NOT_CONFIGURED`，
 > 页面顶部徽标给出明确原因 —— 不再悄悄回落到 56 只 demo 股票。
 
-### 盘后同步（自动化的第一步）
+### 盘后自动同步（已注册到 Windows 任务计划程序）
 
-`python -m app.sync.cli sync` **幂等**可重复执行；当天已同步则秒级返回。
-建议在交易日 **16:00 / 17:00 / 18:00 / 19:00** 各跑一次（数据源通常分批发布）。
+`python -m app.sync.cli sync` **幂等**可重复执行；当天已同步则秒级返回
+（窗口内没有缺失交易日时**一个 `daily` 请求都不发**）。
 
 `tasks/sync-data.ps1` 是给自动化用的**薄封装**（它自己不实现任何同步逻辑，
 只负责「用 `.venv` 的解释器 + 在 `services/analysis` 下 + 记日志 + 透传退出码」）：
@@ -149,17 +149,58 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File tasks\sync-data.ps1
 
 日志落在 `tasks/logs/sync-YYYYMMDD-<command>.log`（已被 `.gitignore` 的 `*.log` 覆盖）。
 
-注册 Windows 任务计划程序（**需要手动做一次；`tasks/sync-data.ps1` 本身不注册任何东西**）：
+#### 已注册的计划任务
 
 | 项 | 值 |
 | --- | --- |
-| 触发器 | 每天 16:00 起，重复间隔 1 小时，持续 4 小时 |
-| 操作 | 启动程序 `powershell.exe` |
+| 任务 | `\InvestBox\DailySync`（Task Scheduler 文件夹 `\InvestBox`） |
+| 触发器 | **4 个**每日触发器：`16:00` / `17:00` / `18:00` / `19:00`（数据源分批发布，多跑几次比猜时间可靠） |
+| 操作 | `C:\WINDOWS\System32\WindowsPowerShell\v1.0\powershell.exe` |
 | 参数 | `-NoProfile -ExecutionPolicy Bypass -File "D:\...\InvestBox\tasks\sync-data.ps1"` |
-| 起始于 | 仓库根目录（脚本自己会切到 `services/analysis`） |
-| 设置 | 勾选「如果任务已在运行，则不再启动新实例」 |
+| 起始于 | `D:\...\InvestBox` |
+| 执行用户 | 当前用户，`RunLevel=Limited`（**不需要管理员**） |
+| 错过触发 | `StartWhenAvailable=true` —— 关机/休眠错过 16:00 时，开机后补跑一次 |
+| 重复实例 | `IgnoreNew`（已在跑就不叠跑） |
+| 单次上限 | 30 分钟 |
 
-无需 Windows 服务或 Docker。
+**它不假设哪天是交易日**：是否有新数据完全由同步逻辑自己判断
+（周末/节假日 `daily` 返回 0 行 → 一行都不写）。
+
+重新安装 / 卸载：
+
+```powershell
+# 幂等：同名任务原地覆盖，不会产生第二个
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File tasks\register-scheduled-task.ps1
+
+Unregister-ScheduledTask -TaskName DailySync -TaskPath '\InvestBox\' -Confirm:$false
+```
+
+> ⚠️ **「不登录桌面也能跑」需要管理员。** 非管理员的 `S4U` 登录类型会被
+> Task Scheduler 拒绝（实测 `拒绝访问`），脚本会自动退化成 `InteractiveToken` ——
+> 也就是**当前用户已登录时才会运行**（锁屏算已登录，注销/未登录不算）。
+> 想要 24×7 不依赖登录，用**管理员**身份重跑一次注册脚本即可：
+>
+> ```powershell
+> Start-Process powershell -Verb RunAs -ArgumentList '-NoProfile','-ExecutionPolicy','Bypass','-File','D:\...\InvestBox\tasks\register-scheduled-task.ps1'
+> ```
+>
+> 注意：`schtasks.exe` 在本机被安全策略拉黑，请用上面的 PowerShell cmdlet 方式，
+> 不要用 `schtasks /Create`。
+
+无需 Windows 服务或 Docker，也没有常驻 daemon —— 任务跑完就退出。
+
+#### 交易日历（`trade_cal`）不可用时会怎样
+
+`trade_cal` 只是**辅助**数据源，实测配额极不稳定（1 次/分钟 ~ 1 次/小时）。
+它挂掉**不会**让当日行情丢失：`daily` 会退化为「按自然日逐日探测」——
+只看「本地最新行情之后 → 今天」（默认最多 10 个自然日，`SYNC_FALLBACK_WINDOW_DAYS`），
+逐日请求 `daily`，**有返回才写入**。周末与法定节假日因为只会返回 0 行而天然被排除，
+全程没有任何「今天是交易日」的假设。
+
+> `tasks/*.ps1` 必须保存为 **UTF-8 with BOM**：PS 5.1 在无 BOM 时按系统 ANSI
+> 代码页解码脚本文件，里面的中文会变成乱码（ASCII-only 的脚本不受影响）。
+
+详细命令、错误码、目录结构见下面各章节。
 
 #### 交易日历（`trade_cal`）不可用时会怎样
 

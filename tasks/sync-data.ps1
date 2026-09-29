@@ -1,4 +1,8 @@
-#requires -Version 5.1
+﻿#requires -Version 5.1
+# NOTE: 本文件必须保存为 **UTF-8 with BOM**（已带）。
+#   PS 5.1 在无 BOM 时按系统 ANSI 代码页（中文机器上是 GBK）解码脚本文件，
+#   UTF-8 编码的中文会变成乱码（实测：`中文测试` 被读成 `涓枃娴嬭瘯`）。
+#   纯 ASCII 的脚本不受影响，但加中文注释/文案之前先确认 BOM 还在。
 <#
 .SYNOPSIS
     InvestBox - daily market data sync entry point (Task Scheduler friendly).
