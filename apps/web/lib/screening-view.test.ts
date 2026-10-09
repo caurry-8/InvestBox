@@ -38,6 +38,7 @@ import {
   describeResultState,
   EXAMPLE_PROMPTS,
   formatMetricText,
+  hasCompleteCoverage,
   insufficientStocks,
   interpretationRowText,
   interpretationValueText,
@@ -957,7 +958,8 @@ describe("describeResultState", () => {
     assert.notEqual(state.kind, "empty");
     assert.doesNotMatch(state.title, /没有找到符合当前条件/);
     assert.doesNotMatch(state.hint, /放宽/);
-    assert.match(state.title, /没有标的能参与/);
+    assert.match(state.title, /指标数据不完整/);
+    assert.doesNotMatch(state.title + state.hint, /未参与比较|没有真正参与比较|没有标的能参与/);
     assert.match(state.hint, /不等于它们不符合条件/);
     // 该改条件，不该劝人重试
     assert.equal(state.nextStep, "edit");
@@ -1022,7 +1024,9 @@ describe("describeResultState", () => {
     );
 
     assert.ok(state.partialNote);
-    assert.match(state.partialNote!, /指标不全/);
+    assert.match(state.partialNote!, /缺少本次筛选所需的部分指标/);
+    assert.match(state.partialNote!, /历史行情不足或数据缺失/);
+    assert.match(state.partialNote!, /不代表已确认这些股票不符合条件/);
     assert.match(state.partialNote!, /未参与判断/);
   });
 
@@ -1044,6 +1048,29 @@ describe("describeResultState", () => {
     assert.equal(state.partial, false);
     assert.equal(state.partialNote, null);
   });
+
+  it("evaluated=0 但 OR/NOT 已产生匹配时展示匹配结果及缺失说明", () => {
+    const state = describeResultState(runResult({
+      universe_size: 2, evaluated_count: 0, skipped_count: 2,
+      matched_count: 1, returned_count: 1,
+    }));
+    assert.equal(state.kind, "ok");
+    assert.match(state.title, /找到 1 只/);
+    assert.equal(state.nextStep, null);
+    assert.equal(state.partial, true);
+    assert.match(state.partialNote!, /有 2 只/);
+    assert.doesNotMatch(state.title + state.hint, /没有标的能参与|没有真正参与比较/);
+  });
+
+  it("部分条件可比较但无完整指标和匹配时，不推断完全未参与比较", () => {
+    const state = describeResultState(runResult({
+      universe_size: 1, evaluated_count: 0, skipped_count: 1, matched_count: 0,
+    }));
+    assert.equal(state.kind, "degraded");
+    assert.equal(state.title, "本次筛选指标数据不完整");
+    assert.match(state.hint, /各有部分所需指标缺失/);
+    assert.doesNotMatch(state.hint, /没有真正参与比较|指标都算不出来/);
+  });
 });
 
 describe("insufficientStocks / DATA_STATUS_LABELS", () => {
@@ -1062,10 +1089,45 @@ describe("insufficientStocks / DATA_STATUS_LABELS", () => {
     );
   });
 
+  it("匹配与未匹配名单中的指标缺失标的均被收集，重复标的不重复计数", () => {
+    for (const logic of ["or", "not"] as const) {
+      const matched = { ...insufficient, passed: true };
+      const picked = insufficientStocks(runResult({
+        normalized_rule: { logic, conditions: [MIXED_RULE.conditions[2]] },
+        matched_stocks: [matched, matched, ok],
+        failed_stocks: [insufficient, failedByCondition],
+      }));
+      assert.deepEqual(picked, [matched]);
+    }
+  });
+
   it("「数据不足」与「数据不可用」文案不同", () => {
     assert.notEqual(DATA_STATUS_LABELS.insufficient, DATA_STATUS_LABELS.unavailable);
     assert.equal(DATA_STATUS_LABELS.insufficient, "数据不足");
     assert.equal(DATA_STATUS_LABELS.unavailable, "数据不可用");
+  });
+});
+
+describe("数据覆盖完整性依据汇总计数", () => {
+  it("返回名单为空不代表完整：支持 include_failed=false 及 limit 截断", () => {
+    const result = runResult({
+      universe_size: 3, evaluated_count: 1, skipped_count: 2,
+      returned_count: 0, matched_stocks: [], failed_stocks: [],
+    });
+    assert.deepEqual(insufficientStocks(result), []);
+    assert.equal(hasCompleteCoverage(result), false);
+    assert.equal(describeResultState(result).partial, true);
+    assert.match(describeResultState(result).partialNote!, /有 2 只/);
+    assert.equal(hasCompleteCoverage(runResult({
+      universe_size: 3, evaluated_count: 2, data_unavailable_count: 1,
+      unavailable_stocks: [],
+    })), false);
+  });
+
+  it("只有汇总计数表明指标齐全时才显示完整，空股票池不声称覆盖完整", () => {
+    assert.equal(hasCompleteCoverage(runResult()), true);
+    assert.equal(hasCompleteCoverage(runResult({ evaluated_count: 55 })), false);
+    assert.equal(hasCompleteCoverage(runResult({ universe_size: 0, evaluated_count: 0 })), false);
   });
 });
 

@@ -10,8 +10,11 @@ import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from "r
 
 import {
   buildRule,
+  changeDraftOperator,
+  crossReferenceOptions,
   createIdFactory,
   draftsFromRule,
+  isCrossOperator,
   NO_VALUE_OPERATORS,
   partialDraftsFromRule,
   toValue,
@@ -48,6 +51,7 @@ import {
   DATA_STATUS_LABELS,
   describeResultState,
   EXAMPLE_PROMPTS,
+  hasCompleteCoverage,
   insufficientStocks,
   interpretationRowText,
   interpretationValueText,
@@ -1048,6 +1052,9 @@ export function ScreeningBuilder() {
                         <td className={styles.stockColumn}>
                           <span className={styles.stockName}>{row.name}</span>
                           <span className={styles.stockCode}>{row.ts_code}</span>
+                          {row.trade_date ? (
+                            <span className={styles.stockCode}>行情日：{row.trade_date}</span>
+                          ) : null}
                         </td>
                         {row.cells.map((cell, index) => (
                           <td
@@ -1083,6 +1090,7 @@ export function ScreeningBuilder() {
               <p className={styles.tableLegend}>
                 表头就是筛选条件（与上方「AI 理解的筛选条件」一一对应），
                 单元格是系统算出的实际值。{`${NO_DATA_TEXT} 表示该标的没有这个值，缺失部分按不满足处理。`}
+                行情日为各股票最新有效行情日；上穿 / 下穿与其前一个有效行情日比较，停牌股票日期可能不同。
                 {sortablePaths.size > 0
                   ? "点带 ↕ 的表头可按该列排序：高→低 → 低→高 → 恢复默认顺序；排序只重排已筛出的这些股票，不改变命中数量。"
                   : ""}
@@ -1098,16 +1106,15 @@ export function ScreeningBuilder() {
                   <li key={stat.path} className={styles.statRow}>
                     <span>{displayConditionLabel(stat.label)}</span>
                     <span className={styles.statCounts}>
-                      {/* 分母是该条件**自己能算**的标的数（passed + failed），
-                          不是最终命中数 —— 用「单独满足 X / Y」说清这一点 */}
+                      {/* 分母是进入执行器的标的数，包含缺失值按未通过处理的标的。 */}
                       单独满足 {stat.passed_count} / {stat.passed_count + stat.failed_count}
                     </span>
                   </li>
                 ))}
               </ul>
               <p className={styles.note} data-testid="screening-statistics-note">
-                以上为各条件<strong>分别单独</strong>应用于可计算股票后的统计；
-                最终结果按全部条件同时满足计算。
+                以上为各条件<strong>分别单独</strong>应用于进入执行器的股票后的统计，
+                分母包含缺失值按未通过处理的股票；最终结果按筛选规则的组合逻辑计算。
               </p>
             </>
           ) : null}
@@ -1123,21 +1130,25 @@ export function ScreeningBuilder() {
                 </p>
               ) : null}
 
-              {insufficient.length > 0 ? (
+              {result.skipped_count > 0 ? (
                 <p className={styles.note}>
-                  <strong>数据不足（{insufficient.length} 只）</strong>
-                  ：有行情但部分指标算不出来，缺失部分按不满足处理 ——
+                  <strong>数据不足（{result.skipped_count} 只）</strong>
+                  ：部分所需指标缺失，可能因历史行情不足或数据缺失；缺失条件按未通过处理，
+                  不代表已确认这些股票不符合条件。
+                  {insufficient.length > 0 ? "当前返回名单：" : "当前返回结果未包含对应名单。"}
                   {insufficient
                     .slice(0, 12)
                     .map((item) => item.name)
                     .join("、")}
-                  {insufficient.length > 12 ? " 等" : ""}
+                  {insufficient.length > 0 && (
+                    insufficient.length > 12 || insufficient.length < result.skipped_count
+                  ) ? "（仅列出部分标的）" : ""}
                 </p>
               ) : null}
 
-              {result.unavailable_stocks.length > 0 ? (
+              {result.data_unavailable_count > 0 ? (
                 <p className={styles.note}>
-                  <strong>数据不可用（{result.unavailable_stocks.length} 只）</strong>
+                  <strong>数据不可用（{result.data_unavailable_count} 只）</strong>
                   ：完全没有取到数据，未参与判断 ——
                   {result.unavailable_stocks
                     .slice(0, 12)
@@ -1147,7 +1158,7 @@ export function ScreeningBuilder() {
                 </p>
               ) : null}
 
-              {insufficient.length === 0 && result.unavailable_stocks.length === 0 ? (
+              {hasCompleteCoverage(result) ? (
                 <p className={styles.note}>股票池里所有标的都拿到了所需数据，结果覆盖完整。</p>
               ) : null}
             </div>
@@ -1211,6 +1222,7 @@ export function ScreeningBuilder() {
                 const definition = fieldByName.get(draft.field);
                 const allowedOperators = definition?.operators ?? [];
                 const isRange = draft.operator === "between";
+                const isCross = isCrossOperator(draft.operator);
                 const needsValue = !NO_VALUE_OPERATORS.has(draft.operator);
 
                 return (
@@ -1234,7 +1246,9 @@ export function ScreeningBuilder() {
                     <select
                       className={`${styles.select} ${styles.opSelect}`}
                       value={draft.operator}
-                      onChange={(event) => updateDraft(draft.id, { operator: event.target.value })}
+                      onChange={(event) => updateDraft(
+                        draft.id, changeDraftOperator(draft, event.target.value),
+                      )}
                       aria-label={`条件 ${index + 1} 比较符`}
                     >
                       {allowedOperators.map((operator) => (
@@ -1244,7 +1258,19 @@ export function ScreeningBuilder() {
                       ))}
                     </select>
 
-                    {needsValue ? (
+                    {isCross ? (
+                      <select
+                        className={`${styles.select} ${styles.valueInput}`}
+                        value={draft.value}
+                        onChange={(event) => updateDraft(draft.id, { value: event.target.value })}
+                        aria-label={`条件 ${index + 1} 另一条均线`}
+                      >
+                        <option value="" disabled>选择另一条均线</option>
+                        {crossReferenceOptions(draft.field).map((name) => (
+                          <option key={name} value={name}>{name.toUpperCase()}</option>
+                        ))}
+                      </select>
+                    ) : needsValue ? (
                       <input
                         className={`${styles.input} ${styles.valueInput}`}
                         value={draft.value}
@@ -1307,6 +1333,7 @@ export function ScreeningBuilder() {
 
             <p className={styles.note}>
               这里的条件会直接执行，<strong>不经过模型</strong> —— 改个阈值不需要再让 AI 理解一遍。
+              均线上穿 / 下穿仅判断各股票最新有效行情日相对前一个有效行情日的交叉，不代表持续多头 / 空头排列。
             </p>
           </div>
         ) : null}

@@ -261,6 +261,7 @@ export interface ResultRow {
   ts_code: string;
   name: string;
   data_status: ScreeningDataStatus;
+  trade_date?: string;
   cells: ResultCell[];
   /** 该标的是否通过全部（叶子）条件 —— 直接来自后端，前端不重算 */
   passed: boolean;
@@ -340,6 +341,7 @@ export function buildResultTable(
     ts_code: stock.ts_code,
     name: stock.name,
     data_status: stock.data_status,
+    ...(stock.trade_date ? { trade_date: stock.trade_date } : {}),
     cells: cellsOf(stock, columns, (field) => units.get(field) ?? ""),
     passed: stock.passed,
   }));
@@ -472,19 +474,9 @@ export const DATA_STATUS_LABELS: Record<ScreeningDataStatus, string> = {
 /**
  * 判断这次筛选落在哪个状态。
  *
- * 分界线是**有没有标的被真正判断过**（`evaluated_count`），不是「命中几个」：
- *
- * - `degraded`：一只标的都没被真正比较过 —— 这是数据问题，不是条件太严。
- *   此时说「没有符合条件」，用户会去放宽阈值，但放宽**根本没用**。
- *   它下面还有三种成因，文案与下一步动作各不相同：
- *   - 股票池空（装载问题）
- *   - 标的都在、但这次条件要的指标都算不出来（历史数据不足）→ 该改条件
- *   - 数据压根没取到（数据源问题）→ 该重试
- * - `empty`：确实比较过，只是都不满足 —— 这才是「放宽条件」的场景。
- * - `ok`：有命中。
- *
- * `degraded` 优先于 `empty`：没有任何标的参与判断时，
- * 「0 结果」的原因不可能是条件太严。
+ * evaluated_count 表示所有所需取值都齐全的标的数，不代表参与过比较的标的数。
+ * OR / NOT 可在指标不全时产生匹配，已有匹配优先展示并附上数据覆盖说明。
+ * 无匹配且没有取值完整的标的时使用中性的数据不完整状态，不推断所有条件都未比较。
  */
 export function describeResultState(result: ScreeningRunResult): ResultStateView {
   const evaluated = result.evaluated_count;
@@ -494,15 +486,15 @@ export function describeResultState(result: ScreeningRunResult): ResultStateView
 
   const notes: string[] = [];
   if (skipped > 0) {
-    notes.push(`${skipped} 只标的的指标不全（历史数据不足），缺失部分按「不满足」处理`);
+    notes.push(`有 ${skipped} 只标的缺少本次筛选所需的部分指标，可能因历史行情不足或数据缺失。缺失条件按未通过处理，不代表已确认这些股票不符合条件`);
   }
   if (unavailable > 0) {
     notes.push(`${unavailable} 只标的没有可用数据，完全未参与判断`);
   }
   const partialNote = notes.length > 0 ? `${notes.join("；")}。` : null;
 
-  /** 一只标的都没被真正比较过 */
-  if (evaluated === 0) {
+  /** 没有取值完整的标的且无匹配；已有匹配沿用下方 ok 状态。 */
+  if (evaluated === 0 && result.matched_count === 0) {
     if (result.universe_size === 0) {
       return {
         kind: "degraded",
@@ -514,14 +506,14 @@ export function describeResultState(result: ScreeningRunResult): ResultStateView
       };
     }
 
-    // 标的都在，缺的是「这次条件要的指标」—— 用户能做的只有换条件
+    // 仅凭汇总计数不能推断哪些条件未比较，保持中性说明。
     if (considered > 0) {
       return {
         kind: "degraded",
-        title: "没有标的能参与这次判断",
+        title: "本次筛选指标数据不完整",
         hint:
-          `${considered} 只标的都缺少这次条件需要的指标（历史数据不足），没有真正参与比较 —— ` +
-          "这不等于它们不符合条件。可以换一个不依赖这些指标的条件再试。",
+          `${considered} 只标的各有部分所需指标缺失，当前规则未产生匹配结果。` +
+          "这不等于它们不符合条件。可以检查数据覆盖情况，或调整依赖缺失指标的条件。",
         partial: true,
         partialNote,
         nextStep: "edit",
@@ -565,7 +557,21 @@ export function describeResultState(result: ScreeningRunResult): ResultStateView
 
 /** 数据不足（有行情但指标不全）的标的。它们进过判断，但结论不完全可信。 */
 export function insufficientStocks(result: ScreeningRunResult): ScreeningStockEvaluation[] {
-  return result.failed_stocks.filter((stock) => stock.data_status === "insufficient");
+  const stocks = new Map<string, ScreeningStockEvaluation>();
+  for (const stock of [...result.matched_stocks, ...result.failed_stocks]) {
+    if (stock.data_status === "insufficient" && !stocks.has(stock.ts_code)) {
+      stocks.set(stock.ts_code, stock);
+    }
+  }
+  return [...stocks.values()];
+}
+
+/** 返回名单可被 limit/include_failed 截断，完整性只能依据后端汇总计数。 */
+export function hasCompleteCoverage(result: ScreeningRunResult): boolean {
+  return result.universe_size > 0
+    && result.evaluated_count === result.universe_size
+    && result.skipped_count === 0
+    && result.data_unavailable_count === 0;
 }
 
 /**

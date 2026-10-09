@@ -34,7 +34,9 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 from app._compat import StrEnum
-from app.screening.domain.operators import Operator
+from app.screening.domain.operators import CROSS_OPERATORS, Operator
+
+MA_FIELDS = ("ma5", "ma10", "ma20", "ma60")
 
 __all__ = [
     "FIELD_REGISTRY",
@@ -360,15 +362,33 @@ _FIELDS: tuple[FieldDefinition, ...] = (
         unsupported_reason=_REASON_FINANCIAL_TREND,
     ),
     # --------------------------------------------------------------- 技术
-    # 以下 11 个字段由 `app.indicators` 的技术指标计算层提供，
+    # 以下字段由 `app.indicators` 的技术指标计算层提供，
     # 经 `app.screening.technical_adapter` 映射为筛选标的上的取值。
     # 算法唯一来源是 `app.indicators`，执行器只负责「取值 → operator 判断」。
+    FieldDefinition(
+        name="ma5",
+        label="MA5",
+        category=FieldCategory.TECHNICAL,
+        kind=FieldKind.TECHNICAL,
+        operators=_TECHNICAL_OPS | CROSS_OPERATORS,
+        unit="元",
+        description="5 日简单移动平均；交叉事件比较各股票最新及前一个有效行情日",
+    ),
+    FieldDefinition(
+        name="ma10",
+        label="MA10",
+        category=FieldCategory.TECHNICAL,
+        kind=FieldKind.TECHNICAL,
+        operators=_TECHNICAL_OPS | CROSS_OPERATORS,
+        unit="元",
+        description="10 日简单移动平均；交叉事件比较各股票最新及前一个有效行情日",
+    ),
     FieldDefinition(
         name="ma20",
         label="MA20",
         category=FieldCategory.TECHNICAL,
         kind=FieldKind.TECHNICAL,
-        operators=_TECHNICAL_OPS,
+        operators=_TECHNICAL_OPS | CROSS_OPERATORS,
         unit="元",
         description="20 日简单移动平均；不足 20 根 K 线时无值",
     ),
@@ -377,7 +397,7 @@ _FIELDS: tuple[FieldDefinition, ...] = (
         label="MA60",
         category=FieldCategory.TECHNICAL,
         kind=FieldKind.TECHNICAL,
-        operators=_TECHNICAL_OPS,
+        operators=_TECHNICAL_OPS | CROSS_OPERATORS,
         unit="元",
         description="60 日简单移动平均；不足 60 根 K 线时无值",
     ),

@@ -20,6 +20,7 @@ from app._compat import StrEnum
 
 __all__ = [
     "ENUM_OPERATORS",
+    "CROSS_OPERATORS",
     "NUMERIC_OPERATORS",
     "OPERATOR_LABELS",
     "OPERATOR_REQUIREMENTS",
@@ -46,6 +47,8 @@ class Operator(StrEnum):
     STABLE = "stable"
     ABOVE = "above"
     BELOW = "below"
+    CROSSES_ABOVE = "crosses_above"
+    CROSSES_BELOW = "crosses_below"
 
 
 #: 值形态
@@ -53,7 +56,9 @@ class Operator(StrEnum):
 #: - range:  [min, max] 闭区间
 #: - enum:   枚举字符串（取值必须在字段的 allowed_values 内）
 #: - none:   不需要值
-ValueKind = Literal["number", "range", "enum", "none"]
+ValueKind = Literal["number", "range", "enum", "none", "field_ref"]
+
+CROSS_OPERATORS = frozenset({Operator.CROSSES_ABOVE, Operator.CROSSES_BELOW})
 
 #: 数值比较类 operator。
 #: `above` / `below` 是 `>` / `<` 的同义写法（`pe above 30` ≡ `pe > 30`），
@@ -99,6 +104,8 @@ OPERATOR_LABELS: dict[Operator, str] = {
     Operator.STABLE: "保持稳定",
     Operator.ABOVE: "高于",
     Operator.BELOW: "低于",
+    Operator.CROSSES_ABOVE: "上穿",
+    Operator.CROSSES_BELOW: "下穿",
 }
 
 #: 与字段无关时 operator 期望的值形态。
@@ -116,6 +123,8 @@ OPERATOR_REQUIREMENTS: dict[Operator, ValueKind] = {
     Operator.RISING: "none",
     Operator.FALLING: "none",
     Operator.STABLE: "none",
+    Operator.CROSSES_ABOVE: "field_ref",
+    Operator.CROSSES_BELOW: "field_ref",
 }
 
 

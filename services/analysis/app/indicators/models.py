@@ -23,7 +23,7 @@ r"""技术指标的数据模型与错误类型。
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import date
 
 from app._compat import StrEnum
@@ -112,6 +112,11 @@ class TechnicalMetrics:
     #: 最近 20 个交易日成交量均值
     volume_ma20: float | None
 
+    ma5: float | None = None
+    ma10: float | None = None
+    #: 内部预计算事件，不作为可自由选择的筛选字段暴露。
+    ma_crosses: dict[str, str | None] = field(default_factory=dict)
+
     def to_dict(self) -> dict[str, object]:
         """转成对外结构（snake_case；枚举取字符串值）。"""
         return {
@@ -120,6 +125,8 @@ class TechnicalMetrics:
             "bar_count": self.bar_count,
             "price_basis": self.price_basis.value,
             "ma20": self.ma20,
+            "ma5": self.ma5,
+            "ma10": self.ma10,
             "ma60": self.ma60,
             "ma20_trend": self.ma20_trend.value if self.ma20_trend else None,
             "ma60_trend": self.ma60_trend.value if self.ma60_trend else None,

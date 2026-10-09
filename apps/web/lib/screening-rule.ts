@@ -22,6 +22,29 @@ export const NO_VALUE_OPERATORS: ReadonlySet<string> = new Set([
   "stable",
 ]);
 
+export const MA_FIELDS = ["ma5", "ma10", "ma20", "ma60"] as const;
+
+export function isCrossOperator(operator: string): boolean {
+  return operator === "crosses_above" || operator === "crosses_below";
+}
+
+export function crossReferenceOptions(field: string): string[] {
+  return MA_FIELDS.filter((name) => name !== field);
+}
+
+/** 切换到关系条件时清除原数值；切回数值条件时清除字段引用。 */
+export function changeDraftOperator(draft: DraftCondition, operator: string): DraftCondition {
+  if (isCrossOperator(operator)) {
+    const options = crossReferenceOptions(draft.field);
+    const value = options.includes(draft.value) ? draft.value : options[0] ?? "";
+    return { ...draft, operator, value, value2: "" };
+  }
+  if (isCrossOperator(draft.operator)) {
+    return { ...draft, operator, value: "", value2: "" };
+  }
+  return { ...draft, operator };
+}
+
 /** 编辑器里的一行条件（值都是字符串，因为来自 input） */
 export interface DraftCondition {
   id: string;
@@ -67,6 +90,12 @@ export function toConditionNode(draft: DraftCondition): ScreeningConditionNode {
   const node: ScreeningConditionNode = { field: draft.field, operator: draft.operator };
 
   if (NO_VALUE_OPERATORS.has(draft.operator)) return node;
+
+  if (isCrossOperator(draft.operator)) {
+    // 只生成类型化操作数；非法或空选择交给后端校验，不转成数字或自由文本。
+    if (draft.value !== "") node.value = { field_ref: draft.value };
+    return node;
+  }
 
   if (draft.operator === "between") {
     const low = toFractional(draft.value);
@@ -126,7 +155,7 @@ export function valueToDraftTexts(
   }
 
   if (isFieldReference(raw)) {
-    // 字段引用无法在当前的输入框里表达，原样展示便于用户看到
+    // 交叉条件还原为均线下拉选择；其他字段引用沿用原有展示。
     return { value: String(raw.field_ref), value2: "" };
   }
 

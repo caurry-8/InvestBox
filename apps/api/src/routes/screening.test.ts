@@ -133,6 +133,25 @@ describe("POST /screening/validate", () => {
 });
 
 describe("POST /screening/run", () => {
+  it("原样转发均线关系、数值及 MACD 组合条件", async () => {
+    const rule = {
+      universe: "a_share", logic: "and", conditions: [
+        { field: "ma5", operator: "crosses_above", value: { field_ref: "ma20" } },
+        { field: "ma10", operator: "crosses_below", value: { field_ref: "ma60" } },
+        { field: "ma20", operator: ">", value: 5 },
+        { field: "macd_signal", operator: "=", value: "golden_cross" },
+      ],
+    };
+    const payload = { matched_count: 0, matched_stocks: [], normalized_rule: rule };
+    stubAnalysisFetch(() => jsonResponse(200, payload));
+    const { status, body } = await request("/screening/run", {
+      method: "POST", body: JSON.stringify(rule),
+    });
+    assert.equal(status, 200);
+    assert.deepEqual(lastAnalysisRequest?.body, rule);
+    assert.deepEqual(body, payload);
+  });
+
   it("透传筛选结果", async () => {
     const payload = {
       universe_size: 16,

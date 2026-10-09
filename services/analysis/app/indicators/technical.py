@@ -15,7 +15,7 @@ DailyQuote[]  →  compute_technical_metrics  →  TechnicalMetrics
 
 | 指标 | 参数 |
 | --- | --- |
-| MA | 20 / 60 日简单移动平均 |
+| MA | 5 / 10 / 20 / 60 日简单移动平均 |
 | MACD | fast 12 / slow 26 / signal 9 |
 | RSI | 14，Wilder 平滑 |
 | 成交量均线 | 20 日简单移动平均 |
@@ -37,6 +37,7 @@ from app.indicators.models import (
 )
 from app.indicators.series import (
     detect_macd_signals,
+    detect_moving_average_cross,
     difference_series,
     exponential_moving_average,
     last_defined,
@@ -166,8 +167,18 @@ def compute_technical_metrics(quotes: Sequence[DailyQuote]) -> TechnicalMetrics:
     # `last_defined` 读最后一个值、`trend_of` 读最后两个。结果与
     # 「先算完整数列再取尾部」逐位相同（见 `simple_moving_average_tail`），
     # 只是前面那些位置没有被算出来。
-    ma20_tail = simple_moving_average_tail(closes, MA20_PERIOD)
-    ma60_tail = simple_moving_average_tail(closes, MA60_PERIOD)
+    ma_tails = {
+        f"ma{period}": simple_moving_average_tail(closes, period)
+        for period in (5, 10, MA20_PERIOD, MA60_PERIOD)
+    }
+    ma20_tail = ma_tails["ma20"]
+    ma60_tail = ma_tails["ma60"]
+    ma_crosses = {
+        f"_cross_{left}_{right}": detect_moving_average_cross(left_tail, right_tail)
+        for left, left_tail in ma_tails.items()
+        for right, right_tail in ma_tails.items()
+        if left != right
+    }
     volume_ma_tail = simple_moving_average_tail(volumes, VOLUME_MA_PERIOD)
 
     macd_dif, macd_dea, macd_histogram, macd_signal = _compute_macd(closes)
@@ -180,6 +191,9 @@ def compute_technical_metrics(quotes: Sequence[DailyQuote]) -> TechnicalMetrics:
         trade_date=latest.trade_date,
         bar_count=len(bars),
         price_basis=PriceBasis.RAW,
+        ma5=last_defined(ma_tails["ma5"]),
+        ma10=last_defined(ma_tails["ma10"]),
+        ma_crosses=ma_crosses,
         ma20=last_defined(ma20_tail),
         ma60=last_defined(ma60_tail),
         ma20_trend=trend_of(ma20_tail),

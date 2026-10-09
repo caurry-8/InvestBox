@@ -52,6 +52,8 @@ __all__ = [
 #: 让「登记了字段却忘了接线」变成一眼可见的事，而不是靠命名巧合。
 TECHNICAL_FIELD_SOURCES: Mapping[str, str] = MappingProxyType(
     {
+        "ma5": "ma5",
+        "ma10": "ma10",
         "ma20": "ma20",
         "ma60": "ma60",
         "ma20_trend": "ma20_trend",
@@ -106,7 +108,12 @@ def build_technical_target(
     """
     technical: Mapping[str, object] = _EMPTY_TECHNICAL
     if quotes:
-        technical = MappingProxyType(technical_values(compute_technical_metrics(quotes)))
+        metrics = compute_technical_metrics(quotes)
+        technical = MappingProxyType({
+            **technical_values(metrics),
+            **metrics.ma_crosses,
+            "_trade_date": metrics.trade_date.isoformat(),
+        })
 
     return ScreeningTarget(
         symbol=stock.symbol,

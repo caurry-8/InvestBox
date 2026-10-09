@@ -162,6 +162,8 @@ class ScreeningTarget:
             "name": self.name,
             "market": self.market.value,
             "exchange": self.exchange.value,
+            **({"trade_date": self.technical["_trade_date"]}
+               if "_trade_date" in self.technical else {}),
         }
 
 

@@ -18,8 +18,8 @@ from __future__ import annotations
 
 from app.domain.stock import ENABLED_MARKETS, Market
 from app.screening import codes
-from app.screening.domain.fields import FieldDefinition, get_field
-from app.screening.domain.operators import Operator
+from app.screening.domain.fields import MA_FIELDS, FieldDefinition, get_field
+from app.screening.domain.operators import CROSS_OPERATORS, Operator
 from app.screening.domain.rules import (
     Condition,
     RuleNode,
@@ -95,7 +95,16 @@ class ScreeningValidator:
         if parsed.rule is not None:
             errors.extend(self._validate_conditions(parsed.rule))
             referenced = tuple(
-                sorted({condition.field for condition in iter_conditions(parsed.rule)})
+                sorted({
+                    name
+                    for condition in iter_conditions(parsed.rule)
+                    for name in (
+                        condition.field,
+                        field_reference_name(condition.value)
+                        if condition.operator in CROSS_OPERATORS else None,
+                    )
+                    if name is not None
+                })
             )
             condition_count = count_conditions(parsed.rule)
             max_depth = rule_depth(parsed.rule)
@@ -209,6 +218,24 @@ class ScreeningValidator:
         value = condition.value
 
         if operator in _NO_VALUE_OPERATORS:
+            return []
+
+        if operator in CROSS_OPERATORS:
+            reference = field_reference_name(value)
+            if (
+                condition.field not in MA_FIELDS
+                or reference not in MA_FIELDS
+                or reference == condition.field
+                or not isinstance(value, dict)
+                or set(value) != {"field_ref"}
+            ):
+                return [RuleIssue(
+                    codes.CODE_INVALID_VALUE_TYPE,
+                    "上穿 / 下穿必须引用另一条不同周期的 MA5、MA10、MA20 或 MA60。",
+                    condition.path,
+                    field=definition.name,
+                    operator=operator.value,
+                )]
             return []
 
         # 字段间比较，例如 { "field": "ma20", "operator": ">", "value": { "field_ref": "ma60" } }

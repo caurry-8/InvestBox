@@ -43,6 +43,7 @@ from app.repository import StockRepository
 from app.screening import codes
 from app.screening.domain.fields import list_fields
 from app.screening.domain.operators import OPERATOR_LABELS, Operator
+from app.screening.domain.rules import required_value_fields
 from app.screening.engine import ScreeningEngine
 from app.screening.models import (
     DataSourceDescriptor,
@@ -263,9 +264,8 @@ async def run_screening(
 
     # 规则引用到的字段决定「这只标的的数据够不够」：同一只 45 根 K 线的股票，
     # 在 `MA20 > 10` 下数据齐备，在 `MA60 > 10` 下才算数据不足。
-    statuses = {
-        target.symbol: classify_target(target, report.referenced_fields) for target in targets
-    }
+    value_fields = required_value_fields(rule)
+    statuses = {target.symbol: classify_target(target, value_fields) for target in targets}
     evaluated_count = sum(1 for status in statuses.values() if status is TargetDataStatus.EVALUATED)
 
     engine = ScreeningEngine(targets)

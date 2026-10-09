@@ -33,13 +33,14 @@ from __future__ import annotations
 from collections.abc import Sequence
 
 from app.domain.stock import Market
-from app.screening.domain.operators import Operator
+from app.screening.domain.operators import CROSS_OPERATORS, Operator
 from app.screening.domain.rules import (
     Condition,
     ConditionGroup,
     LogicOperator,
     RuleNode,
     field_reference_name,
+    moving_average_cross_key,
 )
 from app.screening.models import (
     ConditionOutcome,
@@ -158,6 +159,12 @@ class ScreeningEngine:
         self, condition: Condition, target: ScreeningTarget
     ) -> ConditionOutcome:
         actual = target.value_of(condition.field)
+        if condition.operator in CROSS_OPERATORS:
+            reference = field_reference_name(condition.value)
+            actual = (
+                target.value_of(moving_average_cross_key(condition.field, reference))
+                if reference and reference != condition.field else None
+            )
         return ConditionOutcome(
             path=condition.path,
             field=condition.field,
@@ -183,6 +190,9 @@ class ScreeningEngine:
         """
         if actual is None:
             return False
+
+        if operator in CROSS_OPERATORS:
+            return actual == operator.value
 
         # 状态类 operator（rising / falling / stable）：这类写法不带 value，
         # 直接把字段的状态字符串与 operator 要求的状态比对。

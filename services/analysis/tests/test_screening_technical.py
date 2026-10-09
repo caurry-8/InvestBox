@@ -93,7 +93,9 @@ AVAILABILITY = (
 )
 
 #: `TechnicalMetrics` 上与指标无关的元信息字段（不参与筛选字段映射）
-METRIC_METADATA_FIELDS = frozenset({"symbol", "trade_date", "bar_count", "price_basis"})
+METRIC_METADATA_FIELDS = frozenset({
+    "symbol", "trade_date", "bar_count", "price_basis", "ma_crosses",
+})
 
 #: 只有数值字段能用「有值就成立」的数值条件来探测可用性
 NUMERIC_AVAILABILITY = tuple(
@@ -686,7 +688,11 @@ class TestFullChain:
 
         # 4) 适配层：行情 → 筛选标的
         target = build_technical_target(SAMPLE_STOCK, technical_quotes)
-        assert target.technical == values
+        assert target.technical == {
+            **values,
+            **metrics.ma_crosses,
+            "_trade_date": metrics.trade_date.isoformat(),
+        }
 
         # 5) 筛选引擎：取值 → 判定
         engine = ScreeningEngine([target])

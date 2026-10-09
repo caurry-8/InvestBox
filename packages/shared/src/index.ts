@@ -546,6 +546,8 @@ export interface ScreeningStockEvaluation {
   name: string;
   market: Market;
   exchange: StockExchange;
+  /** 各股票最新有效行情日；交叉比较该日及前一有效行情日，不要求全市场同日。 */
+  trade_date?: string;
   /** 该标的的数据状态：`unavailable` 的标的不会出现在 matched / failed 里 */
   data_status: ScreeningDataStatus;
   passed: boolean;

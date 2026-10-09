@@ -26,7 +26,7 @@ from dataclasses import dataclass
 
 from app._compat import StrEnum
 from app.screening.domain.fields import get_field
-from app.screening.domain.operators import OPERATOR_LABELS, Operator
+from app.screening.domain.operators import CROSS_OPERATORS, OPERATOR_LABELS, Operator
 
 __all__ = [
     "FIELD_REF_KEY",
@@ -39,6 +39,8 @@ __all__ = [
     "is_field_reference",
     "iter_conditions",
     "field_reference_name",
+    "moving_average_cross_key",
+    "required_value_fields",
     "rule_depth",
 ]
 
@@ -59,6 +61,25 @@ def field_reference_name(value: object) -> str | None:
     if not isinstance(raw, str) or not raw.strip():
         return None
     return raw.strip()
+
+
+def moving_average_cross_key(left: str, right: str) -> str:
+    """均线关系在内部快照中的键，不是对外筛选字段。"""
+    return f"_cross_{left}_{right}"
+
+
+def required_value_fields(rule: RuleNode) -> tuple[str, ...]:
+    """取值完整性检查还必须包含交叉的前一天，不能只检查当日均线。"""
+    names: set[str] = set()
+    for condition in iter_conditions(rule):
+        reference = field_reference_name(condition.value)
+        if condition.operator in CROSS_OPERATORS and reference:
+            names.add(moving_average_cross_key(condition.field, reference))
+        else:
+            names.add(condition.field)
+            if reference:
+                names.add(reference)
+    return tuple(sorted(names))
 
 
 class LogicOperator(StrEnum):
@@ -85,6 +106,8 @@ def format_condition_label(field_name: str, operator: Operator, value: object) -
     if reference is not None:
         referenced = get_field(reference)
         other = referenced.label if referenced else reference
+        if operator in CROSS_OPERATORS:
+            return f"{label} {OPERATOR_LABELS[operator]} {other}"
         return f"{label} {operator.value} {other}"
 
     text = f"{label} {operator.value} {value}"

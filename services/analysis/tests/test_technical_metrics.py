@@ -201,6 +201,8 @@ class TestFixtureMetrics:
             "trade_date",
             "bar_count",
             "price_basis",
+            "ma5",
+            "ma10",
             "ma20",
             "ma60",
             "ma20_trend",

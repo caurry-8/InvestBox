@@ -158,6 +158,26 @@ def macd_histogram_series(
     ]
 
 
+def detect_moving_average_cross(
+    left: Sequence[float | None], right: Sequence[float | None]
+) -> str | None:
+    """比较同一最新行情日与前一行情日；不足两个完整均线值时无值。"""
+    if len(left) < 2 or len(right) < 2:
+        return None
+    previous_left, current_left = left[-2:]
+    previous_right, current_right = right[-2:]
+    if (
+        previous_left is None or current_left is None
+        or previous_right is None or current_right is None
+    ):
+        return None
+    if previous_left <= previous_right and current_left > current_right:
+        return "crosses_above"
+    if previous_left >= previous_right and current_left < current_right:
+        return "crosses_below"
+    return "none"
+
+
 def detect_macd_signals(
     dif: Sequence[float | None],
     dea: Sequence[float | None],

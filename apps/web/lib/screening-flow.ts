@@ -667,6 +667,8 @@ export async function confirmAndRun(
 
 /** 比较符的展示形式。`above` / `below` 与 `>` / `<` 同义，这里统一成符号。 */
 const OPERATOR_LABELS: Record<string, string> = {
+  crosses_above: "上穿",
+  crosses_below: "下穿",
   ">": ">",
   ">=": "≥",
   "<": "<",
@@ -687,6 +689,8 @@ const STATE_VALUE_LABELS: Record<string, string> = {
 };
 
 const ENUM_LABELS: Record<string, string> = {
+  crosses_above: "上穿",
+  crosses_below: "下穿",
   golden_cross: "金叉",
   death_cross: "死叉",
   none: "未交叉",
@@ -705,6 +709,8 @@ const ENUM_LABELS: Record<string, string> = {
  * 就没人分得清哪个是哪个了。
  */
 const COMPARISON_LABELS: Record<string, string> = {
+  crosses_above: "上穿",
+  crosses_below: "下穿",
   ">=": "≥",
   "<=": "≤",
 };
