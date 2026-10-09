@@ -140,6 +140,8 @@ describe("POST /screening/run", () => {
         { field: "ma10", operator: "crosses_below", value: { field_ref: "ma60" } },
         { field: "ma20", operator: ">", value: 5 },
         { field: "macd_signal", operator: "=", value: "golden_cross" },
+        { field: "macd_signal", operator: "=", value: "death_cross", lookback_days: 5 },
+        { field: "close", operator: "crosses_above", value: { field_ref: "ma60" }, lookback_days: 20 },
       ],
     };
     const payload = { matched_count: 0, matched_stocks: [], normalized_rule: rule };

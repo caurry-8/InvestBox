@@ -112,6 +112,7 @@ from app.domain.quote import DailyQuote
 from app.domain.stock import Exchange, Stock
 from app.domain.valuation import ValuationMetrics
 from app.repository import StockRepository
+from app.screening.domain.rules import Condition
 from app.screening.models import DataSourceDescriptor, ScreeningTarget
 from app.screening.target_adapter import TargetInput, build_target, build_targets
 from app.screening.universes.base import (
@@ -230,6 +231,7 @@ class AShareUniverseProvider(ScreeningUniverseProvider):
         financial_failure_threshold: int,
         valuation_failure_threshold: int,
         market_failure_threshold: int,
+        technical_conditions: tuple[Condition, ...] | None = None,
     ) -> None:
         """
         Args:
@@ -250,6 +252,7 @@ class AShareUniverseProvider(ScreeningUniverseProvider):
         self._valuation_provider = valuation_provider
         self._market_provider = market_provider
         self._quote_days = quote_days
+        self._technical_conditions = technical_conditions
         self._quote_failure_threshold = max(1, quote_failure_threshold)
         self._financial_failure_threshold = max(1, financial_failure_threshold)
         self._valuation_failure_threshold = max(1, valuation_failure_threshold)
@@ -408,7 +411,7 @@ class AShareUniverseProvider(ScreeningUniverseProvider):
                 wants_financial=wants_financial,
                 wants_valuation=wants_valuation,
             ),
-            targets=tuple(build_targets(inputs)),
+            targets=tuple(build_targets(inputs, technical_conditions=self._technical_conditions)),
             unavailable=tuple(unavailable),
             quote_days=self._quote_days if wants_technical else None,
         )

@@ -21,10 +21,12 @@ from app.screening import codes
 from app.screening.domain.fields import MA_FIELDS, FieldDefinition, get_field
 from app.screening.domain.operators import CROSS_OPERATORS, Operator
 from app.screening.domain.rules import (
+    MAX_LOOKBACK_DAYS,
     Condition,
     RuleNode,
     count_conditions,
     field_reference_name,
+    is_cross_event,
     is_field_reference,
     iter_conditions,
     rule_depth,
@@ -198,6 +200,15 @@ class ScreeningValidator:
             ]
 
         issues = self._validate_value(condition, definition)
+        if condition.lookback_days is not None and (
+            not 1 <= condition.lookback_days <= MAX_LOOKBACK_DAYS
+            or not is_cross_event(condition)
+        ):
+            issues.append(RuleIssue(
+                codes.CODE_INVALID_VALUE_TYPE,
+                "最近 N 日仅适用于交叉事件，N 必须是 1-20 的整数。",
+                condition.path, field=condition.field,
+            ))
 
         # 语法合法但当前阶段无法执行（趋势 / 技术指标）
         if not definition.executable and not issues:
@@ -223,7 +234,7 @@ class ScreeningValidator:
         if operator in CROSS_OPERATORS:
             reference = field_reference_name(value)
             if (
-                condition.field not in MA_FIELDS
+                condition.field not in (*MA_FIELDS, "close")
                 or reference not in MA_FIELDS
                 or reference == condition.field
                 or not isinstance(value, dict)

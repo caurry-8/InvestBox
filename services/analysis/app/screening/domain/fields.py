@@ -366,6 +366,11 @@ _FIELDS: tuple[FieldDefinition, ...] = (
     # 经 `app.screening.technical_adapter` 映射为筛选标的上的取值。
     # 算法唯一来源是 `app.indicators`，执行器只负责「取值 → operator 判断」。
     FieldDefinition(
+        name="close", label="收盘价", category=FieldCategory.TECHNICAL,
+        kind=FieldKind.TECHNICAL, operators=_TECHNICAL_OPS | CROSS_OPERATORS,
+        unit="元", description="最新有效行情日的未复权收盘价；可与均线发生交叉",
+    ),
+    FieldDefinition(
         name="ma5",
         label="MA5",
         category=FieldCategory.TECHNICAL,

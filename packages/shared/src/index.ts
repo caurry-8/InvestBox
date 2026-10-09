@@ -448,6 +448,8 @@ export interface ScreeningOperatorDefinition {
 export interface ScreeningFieldsResponse {
   fields: ScreeningFieldDefinition[];
   operators: ScreeningOperatorDefinition[];
+  /** 多日交叉能力；旧服务未提供时前端仅开放单日，避免窗口被静默忽略。 */
+  crossing_window_max_days?: number;
   executable_kinds: ScreeningFieldKind[];
   /** 可用股票池及各自的数据能力；技术条件要用 a_share，财务条件要用 mock */
   universes: ScreeningUniverseInfo[];
@@ -485,6 +487,8 @@ export interface ScreeningConditionNode {
   field: string;
   operator: string;
   value?: ScreeningConditionValue;
+  /** 交叉事件最近 1-20 个有效交易日；缺省为 1。 */
+  lookback_days?: number;
 }
 
 /** 逻辑组。顶层 `logic` 可省略（默认 and）。 */

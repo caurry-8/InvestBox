@@ -23,6 +23,29 @@ export const NO_VALUE_OPERATORS: ReadonlySet<string> = new Set([
 ]);
 
 export const MA_FIELDS = ["ma5", "ma10", "ma20", "ma60"] as const;
+export const MAX_LOOKBACK_DAYS = 20;
+
+export function supportsCrossWindow(draft: Pick<DraftCondition, "field" | "operator" | "value">): boolean {
+  return isCrossOperator(draft.operator) || (
+    draft.field === "macd_signal" && ["=", "==", "eq"].includes(draft.operator)
+    && ["golden_cross", "death_cross"].includes(draft.value)
+  );
+}
+
+export function validateDraftWindows(
+  drafts: DraftCondition[], availableMaxDays = MAX_LOOKBACK_DAYS,
+): string | null {
+  for (const [index, draft] of drafts.entries()) {
+    if (!supportsCrossWindow(draft)) continue;
+    const raw = draft.lookbackDays ?? "1";
+    const days = Number(raw);
+    if (!/^\d+$/.test(raw) || !Number.isInteger(days) || days < 1 || days > MAX_LOOKBACK_DAYS) {
+      return `条件 ${index + 1}：最近 N 日必须是 1-${MAX_LOOKBACK_DAYS} 的整数。`;
+    }
+    if (days > availableMaxDays) return "当前分析服务尚不支持此交叉窗口，请更新服务后再使用。";
+  }
+  return null;
+}
 
 export function isCrossOperator(operator: string): boolean {
   return operator === "crosses_above" || operator === "crosses_below";
@@ -54,6 +77,8 @@ export interface DraftCondition {
   value: string;
   /** 仅 between 使用：上界 */
   value2: string;
+  /** 交叉窗口输入；省略时沿用旧的单日 DSL。 */
+  lookbackDays?: string;
 }
 
 /** 生成自增 id 的工厂；抽出来是为了让测试拿到确定性的 id。 */
@@ -88,6 +113,11 @@ export function toFractional(raw: string): number | null {
 /** 一行条件 → DSL 叶子节点。 */
 export function toConditionNode(draft: DraftCondition): ScreeningConditionNode {
   const node: ScreeningConditionNode = { field: draft.field, operator: draft.operator };
+  if (supportsCrossWindow(draft) && draft.lookbackDays !== undefined) {
+    const error = validateDraftWindows([draft]);
+    if (error) throw new RangeError(error);
+    node.lookback_days = Number(draft.lookbackDays);
+  }
 
   if (NO_VALUE_OPERATORS.has(draft.operator)) return node;
 
@@ -181,6 +211,7 @@ export function draftsFromRule(
       operator: leaf.operator,
       value: texts.value,
       value2: texts.value2,
+      ...(leaf.lookback_days !== undefined ? { lookbackDays: String(leaf.lookback_days) } : {}),
     };
   });
 }
@@ -226,6 +257,7 @@ export function partialDraftsFromRule(
       operator: node.operator,
       value: texts.value,
       value2: texts.value2,
+      ...(node.lookback_days !== undefined ? { lookbackDays: String(node.lookback_days) } : {}),
     });
   }
 

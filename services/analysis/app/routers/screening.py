@@ -43,7 +43,7 @@ from app.repository import StockRepository
 from app.screening import codes
 from app.screening.domain.fields import list_fields
 from app.screening.domain.operators import OPERATOR_LABELS, Operator
-from app.screening.domain.rules import required_value_fields
+from app.screening.domain.rules import MAX_LOOKBACK_DAYS, iter_conditions, required_value_fields
 from app.screening.engine import ScreeningEngine
 from app.screening.models import (
     DataSourceDescriptor,
@@ -122,6 +122,7 @@ async def list_screening_fields() -> dict[str, object]:
     return {
         "fields": fields,
         "operators": operators,
+        "crossing_window_max_days": MAX_LOOKBACK_DAYS,
         "executable_kinds": executable_kinds,
         # 股票池与能力：字段「可执行」与股票池「有数据」是两件事，必须分别说清
         "universes": describe_universes(),
@@ -252,6 +253,7 @@ async def run_screening(
         financial_provider=financial_provider,
         valuation_provider=valuation_provider,
         market_provider=market_provider,
+        technical_conditions=tuple(iter_conditions(rule)),
     )
 
     try:

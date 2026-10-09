@@ -35,8 +35,15 @@ from typing import NamedTuple
 from app._compat import StrEnum
 from app.domain.quote import DailyQuote
 from app.domain.stock import Stock
-from app.indicators.models import TechnicalMetrics
+from app.indicators.models import CrossingWindow, TechnicalMetrics
 from app.indicators.technical import compute_technical_metrics
+from app.screening.domain.rules import (
+    Condition,
+    event_coverage_key,
+    event_value_key,
+    field_reference_name,
+    is_cross_event,
+)
 from app.screening.models import ScreeningTarget
 
 __all__ = [
@@ -52,6 +59,7 @@ __all__ = [
 #: 让「登记了字段却忘了接线」变成一眼可见的事，而不是靠命名巧合。
 TECHNICAL_FIELD_SOURCES: Mapping[str, str] = MappingProxyType(
     {
+        "close": "close",
         "ma5": "ma5",
         "ma10": "ma10",
         "ma20": "ma20",
@@ -97,6 +105,7 @@ def technical_values(metrics: TechnicalMetrics) -> dict[str, object]:
 def build_technical_target(
     stock: Stock,
     quotes: Sequence[DailyQuote],
+    *, conditions: tuple[Condition, ...] | None = None,
 ) -> ScreeningTarget:
     """由标的静态信息 + 行情序列构造一个带技术取值的筛选标的。
 
@@ -108,7 +117,28 @@ def build_technical_target(
     """
     technical: Mapping[str, object] = _EMPTY_TECHNICAL
     if quotes:
-        metrics = compute_technical_metrics(quotes)
+        fields = None if conditions is None else frozenset(
+            name for condition in conditions
+            for name in (condition.field, field_reference_name(condition.value))
+            if name is not None
+        )
+        windows = tuple({
+            event_value_key(condition): CrossingWindow(
+                left="macd_dif" if condition.field == "macd_signal" else condition.field,
+                right="macd_dea" if condition.field == "macd_signal" else (
+                    field_reference_name(condition.value) or ""
+                ),
+                direction=str(condition.value) if condition.field == "macd_signal" else (
+                    condition.operator.value
+                ),
+                days=condition.lookback_days or 1,
+                key=event_value_key(condition), coverage_key=event_coverage_key(condition),
+            ) for condition in (conditions or ())
+            if is_cross_event(condition) and (condition.lookback_days or 1) > 1
+        }.values())
+        metrics = compute_technical_metrics(
+            quotes, required_fields=fields, crossing_windows=windows,
+        )
         technical = MappingProxyType({
             **technical_values(metrics),
             **metrics.ma_crosses,
@@ -122,6 +152,28 @@ def build_technical_target(
         exchange=stock.exchange,
         technical=technical,
     )
+
+
+def required_quote_days(conditions: tuple[Condition, ...], seed_days: int) -> int:
+    """MA 按周期及窗口取尾部；递推型 MACD/RSI 保留现有读取起点。"""
+    days = 1
+    for condition in conditions:
+        names = (condition.field, field_reference_name(condition.value))
+        for name in names:
+            if not name:
+                continue
+            if name.startswith("macd") or name == "rsi":
+                # 不缩短 EMA/Wilder 的种子历史；MACD 还须覆盖窗口最早日的前值。
+                days = max(days, seed_days, 34 + (condition.lookback_days or 1))
+            elif name in ("ma5", "ma10", "ma20", "ma60", "ma20_trend", "ma60_trend"):
+                period = int(name[2:].split("_")[0])
+                extra = (condition.lookback_days or 1) if is_cross_event(condition) else (
+                    1 if name.endswith("_trend") else 0
+                )
+                days = max(days, period + extra)
+            elif name == "volume_ma20":
+                days = max(days, 20)
+    return days
 
 
 def build_technical_targets(inputs: Iterable[QuoteInput]) -> list[ScreeningTarget]:

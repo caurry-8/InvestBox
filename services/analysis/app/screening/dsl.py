@@ -19,6 +19,7 @@ from app.screening.codes import (
     CODE_EMPTY_CONDITIONS,
     CODE_INVALID_LOGIC,
     CODE_INVALID_STRUCTURE,
+    CODE_INVALID_VALUE_TYPE,
     CODE_NOT_ARITY,
     CODE_TOO_DEEP,
     CODE_TOO_MANY_CONDITIONS,
@@ -127,6 +128,10 @@ def _parse_node(
 def _parse_group(
     payload: dict[str, object], *, path: str, issues: list[RuleIssue]
 ) -> ConditionGroup | None:
+    if "lookback_days" in payload:
+        issues.append(RuleIssue(
+            CODE_INVALID_VALUE_TYPE, "lookback_days 必须设置在交叉条件上，不能放在逻辑组上。", path,
+        ))
     logic = _parse_logic(payload.get("logic"), path=path, issues=issues)
     if logic is None:
         return None
@@ -217,9 +222,16 @@ def _parse_condition(
         )
         return None
 
+    lookback = payload.get("lookback_days")
+    if "lookback_days" in payload and (type(lookback) is not int):
+        issues.append(RuleIssue(
+            CODE_INVALID_VALUE_TYPE, "lookback_days 必须是 1-20 的整数。", path,
+        ))
+        return None
     return Condition(
         field=field,
         operator=operator,
         value=payload.get("value"),
         path=path,
+        lookback_days=lookback,
     )

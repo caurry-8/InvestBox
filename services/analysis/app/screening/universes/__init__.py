@@ -29,6 +29,8 @@ from app.datasource.market_provider import MarketProvider
 from app.datasource.quote_provider import QuoteProvider
 from app.datasource.valuation_provider import ValuationProvider
 from app.repository import StockRepository
+from app.screening.domain.rules import Condition
+from app.screening.technical_adapter import required_quote_days
 from app.screening.universes.a_share import AShareUniverseProvider
 from app.screening.universes.base import (
     DEFAULT_UNIVERSE,
@@ -100,6 +102,7 @@ def create_universe_provider(
     financial_provider: FinancialProvider,
     valuation_provider: ValuationProvider,
     market_provider: MarketProvider,
+    technical_conditions: tuple[Condition, ...] | None = None,
 ) -> ScreeningUniverseProvider:
     """按名称创建股票池实现。
 
@@ -108,13 +111,20 @@ def create_universe_provider(
     """
     provider = UNIVERSE_PROVIDERS[name]
     if provider is AShareUniverseProvider:
+        quote_days = settings.screening_quote_days
+        if technical_conditions and any(
+            condition.lookback_days is not None or condition.field == "close"
+            for condition in technical_conditions
+        ):
+            quote_days = required_quote_days(technical_conditions, quote_days)
         return AShareUniverseProvider(
             repository,
             quote_provider,
             financial_provider,
             valuation_provider,
             market_provider,
-            quote_days=settings.screening_quote_days,
+            quote_days=quote_days,
+            technical_conditions=technical_conditions,
             quote_failure_threshold=settings.screening_quote_failure_threshold,
             financial_failure_threshold=settings.screening_financial_failure_threshold,
             valuation_failure_threshold=settings.screening_valuation_failure_threshold,

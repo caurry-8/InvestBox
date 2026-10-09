@@ -39,8 +39,9 @@ from app.screening.domain.rules import (
     ConditionGroup,
     LogicOperator,
     RuleNode,
+    event_value_key,
     field_reference_name,
-    moving_average_cross_key,
+    is_cross_event,
 )
 from app.screening.models import (
     ConditionOutcome,
@@ -159,11 +160,11 @@ class ScreeningEngine:
         self, condition: Condition, target: ScreeningTarget
     ) -> ConditionOutcome:
         actual = target.value_of(condition.field)
-        if condition.operator in CROSS_OPERATORS:
+        if is_cross_event(condition):
             reference = field_reference_name(condition.value)
             actual = (
-                target.value_of(moving_average_cross_key(condition.field, reference))
-                if reference and reference != condition.field else None
+                target.value_of(event_value_key(condition))
+                if not reference or reference != condition.field else None
             )
         return ConditionOutcome(
             path=condition.path,

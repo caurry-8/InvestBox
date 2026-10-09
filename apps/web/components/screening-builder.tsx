@@ -15,6 +15,9 @@ import {
   createIdFactory,
   draftsFromRule,
   isCrossOperator,
+  MAX_LOOKBACK_DAYS,
+  supportsCrossWindow,
+  validateDraftWindows,
   NO_VALUE_OPERATORS,
   partialDraftsFromRule,
   toValue,
@@ -373,6 +376,7 @@ export function ScreeningBuilder() {
         operator: first.operators[0] ?? ">=",
         value: "",
         value2: "",
+        lookbackDays: undefined,
       },
     ]);
   }, [fields]);
@@ -393,6 +397,7 @@ export function ScreeningBuilder() {
         operator: definition?.operators[0] ?? ">=",
         value: "",
         value2: "",
+        lookbackDays: undefined,
       });
     },
     [fieldByName, updateDraft],
@@ -405,6 +410,11 @@ export function ScreeningBuilder() {
    * 没必要让 LLM 再理解一遍，多一次调用只会多一次「同样的输入得到不同规则」的机会。
    */
   const handleRunDrafts = useCallback(async () => {
+    const windowError = validateDraftWindows(drafts, meta?.crossing_window_max_days ?? 1);
+    if (windowError) {
+      dispatch({ type: "run_failed", title: windowError, detail: "", code: null, issues: [] });
+      return;
+    }
     if (drafts.length === 0) {
       dispatch({
         type: "run_failed",
@@ -421,7 +431,7 @@ export function ScreeningBuilder() {
     applyRunOutcome(
       await runRule(fetchImpl, buildRule(drafts), { baseUrl: API_BASE_URL, universe }),
     );
-  }, [applyRunOutcome, drafts, universe]);
+  }, [applyRunOutcome, drafts, universe, meta]);
 
   /* ------------------------------------------------------------ 派生展示 */
 
@@ -1090,7 +1100,7 @@ export function ScreeningBuilder() {
               <p className={styles.tableLegend}>
                 表头就是筛选条件（与上方「AI 理解的筛选条件」一一对应），
                 单元格是系统算出的实际值。{`${NO_DATA_TEXT} 表示该标的没有这个值，缺失部分按不满足处理。`}
-                行情日为各股票最新有效行情日；上穿 / 下穿与其前一个有效行情日比较，停牌股票日期可能不同。
+                行情日为各股票最新有效行情日；最近 N 日包含该日，按有效 K 线逐日与前一根比较，停牌股票日期可能不同。
                 {sortablePaths.size > 0
                   ? "点带 ↕ 的表头可按该列排序：高→低 → 低→高 → 恢复默认顺序；排序只重排已筛出的这些股票，不改变命中数量。"
                   : ""}
@@ -1270,6 +1280,18 @@ export function ScreeningBuilder() {
                           <option key={name} value={name}>{name.toUpperCase()}</option>
                         ))}
                       </select>
+                    ) : draft.field === "macd_signal" ? (
+                      <select
+                        className={`${styles.select} ${styles.valueInput}`}
+                        value={draft.value}
+                        onChange={(event) => updateDraft(draft.id, { value: event.target.value })}
+                        aria-label={`条件 ${index + 1} MACD 事件`}
+                      >
+                        <option value="" disabled>选择 MACD 事件</option>
+                        <option value="golden_cross">DIF 上穿 DEA（金叉）</option>
+                        <option value="death_cross">DIF 下穿 DEA（死叉）</option>
+                        <option value="none">最新日未交叉</option>
+                      </select>
                     ) : needsValue ? (
                       <input
                         className={`${styles.input} ${styles.valueInput}`}
@@ -1278,6 +1300,22 @@ export function ScreeningBuilder() {
                         aria-label={`条件 ${index + 1} 数值`}
                         placeholder="数值"
                       />
+                    ) : null}
+
+                    {supportsCrossWindow(draft) && meta?.crossing_window_max_days ? (
+                      <label className={styles.hint}>
+                        最近
+                        <input
+                          className={`${styles.input} ${styles.valueInput}`}
+                          type="number" min={1} max={MAX_LOOKBACK_DAYS} step={1}
+                          value={draft.lookbackDays ?? "1"}
+                          onChange={(event) => updateDraft(draft.id, { lookbackDays: event.target.value })}
+                          aria-label={`条件 ${index + 1} 最近有效交易日数`}
+                        />
+                        个有效交易日
+                      </label>
+                    ) : supportsCrossWindow(draft) ? (
+                      <span className={styles.hint}>最新有效交易日（多日窗口暂不可用）</span>
                     ) : null}
 
                     {isRange ? (
@@ -1333,7 +1371,8 @@ export function ScreeningBuilder() {
 
             <p className={styles.note}>
               这里的条件会直接执行，<strong>不经过模型</strong> —— 改个阈值不需要再让 AI 理解一遍。
-              均线上穿 / 下穿仅判断各股票最新有效行情日相对前一个有效行情日的交叉，不代表持续多头 / 空头排列。
+              上穿 / 下穿是交叉事件，最近 N 日包含各股票最新有效行情日；窗口内任一天发生即命中。
+              默认 1 日，上限 20 日。部分日期无法判断时仍提示数据不全；未发现事件且窗口不完整时为缺失，不能确认不符合。
             </p>
           </div>
         ) : null}

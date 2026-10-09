@@ -130,12 +130,12 @@ def run_error(client: TestClient, payload: dict[str, object]) -> tuple[int, dict
 # ============================================================== 字段完整性验收
 #
 # 完整盘点当前 Screening 可执行字段（含与 `/screening/fields` 的契约一致性）：
-#   财务 (7) / 估值 (4) / 行情 (3) / 技术 (13) = 27 个可执行
+#   财务 (7) / 估值 (4) / 行情 (3) / 技术 (14) = 28 个可执行
 #   财务趋势 (3) / 支撑位 + 压力位 (2) = 5 个不可执行
 # 这一节确保「字段注册表 -> 领域模型 -> /screening/fields 响应」三者一致。
 
 
-#: 全部 27 个可执行字段名
+#: 全部 28 个可执行字段名
 EXECUTABLE_FIELDS: tuple[str, ...] = (
     # 财务
     "revenue",
@@ -155,6 +155,7 @@ EXECUTABLE_FIELDS: tuple[str, ...] = (
     "turnover_rate",
     "volume_ratio",
     # 技术
+    "close",
     "ma5",
     "ma10",
     "ma20",
@@ -184,7 +185,7 @@ class TestFieldRegistryContract:
     """字段注册表的内部一致性。"""
 
     def test_executable_fields_match_expected_set(self) -> None:
-        """注册表里 `executable=True` 的字段必须正好是已实现的那 27 个。
+        """注册表里 `executable=True` 的字段必须正好是已实现的那 28 个。
 
         新增字段时这里会失败 —— 这是预期的，提醒同步更新 ``EXECUTABLE_FIELDS``。
         """

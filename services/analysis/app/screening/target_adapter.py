@@ -37,6 +37,7 @@ from app.domain.market import MarketMetrics
 from app.domain.quote import DailyQuote
 from app.domain.stock import Stock
 from app.domain.valuation import ValuationMetrics
+from app.screening.domain.rules import Condition
 from app.screening.financial_adapter import financial_values
 from app.screening.market_adapter import market_values
 from app.screening.models import ScreeningTarget
@@ -76,6 +77,7 @@ def build_target(
     financials: FinancialMetrics | None = None,
     valuations: ValuationMetrics | None = None,
     markets: MarketMetrics | None = None,
+    technical_conditions: tuple[Condition, ...] | None = None,
 ) -> ScreeningTarget:
     """组合出完整的筛选标的。
 
@@ -83,7 +85,7 @@ def build_target(
     也**不把缺失当成 0** —— 缺失就保持缺失，由执行器统一按
     「不满足且 `actual` 为 null」处理。
     """
-    target = build_technical_target(stock, quotes)
+    target = build_technical_target(stock, quotes, conditions=technical_conditions)
 
     financial_payload = financial_values(financials)
     valuation_payload = valuation_values(valuations)
@@ -106,7 +108,9 @@ def build_target(
     )
 
 
-def build_targets(inputs: Iterable[TargetInput]) -> list[ScreeningTarget]:
+def build_targets(
+    inputs: Iterable[TargetInput], *, technical_conditions: tuple[Condition, ...] | None = None,
+) -> list[ScreeningTarget]:
     """批量组合（顺序与输入一致）。"""
     return [
         build_target(
@@ -115,6 +119,7 @@ def build_targets(inputs: Iterable[TargetInput]) -> list[ScreeningTarget]:
             financials=item.financials,
             valuations=item.valuations,
             markets=item.market,
+            technical_conditions=technical_conditions,
         )
         for item in inputs
     ]

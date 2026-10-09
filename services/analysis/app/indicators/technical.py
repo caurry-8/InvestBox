@@ -30,6 +30,7 @@ from itertools import pairwise
 
 from app.domain.quote import DailyQuote
 from app.indicators.models import (
+    CrossingWindow,
     IndicatorInputError,
     MacdSignal,
     PriceBasis,
@@ -153,7 +154,11 @@ def _stamp(bar: DailyQuote) -> str:
 # ---------------------------------------------------------------- 计算入口
 
 
-def compute_technical_metrics(quotes: Sequence[DailyQuote]) -> TechnicalMetrics:
+def compute_technical_metrics(
+    quotes: Sequence[DailyQuote], *,
+    required_fields: frozenset[str] | None = None,
+    crossing_windows: tuple[CrossingWindow, ...] = (),
+) -> TechnicalMetrics:
     """计算最新交易日上的技术指标快照。
 
     输出的是**标量**（不是序列）：每个指标取最后一个有效值。
@@ -162,27 +167,61 @@ def compute_technical_metrics(quotes: Sequence[DailyQuote]) -> TechnicalMetrics:
     bars = prepare_quotes(quotes)
     closes = [bar.close for bar in bars]
     volumes = [bar.volume for bar in bars]
+    def needs(name: str) -> bool:
+        return required_fields is None or name in required_fields
+    window_fields = {name for request in crossing_windows for name in (request.left, request.right)}
+    tail_count = max((request.days + 1 for request in crossing_windows), default=2)
 
     # 输出是**最新交易日上的快照**（标量），所以 SMA 只需要末尾两个位置：
     # `last_defined` 读最后一个值、`trend_of` 读最后两个。结果与
     # 「先算完整数列再取尾部」逐位相同（见 `simple_moving_average_tail`），
     # 只是前面那些位置没有被算出来。
     ma_tails = {
-        f"ma{period}": simple_moving_average_tail(closes, period)
+        f"ma{period}": simple_moving_average_tail(closes, period, tail_count)
         for period in (5, 10, MA20_PERIOD, MA60_PERIOD)
+        if needs(f"ma{period}") or needs(f"ma{period}_trend")
+        or f"ma{period}" in window_fields
     }
-    ma20_tail = ma_tails["ma20"]
-    ma60_tail = ma_tails["ma60"]
+    ma20_tail = ma_tails.get("ma20", [])
+    ma60_tail = ma_tails.get("ma60", [])
     ma_crosses = {
         f"_cross_{left}_{right}": detect_moving_average_cross(left_tail, right_tail)
         for left, left_tail in ma_tails.items()
         for right, right_tail in ma_tails.items()
         if left != right
     }
-    volume_ma_tail = simple_moving_average_tail(volumes, VOLUME_MA_PERIOD)
+    for right, right_tail in ma_tails.items():
+        ma_crosses[f"_cross_close_{right}"] = detect_moving_average_cross(
+            closes[-tail_count:], right_tail,
+        )
+    volume_ma_tail = simple_moving_average_tail(volumes, VOLUME_MA_PERIOD) if (
+        needs("volume_ma20")
+    ) else []
 
-    macd_dif, macd_dea, macd_histogram, macd_signal = _compute_macd(closes)
-    rsi_series = wilder_rsi(closes, RSI_PERIOD)
+    wants_macd = required_fields is None or any(
+        name.startswith("macd") for name in required_fields
+    ) or "macd_dif" in window_fields
+    dif, dea, signals = _macd_series(closes) if wants_macd else ([], [], [])
+    macd_dif = last_defined(dif) if len(closes) >= MACD_READY_BARS else None
+    macd_dea = last_defined(dea)
+    macd_histogram = 2 * (macd_dif - macd_dea) if (
+        macd_dif is not None and macd_dea is not None
+    ) else None
+    macd_signal = signals[-1] if signals else None
+    rsi_series = wilder_rsi(closes, RSI_PERIOD) if needs("rsi") else []
+    for request in crossing_windows:
+        if request.left == "macd_dif":
+            events = [signal.value if signal is not None else None for signal in signals]
+        else:
+            left = closes[-tail_count:] if request.left == "close" else ma_tails[request.left]
+            right = ma_tails[request.right]
+            events = [None] + [
+                detect_moving_average_cross(left[index - 1:index + 1], right[index - 1:index + 1])
+                for index in range(1, len(left))
+            ]
+        actual, complete = crossing_in_window(events, request.direction, request.days)
+        ma_crosses[request.key] = actual
+        ma_crosses[request.coverage_key] = "complete" if complete else None
 
     latest = bars[-1]
 
@@ -191,8 +230,9 @@ def compute_technical_metrics(quotes: Sequence[DailyQuote]) -> TechnicalMetrics:
         trade_date=latest.trade_date,
         bar_count=len(bars),
         price_basis=PriceBasis.RAW,
-        ma5=last_defined(ma_tails["ma5"]),
-        ma10=last_defined(ma_tails["ma10"]),
+        ma5=last_defined(ma_tails.get("ma5", [])),
+        ma10=last_defined(ma_tails.get("ma10", [])),
+        close=latest.close,
         ma_crosses=ma_crosses,
         ma20=last_defined(ma20_tail),
         ma60=last_defined(ma60_tail),
@@ -208,6 +248,30 @@ def compute_technical_metrics(quotes: Sequence[DailyQuote]) -> TechnicalMetrics:
     )
 
 
+def crossing_in_window(
+    events: Sequence[str | None], direction: str, days: int,
+) -> tuple[str | None, bool]:
+    """已知交叉可命中；未命中且有未知位置返回 None，完整性独立记录。"""
+    window = events[-days:]
+    complete = len(window) == days and all(event is not None for event in window)
+    if direction in window:
+        return direction, complete
+    return ("none" if complete else None), complete
+
+
+def _macd_series(
+    closes: Sequence[float],
+) -> tuple[list[float | None], list[float | None], list[MacdSignal | None]]:
+    """沿用现有种子、递推和交叉边界；一次计算供快照及窗口复用。"""
+    if len(closes) < MACD_READY_BARS:
+        return [], [], []
+    ema_fast = exponential_moving_average(closes, MACD_FAST_PERIOD)
+    ema_slow = exponential_moving_average(closes, MACD_SLOW_PERIOD)
+    dif = difference_series(ema_fast, ema_slow)
+    dea = exponential_moving_average(dif, MACD_SIGNAL_PERIOD)
+    return dif, dea, detect_macd_signals(dif, dea)
+
+
 def _compute_macd(
     closes: Sequence[float],
 ) -> tuple[float | None, float | None, float | None, MacdSignal | None]:
@@ -220,16 +284,9 @@ def _compute_macd(
     if len(closes) < MACD_READY_BARS:
         return None, None, None, None
 
-    ema_fast = exponential_moving_average(closes, MACD_FAST_PERIOD)
-    ema_slow = exponential_moving_average(closes, MACD_SLOW_PERIOD)
-
-    # DIF = EMA12 - EMA26
-    dif = difference_series(ema_fast, ema_slow)
-    # DEA = EMA9(DIF)，同样用「前 9 个有效 DIF 的简单平均」作为初值
-    dea = exponential_moving_average(dif, MACD_SIGNAL_PERIOD)
+    dif, dea, signals = _macd_series(closes)
     # Histogram = 2 × (DIF - DEA)
     histogram = macd_histogram_series(dif, dea)
-    signals = detect_macd_signals(dif, dea)
 
     return (
         last_defined(dif),

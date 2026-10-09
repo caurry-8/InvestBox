@@ -28,6 +28,18 @@ from datetime import date
 
 from app._compat import StrEnum
 
+
+@dataclass(frozen=True, slots=True)
+class CrossingWindow:
+    """指标层接收的交叉计算计划，不依赖筛选 DSL。"""
+
+    left: str
+    right: str
+    direction: str
+    days: int
+    key: str
+    coverage_key: str
+
 __all__ = [
     "IndicatorInputError",
     "MacdSignal",
@@ -114,6 +126,7 @@ class TechnicalMetrics:
 
     ma5: float | None = None
     ma10: float | None = None
+    close: float | None = None
     #: 内部预计算事件，不作为可自由选择的筛选字段暴露。
     ma_crosses: dict[str, str | None] = field(default_factory=dict)
 
@@ -127,6 +140,7 @@ class TechnicalMetrics:
             "ma20": self.ma20,
             "ma5": self.ma5,
             "ma10": self.ma10,
+            "close": self.close,
             "ma60": self.ma60,
             "ma20_trend": self.ma20_trend.value if self.ma20_trend else None,
             "ma60_trend": self.ma60_trend.value if self.ma60_trend else None,

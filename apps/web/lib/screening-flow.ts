@@ -857,7 +857,8 @@ export function describeRule(
     rows.push({
       depth,
       connector,
-      label: fieldLabel(node.field, fields),
+      label: (node.lookback_days && node.lookback_days > 1
+        ? `最近 ${node.lookback_days} 个有效交易日内：` : "") + fieldLabel(node.field, fields),
       operator: OPERATOR_LABELS[node.operator] ?? node.operator,
       value: formatValue(node, fields),
       isGroup: false,

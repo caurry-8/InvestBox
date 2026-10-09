@@ -46,6 +46,7 @@ __all__ = [
 
 #: 字段间比较时 value 的写法：`{ "field_ref": "ma60" }` 表示「与 ma60 的值比较」
 FIELD_REF_KEY = "field_ref"
+MAX_LOOKBACK_DAYS = 20
 
 
 def is_field_reference(value: object) -> bool:
@@ -68,13 +69,37 @@ def moving_average_cross_key(left: str, right: str) -> str:
     return f"_cross_{left}_{right}"
 
 
+def is_cross_event(condition: Condition) -> bool:
+    return condition.operator in CROSS_OPERATORS or (
+        condition.field == "macd_signal" and condition.operator is Operator.EQ
+        and condition.value in ("golden_cross", "death_cross")
+    )
+
+
+def event_value_key(condition: Condition) -> str:
+    """单日沿用旧快照；多日按方向保存，窗口可同时出现两种交叉。"""
+    reference = field_reference_name(condition.value)
+    base = (moving_average_cross_key(condition.field, reference or "")
+            if condition.operator in CROSS_OPERATORS else "macd_signal")
+    days = condition.lookback_days or 1
+    if days == 1:
+        return base
+    direction = condition.operator.value if reference else condition.value
+    return f"{base}_{direction}_{days}"
+
+
+def event_coverage_key(condition: Condition) -> str:
+    key = event_value_key(condition)
+    return f"{key}_complete" if (condition.lookback_days or 1) > 1 else key
+
+
 def required_value_fields(rule: RuleNode) -> tuple[str, ...]:
     """取值完整性检查还必须包含交叉的前一天，不能只检查当日均线。"""
     names: set[str] = set()
     for condition in iter_conditions(rule):
         reference = field_reference_name(condition.value)
-        if condition.operator in CROSS_OPERATORS and reference:
-            names.add(moving_average_cross_key(condition.field, reference))
+        if is_cross_event(condition):
+            names.add(event_coverage_key(condition))
         else:
             names.add(condition.field)
             if reference:
@@ -123,11 +148,16 @@ class Condition:
     value: object = None
     #: 在规则树中的位置（例如 `conditions[0].conditions[1]`），规范化阶段填充
     path: str = ""
+    #: 仅交叉事件可用；None 保留旧规则的序列化形态。
+    lookback_days: int | None = None
 
     @property
     def label(self) -> str:
         """人类可读的条件描述。"""
-        return format_condition_label(self.field, self.operator, self.value)
+        label = format_condition_label(self.field, self.operator, self.value)
+        return f"最近 {self.lookback_days} 个有效交易日内：{label}" if (
+            self.lookback_days and self.lookback_days > 1
+        ) else label
 
     def to_dict(self) -> dict[str, object]:
         payload: dict[str, object] = {
@@ -136,6 +166,8 @@ class Condition:
         }
         if self.value is not None:
             payload["value"] = self.value
+        if self.lookback_days is not None:
+            payload["lookback_days"] = self.lookback_days
         return payload
 
 
