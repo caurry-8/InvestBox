@@ -84,6 +84,8 @@ export const config = {
     baseUrl: readString("ANALYSIS_BASE_URL", "http://localhost:8000"),
     //: 转发请求超时（毫秒）
     timeoutMs: readPositiveInt("ANALYSIS_TIMEOUT_MS", 5000),
+    /** 全市场筛选独立超时，不影响其他接口。 */
+    runTimeoutMs: readPositiveInt("ANALYSIS_RUN_TIMEOUT_MS", 15000),
     /**
      * `/screening/parse` 单独使用的超时（毫秒）。
      *

@@ -76,6 +76,7 @@ screeningRouter.post("/screening/run", async (req, res) => {
   const result = await requestAnalysis<ScreeningRunResult>("/screening/run", {
     method: "POST",
     body,
+    timeoutMs: config.analysis.runTimeoutMs,
   });
   res.json(result);
 });

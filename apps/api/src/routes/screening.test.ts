@@ -207,6 +207,20 @@ describe("POST /screening/run", () => {
     assert.equal(status, 503);
     assert.equal((body as { error: string }).error, "ANALYSIS_SERVICE_UNAVAILABLE");
   });
+
+  it("上游请求取消被分类为 504 超时，返回可读提示", async () => {
+    stubAnalysisFetch(() => {
+      throw new DOMException("This operation was aborted", "AbortError");
+    });
+    const { status, body } = await request("/screening/run", {
+      method: "POST", body: JSON.stringify(SAMPLE_RULE),
+    });
+    const error = body as { error: string; message: string };
+    assert.equal(status, 504);
+    assert.equal(error.error, "ANALYSIS_TIMEOUT");
+    assert.match(error.message, /筛选请求超时/);
+    assert.doesNotMatch(error.message, /20:|aborted/);
+  });
 });
 
 describe("POST /screening/parse", () => {
@@ -296,6 +310,25 @@ describe("POST /screening/parse", () => {
 });
 
 describe("回归", () => {
+  it("只有 run 使用独立超时，其他接口保持各自预算", async (t) => {
+    const timers = t.mock.method(globalThis, "setTimeout");
+    stubAnalysisFetch(() => jsonResponse(200, {}));
+    for (const [path, method, body, budget] of [
+      ["/screening/run", "POST", SAMPLE_RULE, config.analysis.runTimeoutMs],
+      ["/screening/validate", "POST", SAMPLE_RULE, config.analysis.timeoutMs],
+      ["/screening/fields", "GET", undefined, config.analysis.timeoutMs],
+      ["/screening/parse", "POST", { text: "MA20大于5" }, config.analysis.parseTimeoutMs],
+      ["/stocks/search?q=600519", "GET", undefined, config.analysis.timeoutMs],
+    ] as const) {
+      const start = timers.mock.calls.length;
+      assert.equal((await request(path, { method, body: body ? JSON.stringify(body) : undefined })).status, 200);
+      const budgets = timers.mock.calls.slice(start).map((call) => call.arguments[1]);
+      assert.ok(budgets.includes(budget), path);
+      if (budget !== config.analysis.runTimeoutMs) {
+        assert.ok(!budgets.includes(config.analysis.runTimeoutMs), path);
+      }
+    }
+  });
   it("筛选接口异常不影响健康检查与股票搜索", async () => {
     stubAnalysisFetch(() => {
       throw new Error("boom");

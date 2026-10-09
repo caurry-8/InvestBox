@@ -45,6 +45,7 @@ export interface AnalysisRequestOptions {
 }
 
 const CODE_SERVICE_UNAVAILABLE = "ANALYSIS_SERVICE_UNAVAILABLE";
+const CODE_TIMEOUT = "ANALYSIS_TIMEOUT";
 const CODE_INVALID_RESPONSE = "ANALYSIS_INVALID_RESPONSE";
 const CODE_UPSTREAM_ERROR = "UPSTREAM_ERROR";
 const STATUS_BAD_GATEWAY = 502;
@@ -103,7 +104,7 @@ function parseJson(text: string): unknown {
  * 请求分析服务。
  *
  * - 上游返回非 2xx：原样透传状态码与错误结构（含 `details` 里的逐条问题）。
- * - 上游不可达 / 超时：返回 503 `ANALYSIS_SERVICE_UNAVAILABLE`，不让请求崩溃。
+ * - 上游不可达返回 503；请求超时返回 504 `ANALYSIS_TIMEOUT`。
  */
 export async function requestAnalysis<T>(
   path: string,
@@ -114,41 +115,69 @@ export async function requestAnalysis<T>(
   const timeoutMs = options.timeoutMs ?? config.analysis.timeoutMs;
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
+  const isScreeningRun = path === "/screening/run";
+  const startedAt = performance.now();
+  let outcome = "error";
+  let status: number | undefined;
 
   const headers: Record<string, string> = { accept: "application/json" };
   if (options.body !== undefined) {
     headers["content-type"] = "application/json";
   }
 
-  let response: Response;
   try {
-    response = await fetch(url, {
+    const response = await fetch(url, {
       method,
       headers,
       body: options.body === undefined ? undefined : JSON.stringify(options.body),
       signal: controller.signal,
     });
+    // 其他接口保留原有的响应头超时策略；筛选预算覆盖完整响应读取。
+    if (!isScreeningRun) clearTimeout(timer);
+    const payload = parseJson(await response.text());
+    status = response.status;
+
+    if (!response.ok) {
+      throw new AnalysisServiceError(response.status, normalizeErrorBody(payload, response.status));
+    }
+    if (payload === null) {
+      throw new AnalysisServiceError(STATUS_BAD_GATEWAY, {
+        error: CODE_INVALID_RESPONSE,
+        message: "分析服务返回内容无法解析为 JSON。",
+      });
+    }
+    outcome = "completed";
+    return payload as T;
   } catch (error) {
+    if (error instanceof AnalysisServiceError) {
+      status = error.status;
+      throw error;
+    }
+    if (controller.signal.aborted || (error instanceof Error && error.name === "AbortError")) {
+      outcome = "timeout";
+      status = 504;
+      throw new AnalysisServiceError(504, {
+        error: CODE_TIMEOUT,
+        message: isScreeningRun
+          ? `筛选请求超时（等待超过 ${timeoutMs} 毫秒），请稍后重试。`
+          : `分析服务请求超时（等待超过 ${timeoutMs} 毫秒），请稍后重试。`,
+      });
+    }
+    outcome = "unavailable";
+    status = STATUS_UNAVAILABLE;
     throw new AnalysisServiceError(STATUS_UNAVAILABLE, {
       error: CODE_SERVICE_UNAVAILABLE,
       message: `分析服务暂时不可用（${config.analysis.baseUrl}）：${describeError(error)}`,
     });
   } finally {
     clearTimeout(timer);
+    if (isScreeningRun) {
+      console.info("[api] screening/run", {
+        outcome,
+        status,
+        durationMs: Math.round(performance.now() - startedAt),
+        timeoutMs,
+      });
+    }
   }
-
-  const payload = parseJson(await response.text());
-
-  if (!response.ok) {
-    throw new AnalysisServiceError(response.status, normalizeErrorBody(payload, response.status));
-  }
-
-  if (payload === null) {
-    throw new AnalysisServiceError(STATUS_BAD_GATEWAY, {
-      error: CODE_INVALID_RESPONSE,
-      message: "分析服务返回内容无法解析为 JSON。",
-    });
-  }
-
-  return payload as T;
 }
