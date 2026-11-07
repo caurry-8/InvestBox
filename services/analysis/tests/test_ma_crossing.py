@@ -48,7 +48,7 @@ def test_every_ordered_pair_and_direction(left, right, operator, price):
     # 等值均线后改变最后一天价格，短均线变动幅度较大。
     left_period, right_period = int(left[2:]), int(right[2:])
     price = price if left_period < right_period else 25.0 - price
-    closes = [10.0] * 60 + [price]
+    closes = [10.0] * max(left_period, right_period) + [price]
     quotes = make_quotes(closes)
     metrics = compute_technical_metrics(quotes)
     for field, period in ((left, left_period), (right, right_period)):
@@ -96,7 +96,8 @@ def test_pair_requires_longer_period_plus_one_bar(left, right):
     ("ma5", field_ref("ma5")), ("ma10", field_ref("ma10")),
     ("ma20", field_ref("ma20")), ("ma60", field_ref("ma60")),
     ("ma5", 20), ("ma5", "ma20"), ("ma5", None),
-    ("ma5", field_ref("macd_dif")), ("ma5", field_ref("ma120")),
+    ("ma5", field_ref("macd_dif")), ("ma5", field_ref("ma240")),
+    ("ma120", field_ref("ma120")),
     ("ma5", {"field_ref": "ma20", "extra": 1}),
     ("macd_dif", field_ref("ma20")),
 ])

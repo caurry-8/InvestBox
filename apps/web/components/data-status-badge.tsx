@@ -57,7 +57,8 @@ const TONE_CLASSES: Record<DataStatusTone, string> = {
   error: styles.badgeError!,
 };
 
-export function DataStatusBadge() {
+/** inventoryOnly 用于可选板块的筛选页，避免把默认沪深范围误写成实际执行范围。 */
+export function DataStatusBadge({ inventoryOnly = false }: { inventoryOnly?: boolean }) {
   const [state, setState] = useState<LoadState>({ kind: "loading" });
 
   useEffect(() => {
@@ -86,7 +87,9 @@ export function DataStatusBadge() {
     }
 
     void load();
+    const refresh = setInterval(() => { void load(); }, 30000);
     return () => {
+      clearInterval(refresh);
       cancelled = true;
       controller.abort();
     };
@@ -124,20 +127,20 @@ export function DataStatusBadge() {
     >
       <span className={styles.label}>数据底座</span>
       <span className={styles.row} data-testid="data-status-scope">
-        筛选范围：
+        {inventoryOnly ? "本地数据：" : "筛选范围："}
         <span className={styles.value}>
-          {scope.label}（{scope.exchanges}）
+          {inventoryOnly ? "沪深及北交所" : `${scope.label}（${scope.exchanges}）`}
         </span>
-        <span className={styles.value}>{scope.stockCount}</span> 只
+        <span className={styles.value}>{inventoryOnly ? report.stock_count.toLocaleString() : scope.stockCount}</span> 只
       </span>
       <span className={styles.row}>
         数据日期：
         <span className={styles.value}>{report.latest_trade_date ?? "尚未同步"}</span>
       </span>
       <span className={styles.row}>
-        最近成功同步：
+        最近成功日线更新：
         <span className={styles.value} data-testid="data-status-last-successful">
-          {formatLastSuccessfulSync(report)}
+          {formatLastSuccessfulSync(report, { dataType: "daily_quote" })}
         </span>
       </span>
       <span className={styles.row}>
@@ -146,7 +149,7 @@ export function DataStatusBadge() {
           {status.text}
         </span>
       </span>
-      {scope.excludedCount ? (
+      {!inventoryOnly && scope.excludedCount ? (
         <span className={styles.row}>
           库内标的：
           <span className={styles.value}>{report.stock_count.toLocaleString()}</span> 只（含北交所{" "}

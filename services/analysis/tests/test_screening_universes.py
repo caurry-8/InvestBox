@@ -137,8 +137,8 @@ def target_with(technical: dict[str, object]) -> ScreeningTarget:
 
 
 class TestRegistry:
-    def test_lists_both_universes(self) -> None:
-        assert universe_names() == ("mock", "a_share")
+    def test_lists_all_universes(self) -> None:
+        assert universe_names() == ("mock", "a_share", "a_share_all")
 
     def test_capabilities_are_not_overclaimed(self) -> None:
         """能力必须如实声明：mock 只有财务 / 估值；a_share 三路真实取得到数据的。"""
@@ -147,6 +147,7 @@ class TestRegistry:
             UniverseCapability.VALUATION,
         }
         assert universe_capabilities("a_share") == {
+            UniverseCapability.IDENTITY,
             UniverseCapability.TECHNICAL,
             UniverseCapability.MARKET,
             UniverseCapability.VALUATION,
@@ -173,7 +174,8 @@ class TestRegistry:
         described = {item["name"]: item["capabilities"] for item in describe_universes()}
         assert described == {
             "mock": ["financial", "valuation"],
-            "a_share": ["market", "technical", "valuation"],
+            "a_share": ["identity", "market", "technical", "valuation"],
+            "a_share_all": ["identity", "market", "technical", "valuation"],
         }
 
     def test_create_mock_provider(self) -> None:
@@ -333,6 +335,7 @@ class TestAShareUniverse:
 
         assert universe.name == "a_share"
         assert universe.capabilities == {
+            UniverseCapability.IDENTITY,
             UniverseCapability.TECHNICAL,
             UniverseCapability.MARKET,
             UniverseCapability.VALUATION,

@@ -35,10 +35,14 @@ from typing import NamedTuple
 from app._compat import StrEnum
 from app.domain.quote import DailyQuote
 from app.domain.stock import Stock
-from app.indicators.models import CrossingWindow, TechnicalMetrics
+from app.indicators.family import EMA_HISTORY_BARS, FAMILY_FIELDS
+from app.indicators.models import ConsecutiveWindow, CrossingWindow, TechnicalMetrics
 from app.indicators.technical import compute_technical_metrics
+from app.screening.domain.operators import CONSECUTIVE_OPERATORS
 from app.screening.domain.rules import (
     Condition,
+    consecutive_coverage_key,
+    consecutive_value_key,
     event_coverage_key,
     event_value_key,
     field_reference_name,
@@ -64,6 +68,13 @@ TECHNICAL_FIELD_SOURCES: Mapping[str, str] = MappingProxyType(
         "ma10": "ma10",
         "ma20": "ma20",
         "ma60": "ma60",
+        "ma120": "ma120",
+        "nxx_decision": "nxx_decision",
+        "nxx_bull": "nxx_bull",
+        "bbi": "bbi",
+        "expma12": "expma12",
+        "expma50": "expma50",
+        "ma120_trend": "ma120_trend",
         "ma20_trend": "ma20_trend",
         "ma60_trend": "ma60_trend",
         "macd_dif": "macd_dif",
@@ -106,6 +117,7 @@ def build_technical_target(
     stock: Stock,
     quotes: Sequence[DailyQuote],
     *, conditions: tuple[Condition, ...] | None = None,
+    nxx_history: Sequence[DailyQuote] | None = None,
 ) -> ScreeningTarget:
     """由标的静态信息 + 行情序列构造一个带技术取值的筛选标的。
 
@@ -136,8 +148,17 @@ def build_technical_target(
             ) for condition in (conditions or ())
             if is_cross_event(condition) and (condition.lookback_days or 1) > 1
         }.values())
+        states = tuple({
+            consecutive_value_key(condition): ConsecutiveWindow(
+                left=condition.field, right=field_reference_name(condition.value) or "",
+                direction=condition.operator.value, days=condition.consecutive_days or 3,
+                key=consecutive_value_key(condition),
+                coverage_key=consecutive_coverage_key(condition),
+            ) for condition in (conditions or ()) if condition.operator in CONSECUTIVE_OPERATORS
+        }.values())
         metrics = compute_technical_metrics(
             quotes, required_fields=fields, crossing_windows=windows,
+            consecutive_windows=states, nxx_history=nxx_history,
         )
         technical = MappingProxyType({
             **technical_values(metrics),
@@ -162,10 +183,18 @@ def required_quote_days(conditions: tuple[Condition, ...], seed_days: int) -> in
         for name in names:
             if not name:
                 continue
-            if name.startswith("macd") or name == "rsi":
+            if name in FAMILY_FIELDS:
+                days = max(days, (24 + ((condition.consecutive_days or 3) - 1
+                                  if condition.operator in CONSECUTIVE_OPERATORS
+                                  else (condition.lookback_days or 1)))
+                           if name == "bbi" else EMA_HISTORY_BARS)
+            elif name.startswith("macd") or name == "rsi":
                 # 不缩短 EMA/Wilder 的种子历史；MACD 还须覆盖窗口最早日的前值。
                 days = max(days, seed_days, 34 + (condition.lookback_days or 1))
-            elif name in ("ma5", "ma10", "ma20", "ma60", "ma20_trend", "ma60_trend"):
+            elif name in (
+                "ma5", "ma10", "ma20", "ma60", "ma120",
+                "ma20_trend", "ma60_trend", "ma120_trend",
+            ):
                 period = int(name[2:].split("_")[0])
                 extra = (condition.lookback_days or 1) if is_cross_event(condition) else (
                     1 if name.endswith("_trend") else 0

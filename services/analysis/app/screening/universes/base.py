@@ -87,6 +87,7 @@ class UniverseCapability(StrEnum):
     #: 但来源与失败模式不同 —— 一条只要换手率的规则不该因为行情序列取不到而失败。
     MARKET = "market"
     TECHNICAL = "technical"
+    IDENTITY = "identity"
 
 
 class TargetDataStatus(StrEnum):
@@ -107,6 +108,7 @@ _CATEGORY_CAPABILITY: Mapping[FieldCategory, UniverseCapability] = MappingProxyT
         FieldCategory.TREND: UniverseCapability.FINANCIAL,
         FieldCategory.MARKET: UniverseCapability.MARKET,
         FieldCategory.TECHNICAL: UniverseCapability.TECHNICAL,
+        FieldCategory.IDENTITY: UniverseCapability.IDENTITY,
     }
 )
 
@@ -114,7 +116,7 @@ _CATEGORY_CAPABILITY: Mapping[FieldCategory, UniverseCapability] = MappingProxyT
 DEFAULT_UNIVERSE = "mock"
 
 #: 已知股票池名称（真正可用的名单由 registry 决定，这里只用于错误提示与校验）
-UNIVERSE_PROVIDER_NAMES: tuple[str, ...] = ("mock", "a_share")
+UNIVERSE_PROVIDER_NAMES: tuple[str, ...] = ("mock", "a_share", "a_share_all")
 
 
 class UniverseUnavailableError(StockDataError):

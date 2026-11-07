@@ -11,6 +11,7 @@
 import type {
   ScreeningConditionNode,
   ScreeningFieldReference,
+  ScreeningFieldDefinition,
   ScreeningGroupNode,
   ScreeningRuleNode,
 } from "@investbox/shared";
@@ -22,8 +23,77 @@ export const NO_VALUE_OPERATORS: ReadonlySet<string> = new Set([
   "stable",
 ]);
 
-export const MA_FIELDS = ["ma5", "ma10", "ma20", "ma60"] as const;
+export const MA_FIELDS = ["ma5", "ma10", "ma20", "ma60", "ma120"] as const;
 export const MAX_LOOKBACK_DAYS = 20;
+export const MANUAL_UNIVERSE = "a_share_all";
+export const BOARD_OPTIONS = { all: "全部市场", main: "主板", star: "科创板", chinext: "创业板", beijing: "北交所" } as const;
+export const MARKET_BOARDS = ["main", "star", "chinext", "beijing"] as const;
+export type MarketBoard = typeof MARKET_BOARDS[number];
+
+/** 普通手动入口只提供已接通真实全 A 股日线链路的能力；不改变 AI/DSL 字段注册表。 */
+const MANUAL_FIELDS = new Set<string>([
+  ...MA_FIELDS, "close", "ma20_trend", "ma60_trend", "ma120_trend",
+  "macd_dif", "macd_dea", "macd", "macd_signal", "rsi", "volume", "volume_ma20",
+  "nxx_decision", "expma12",
+]);
+
+export function manualOperators(field: ScreeningFieldDefinition): string[] {
+  if (!field.executable || !MANUAL_FIELDS.has(field.name)) return [];
+  const allowed = field.name === "nxx_decision" ? ["crosses_above", "crosses_below", "consecutive_above", "consecutive_below"]
+    : field.name === "expma12" ? ["crosses_above", "consecutive_above", "consecutive_below"]
+    : field.name.endsWith("_trend") ? ["rising", "falling", "stable"]
+    : field.name === "macd_signal" ? ["="]
+    : [">", ">=", "<", "<=", "=", "between", ...(
+      [...MA_FIELDS, "close"].includes(field.name) ? ["crosses_above", "crosses_below"] : []
+    ), ...(field.name === "close" ? ["consecutive_above", "consecutive_below"] : [])];
+  return allowed.filter((operator) => field.operators.includes(operator));
+}
+
+export function manualFields(fields: readonly ScreeningFieldDefinition[]): ScreeningFieldDefinition[] {
+  return fields.filter((field) => manualOperators(field).length > 0);
+}
+
+export function toggleBoard(selected: readonly MarketBoard[], board: MarketBoard): MarketBoard[] {
+  return MARKET_BOARDS.filter((item) => item === board ? !selected.includes(item) : selected.includes(item));
+}
+
+export function validateBoards(boards: readonly MarketBoard[]): string | null {
+  return boards.length === 0 ? "请选择至少一个市场板块。" : null;
+}
+
+export function validateManualFields(
+  drafts: readonly DraftCondition[], fields: readonly ScreeningFieldDefinition[],
+): string | null {
+  for (const [index, draft] of drafts.entries()) {
+    const field = fields.find((item) => item.name === draft.field);
+    if (!field || !manualOperators(field).includes(draft.operator)) {
+      return `条件 ${index + 1}：此条件暂不在手动筛选中提供，请更换或删除。原有 AI 规则不会被改写。`;
+    }
+  }
+  return null;
+}
+
+export function preferredOperator(field: ScreeningFieldDefinition): string {
+  if (field.kind === "trend" && field.operators.includes("rising")) return "rising";
+  if (field.operators.includes("crosses_above") && !MA_FIELDS.includes(field.name as typeof MA_FIELDS[number])
+    && field.name !== "close") return "crosses_above";
+  return field.operators.includes(">") ? ">" : field.operators[0] ?? ">=";
+}
+
+/** 默认呈现可直接修改的技术条件；旧服务没有 MA20 时使用其可执行字段。 */
+export function createManualDraft(
+  fields: readonly ScreeningFieldDefinition[], id: string,
+): DraftCondition | null {
+  const available = manualFields(fields);
+  const field = available.find((item) => item.name === "ma20") ?? available[0];
+  if (!field) return null;
+  return { id, field: field.name, operator: preferredOperator(field), value: "5", value2: "" };
+}
+
+export function supportsFieldComparison(draft: Pick<DraftCondition, "field" | "operator">): boolean {
+  return [...MA_FIELDS, "close"].includes(draft.field)
+    && [">", ">=", "<", "<=", "=", "above", "below"].includes(draft.operator);
+}
 
 export function supportsCrossWindow(draft: Pick<DraftCondition, "field" | "operator" | "value">): boolean {
   return isCrossOperator(draft.operator) || (
@@ -36,6 +106,13 @@ export function validateDraftWindows(
   drafts: DraftCondition[], availableMaxDays = MAX_LOOKBACK_DAYS,
 ): string | null {
   for (const [index, draft] of drafts.entries()) {
+    if (isConsecutiveOperator(draft.operator)) {
+      const raw = draft.consecutiveDays ?? "3";
+      const days = Number(raw);
+      if (!/^\d+$/.test(raw) || !Number.isInteger(days) || days < 1 || days > MAX_LOOKBACK_DAYS) {
+        return `条件 ${index + 1}：连续天数必须是 1-${MAX_LOOKBACK_DAYS} 的整数。`;
+      }
+    }
     if (!supportsCrossWindow(draft)) continue;
     const raw = draft.lookbackDays ?? "1";
     const days = Number(raw);
@@ -47,23 +124,37 @@ export function validateDraftWindows(
   return null;
 }
 
+export function isConsecutiveOperator(operator: string): boolean {
+  return operator === "consecutive_above" || operator === "consecutive_below";
+}
+
 export function isCrossOperator(operator: string): boolean {
   return operator === "crosses_above" || operator === "crosses_below";
 }
 
-export function crossReferenceOptions(field: string): string[] {
+export function crossReferenceOptions(field: string, operator = "crosses_above"): string[] {
+  if (isConsecutiveOperator(operator)) {
+    return ({ nxx_decision: ["nxx_bull"], expma12: ["expma50"], close: ["bbi"] } as Record<string, string[]>)[field] ?? [];
+  }
+  if (field === "nxx_decision") return ["nxx_bull"];
+  if (field === "expma12") return operator === "crosses_above" ? ["expma50"] : [];
+  if (field === "close") return [...MA_FIELDS, ...(operator === "crosses_above" ? ["bbi"] : [])];
   return MA_FIELDS.filter((name) => name !== field);
 }
 
 /** 切换到关系条件时清除原数值；切回数值条件时清除字段引用。 */
 export function changeDraftOperator(draft: DraftCondition, operator: string): DraftCondition {
-  if (isCrossOperator(operator)) {
-    const options = crossReferenceOptions(draft.field);
+  if (isCrossOperator(operator) || isConsecutiveOperator(operator)) {
+    const options = crossReferenceOptions(draft.field, operator);
     const value = options.includes(draft.value) ? draft.value : options[0] ?? "";
-    return { ...draft, operator, value, value2: "" };
+    return { ...draft, operator, value, value2: "", valueKind: undefined,
+      ...(isConsecutiveOperator(operator) ? { consecutiveDays: draft.consecutiveDays ?? "3" } : {}) };
   }
-  if (isCrossOperator(draft.operator)) {
-    return { ...draft, operator, value: "", value2: "" };
+  if (isCrossOperator(draft.operator) || isConsecutiveOperator(draft.operator)) {
+    return { ...draft, operator, value: "", value2: "", valueKind: undefined };
+  }
+  if (draft.valueKind === "field" && !supportsFieldComparison({ ...draft, operator })) {
+    return { ...draft, operator, value: "", value2: "", valueKind: undefined };
   }
   return { ...draft, operator };
 }
@@ -79,6 +170,10 @@ export interface DraftCondition {
   value2: string;
   /** 交叉窗口输入；省略时沿用旧的单日 DSL。 */
   lookbackDays?: string;
+  /** 连续状态的独立数字输入，默认 3。 */
+  consecutiveDays?: string;
+  /** 普通数值比较可明确选择另一个均线字段；不把字段名当自由文本值。 */
+  valueKind?: "field";
 }
 
 /** 生成自增 id 的工厂；抽出来是为了让测试拿到确定性的 id。 */
@@ -119,9 +214,16 @@ export function toConditionNode(draft: DraftCondition): ScreeningConditionNode {
     node.lookback_days = Number(draft.lookbackDays);
   }
 
+  if (isConsecutiveOperator(draft.operator)) {
+    const error = validateDraftWindows([draft]);
+    if (error) throw new RangeError(error);
+    node.consecutive_days = Number(draft.consecutiveDays ?? "3");
+  }
   if (NO_VALUE_OPERATORS.has(draft.operator)) return node;
 
-  if (isCrossOperator(draft.operator)) {
+  if (isCrossOperator(draft.operator) || isConsecutiveOperator(draft.operator) || (
+    draft.valueKind === "field" && supportsFieldComparison(draft)
+  )) {
     // 只生成类型化操作数；非法或空选择交给后端校验，不转成数字或自由文本。
     if (draft.value !== "") node.value = { field_ref: draft.value };
     return node;
@@ -143,6 +245,25 @@ export function toConditionNode(draft: DraftCondition): ScreeningConditionNode {
 /** 多行条件 → 顶层的扁平 AND 规则。 */
 export function buildRule(drafts: DraftCondition[]): ScreeningGroupNode {
   return { logic: "and", conditions: drafts.map(toConditionNode) };
+}
+
+/** 板块始终限定范围，技术条件可选全部满足 / 任一满足；使用原有 AND/OR DSL。 */
+export function buildManualRule(
+  drafts: DraftCondition[], selection: readonly MarketBoard[] | keyof typeof BOARD_OPTIONS,
+  logic: "and" | "or" = "and",
+): ScreeningGroupNode {
+  // 兼容既有内部调用；新 UI 始终传四按钮的选中数组。
+  const boards = typeof selection === "string"
+    ? selection === "all" ? [...MARKET_BOARDS] : [selection] : selection;
+  const error = validateBoards(boards);
+  if (error) throw new RangeError(error);
+  const technical = { ...buildRule(drafts), logic };
+  if (MARKET_BOARDS.every((board) => boards.includes(board)) && drafts.length > 0) return technical;
+  const leaves = MARKET_BOARDS.filter((board) => boards.includes(board))
+    .map((board) => ({ field: "board", operator: "=", value: board }));
+  const condition = leaves.length === 1 ? leaves[0] : { logic: "or" as const, conditions: leaves };
+  return { logic: "and", conditions: [condition, ...(logic === "and" ? technical.conditions
+    : technical.conditions.length ? [technical] : [])] };
 }
 
 /**
@@ -211,7 +332,10 @@ export function draftsFromRule(
       operator: leaf.operator,
       value: texts.value,
       value2: texts.value2,
+      ...(!isCrossOperator(leaf.operator) && !isConsecutiveOperator(leaf.operator) && isFieldReference(leaf.value)
+        ? { valueKind: "field" as const } : {}),
       ...(leaf.lookback_days !== undefined ? { lookbackDays: String(leaf.lookback_days) } : {}),
+      ...(leaf.consecutive_days !== undefined ? { consecutiveDays: String(leaf.consecutive_days) } : {}),
     };
   });
 }
@@ -257,7 +381,10 @@ export function partialDraftsFromRule(
       operator: node.operator,
       value: texts.value,
       value2: texts.value2,
+      ...(!isCrossOperator(node.operator) && !isConsecutiveOperator(node.operator) && isFieldReference(node.value)
+        ? { valueKind: "field" as const } : {}),
       ...(node.lookback_days !== undefined ? { lookbackDays: String(node.lookback_days) } : {}),
+      ...(node.consecutive_days !== undefined ? { consecutiveDays: String(node.consecutive_days) } : {}),
     });
   }
 

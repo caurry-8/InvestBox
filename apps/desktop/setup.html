@@ -1,0 +1,17 @@
+<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; img-src 'none'; connect-src 'none'; base-uri 'none'; form-action 'none'">
+<title>欢迎使用 InvestBox</title><style>
+body{margin:0;background:#f4f7fb;color:#182943;font:17px 'Segoe UI','Microsoft YaHei',sans-serif}main{max-width:560px;margin:12vh auto;padding:36px;background:#fff;border:1px solid #dce4ee;border-radius:18px}small{color:#5c6a7d;line-height:1.8}h1{font-size:28px}p{line-height:1.8}input{box-sizing:border-box;width:100%;padding:13px;border:1px solid #a8b8cc;border-radius:8px;margin:12px 0}button{padding:12px 22px;border:0;border-radius:8px;background:#2258c5;color:#fff;font-size:16px;margin:12px 12px 0 0;cursor:pointer}button:disabled{opacity:.5;cursor:wait}button.secondary{background:#eaf0fa;color:#2258c5}progress{width:100%;height:16px}[hidden]{display:none!important}#feedback{font-size:14px}#date{font-size:15px;color:#526178}
+</style></head><body><main>
+<small>InvestBox · 家庭版</small><h1 id="title">正在准备</h1>
+<p id="message" role="status">正在准备…</p><p id="date" hidden></p>
+<progress id="progress" hidden></progress><small id="counts"></small>
+<section id="credential" hidden><label for="token">Tushare Token</label>
+<input id="token" type="password" autocomplete="off" spellcheck="false" maxlength="256" placeholder="输入后安全保存">
+<small id="configured">Token 未配置</small><p id="feedback" role="status"></p>
+<button id="save">保存并继续</button><button class="secondary" id="test">测试 Token</button>
+<button class="secondary" id="local">暂不配置，使用本地行情</button>
+</section>
+<button id="start" hidden>开始设置</button><button id="finish" hidden>开始选股</button><button class="secondary" id="retry" hidden>重试检查</button><button class="secondary" id="change" hidden>修改 Token</button>
+<p id="offline" hidden><small>将使用本地已有行情；请留意最新行情日期。</small></p>
+</main><script src="setup-renderer.js"></script></body></html>

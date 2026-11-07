@@ -143,6 +143,10 @@ class ScreeningTarget:
 
         返回 None 只表示「没有这个值」，不表示 0 —— 执行器会把它判定为不满足。
         """
+        if field_name == "board":
+            from app.screening.boards import classify_board
+
+            return classify_board(self.symbol, self.exchange)
         for namespace in (self.financial, self.valuation, self.market_data):
             value = namespace.get(field_name)
             if isinstance(value, (int, float)) and not isinstance(value, bool):

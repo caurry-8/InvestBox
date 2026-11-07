@@ -601,7 +601,7 @@ describe("解析失败后的页面状态", () => {
     // mock 是人造样本池（唯一还在宣传财务能力），不给用户选，
     // 失败态里也就不会再冒出「模拟指标（财务 / 估值，无行情）」。
     assert.equal(SELECTABLE_UNIVERSES.includes("mock"), false);
-    assert.deepEqual(SELECTABLE_UNIVERSES, ["a_share"]);
+    assert.deepEqual(SELECTABLE_UNIVERSES, ["a_share", "a_share_all"]);
     for (const name of SELECTABLE_UNIVERSES) {
       assert.doesNotMatch(UNIVERSE_LABELS[name] ?? "", /模拟指标/);
     }
@@ -1193,7 +1193,7 @@ describe("formatActual", () => {
   it("趋势取值也要本地化 —— 结果表里显示 `rising` 等于把内部枚举丢给用户", () => {
     assert.equal(formatActual("rising"), "上升");
     assert.equal(formatActual("falling"), "下降");
-    assert.equal(formatActual("stable"), "稳定");
+    assert.equal(formatActual("stable"), "横盘");
   });
 
   it("没有对应中文的字符串原样展示（不硬编一个猜测的翻译）", () => {
@@ -1242,7 +1242,7 @@ describe("resultSummaryLines", () => {
   });
 
   it("用户可选的股票池就是生产股票池，且每个都有展示名", () => {
-    assert.deepEqual(SELECTABLE_UNIVERSES, ["a_share"]);
+    assert.deepEqual(SELECTABLE_UNIVERSES, ["a_share", "a_share_all"]);
     for (const name of SELECTABLE_UNIVERSES) {
       assert.equal(typeof UNIVERSE_LABELS[name], "string", `${name} 缺展示名`);
     }
@@ -1288,11 +1288,11 @@ describe("operatorLabel", () => {
     assert.equal(operatorLabel("="), "=");
   });
 
-  it("rising / between 这类 operator 原样保留 —— 都映射成中文就分不清选项了", () => {
-    assert.equal(operatorLabel("rising"), "rising");
-    assert.equal(operatorLabel("falling"), "falling");
-    assert.equal(operatorLabel("stable"), "stable");
-    assert.equal(operatorLabel("between"), "between");
+  it("趋势及范围 operator 使用可区分的中文展示，内部值不变", () => {
+    assert.equal(operatorLabel("rising"), "上升");
+    assert.equal(operatorLabel("falling"), "下降");
+    assert.equal(operatorLabel("stable"), "横盘");
+    assert.equal(operatorLabel("between"), "介于");
   });
 
   it("三个趋势 operator 的展示形式互不相同", () => {

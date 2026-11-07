@@ -84,6 +84,10 @@
   width: 110px;
 }
 
+.windowInput {
+  width: 76px;
+}
+
 .examples {
   display: flex;
   align-items: center;
@@ -928,6 +932,41 @@
   display: flex;
   flex-direction: column;
   gap: 8px;
+}
+
+.boardSection {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.boardButtons {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.boardButton {
+  min-width: 84px;
+  min-height: 38px;
+  padding: 7px 12px;
+  border: 1px solid color-mix(in srgb, currentColor 25%, transparent);
+  border-radius: 8px;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+  font: inherit;
+}
+
+.boardButton[aria-pressed="true"] {
+  border-color: #136b52;
+  background: #136b52;
+  color: #fff;
+}
+
+.boardButton:focus-visible {
+  outline: 2px solid #3c987c;
+  outline-offset: 3px;
 }
 
 .row {

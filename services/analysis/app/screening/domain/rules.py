@@ -26,7 +26,12 @@ from dataclasses import dataclass
 
 from app._compat import StrEnum
 from app.screening.domain.fields import get_field
-from app.screening.domain.operators import CROSS_OPERATORS, OPERATOR_LABELS, Operator
+from app.screening.domain.operators import (
+    CONSECUTIVE_OPERATORS,
+    CROSS_OPERATORS,
+    OPERATOR_LABELS,
+    Operator,
+)
 
 __all__ = [
     "FIELD_REF_KEY",
@@ -76,6 +81,16 @@ def is_cross_event(condition: Condition) -> bool:
     )
 
 
+def consecutive_value_key(condition: Condition) -> str:
+    reference = field_reference_name(condition.value)
+    return (f"_consecutive_{condition.field}_{reference}_{condition.operator.value}_"
+            f"{condition.consecutive_days or 3}")
+
+
+def consecutive_coverage_key(condition: Condition) -> str:
+    return f"{consecutive_value_key(condition)}_complete"
+
+
 def event_value_key(condition: Condition) -> str:
     """单日沿用旧快照；多日按方向保存，窗口可同时出现两种交叉。"""
     reference = field_reference_name(condition.value)
@@ -98,7 +113,9 @@ def required_value_fields(rule: RuleNode) -> tuple[str, ...]:
     names: set[str] = set()
     for condition in iter_conditions(rule):
         reference = field_reference_name(condition.value)
-        if is_cross_event(condition):
+        if condition.operator in CONSECUTIVE_OPERATORS:
+            names.add(consecutive_coverage_key(condition))
+        elif is_cross_event(condition):
             names.add(event_coverage_key(condition))
         else:
             names.add(condition.field)
@@ -131,11 +148,15 @@ def format_condition_label(field_name: str, operator: Operator, value: object) -
     if reference is not None:
         referenced = get_field(reference)
         other = referenced.label if referenced else reference
-        if operator in CROSS_OPERATORS:
+        if operator in CROSS_OPERATORS | CONSECUTIVE_OPERATORS:
             return f"{label} {OPERATOR_LABELS[operator]} {other}"
         return f"{label} {operator.value} {other}"
 
     text = f"{label} {operator.value} {value}"
+    if field_name == "board":
+        from app.screening.boards import BOARD_LABELS
+
+        return f"{label}：{BOARD_LABELS.get(str(value), str(value))}"
     return f"{text}{unit}" if unit else text
 
 
@@ -150,11 +171,15 @@ class Condition:
     path: str = ""
     #: 仅交叉事件可用；None 保留旧规则的序列化形态。
     lookback_days: int | None = None
+    #: 连续状态独立参数；省略时为 3，不复用交叉窗口。
+    consecutive_days: int | None = None
 
     @property
     def label(self) -> str:
         """人类可读的条件描述。"""
         label = format_condition_label(self.field, self.operator, self.value)
+        if self.operator in CONSECUTIVE_OPERATORS:
+            return f"连续 {self.consecutive_days or 3} 个有效交易日：{label}"
         return f"最近 {self.lookback_days} 个有效交易日内：{label}" if (
             self.lookback_days and self.lookback_days > 1
         ) else label
@@ -168,6 +193,8 @@ class Condition:
             payload["value"] = self.value
         if self.lookback_days is not None:
             payload["lookback_days"] = self.lookback_days
+        if self.consecutive_days is not None:
+            payload["consecutive_days"] = self.consecutive_days
         return payload
 
 

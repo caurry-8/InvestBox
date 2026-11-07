@@ -7,15 +7,15 @@ import { ScreeningBuilder } from "@/components/screening-builder";
 import styles from "../page.module.css";
 
 export const metadata: Metadata = {
-  title: "智能选股 · InvestBox",
-  description: "用一句话描述你想找什么样的股票：AI 只负责理解，你确认后由确定性引擎执行筛选",
+  title: "条件选股 · InvestBox",
+  description: "手动选择技术指标和条件，一键筛选股票；AI 自然语言理解作为辅助入口",
 };
 
 /**
- * 智能选股页 —— InvestBox 的核心产品页。
+ * 条件选股页 —— InvestBox 的核心产品页。
  *
  * ```text
- * 自然语言 → 解析 → 展示 AI 理解的条件 → 用户确认 → 确定性筛选 → 结果 → 改条件再筛
+ * 手动选择条件 → 确定性筛选 → 结果；自然语言解析为辅助入口。
  * ```
  *
  * 「解析」与「执行」仍是两个明确分开的步骤：解析成功不会自动跑筛选，
@@ -28,14 +28,14 @@ export default function ScreeningPage() {
     <div className={styles.page}>
       <main className={styles.main}>
         <header className={styles.header}>
-          <h1 className={styles.title}>智能选股</h1>
+          <h1 className={styles.title}>条件选股</h1>
           <p className={styles.subtitle}>
-            用一句话描述你想找什么样的股票。AI 只负责把话翻译成明确的筛选条件，
-            你确认之后才开始计算 —— 哪只股票入选由固定规则算出，不是模型说了算。
+            选择指标、设置条件，一键筛选股票。也可以用自然语言辅助填写条件，
+            筛选结果始终由明确的规则计算。
           </p>
         </header>
 
-        <DataStatusBadge />
+        <DataStatusBadge inventoryOnly />
 
         <ScreeningBuilder />
 

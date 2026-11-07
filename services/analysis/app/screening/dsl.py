@@ -128,6 +128,10 @@ def _parse_node(
 def _parse_group(
     payload: dict[str, object], *, path: str, issues: list[RuleIssue]
 ) -> ConditionGroup | None:
+    if "consecutive_days" in payload:
+        issues.append(RuleIssue(
+            CODE_INVALID_VALUE_TYPE, "consecutive_days 必须设置在连续状态条件上。", path,
+        ))
     if "lookback_days" in payload:
         issues.append(RuleIssue(
             CODE_INVALID_VALUE_TYPE, "lookback_days 必须设置在交叉条件上，不能放在逻辑组上。", path,
@@ -228,10 +232,17 @@ def _parse_condition(
             CODE_INVALID_VALUE_TYPE, "lookback_days 必须是 1-20 的整数。", path,
         ))
         return None
+    consecutive = payload.get("consecutive_days")
+    if "consecutive_days" in payload and type(consecutive) is not int:
+        issues.append(RuleIssue(
+            CODE_INVALID_VALUE_TYPE, "consecutive_days 必须是 1-20 的整数。", path,
+        ))
+        return None
     return Condition(
         field=field,
         operator=operator,
         value=payload.get("value"),
         path=path,
         lookback_days=lookback,
+        consecutive_days=consecutive,
     )

@@ -56,6 +56,7 @@ export const DEFAULT_UNIVERSE = "a_share";
 export const UNIVERSE_LABELS: Record<string, string> = {
   mock: "模拟指标（财务 / 估值，无行情）",
   a_share: `${SCREENING_SCOPE_LABEL}（技术 + 行情 + 估值）`,
+  a_share_all: "全部 A 股（沪深及北交所）",
 };
 
 /**
@@ -68,6 +69,7 @@ export const UNIVERSE_LABELS: Record<string, string> = {
 export const UNIVERSE_SHORT_LABELS: Record<string, string> = {
   mock: "模拟指标",
   a_share: "沪深 A 股",
+  a_share_all: "全部 A 股",
 };
 
 /**
@@ -667,6 +669,8 @@ export async function confirmAndRun(
 
 /** 比较符的展示形式。`above` / `below` 与 `>` / `<` 同义，这里统一成符号。 */
 const OPERATOR_LABELS: Record<string, string> = {
+  consecutive_above: "均高于",
+  consecutive_below: "均低于",
   crosses_above: "上穿",
   crosses_below: "下穿",
   ">": ">",
@@ -685,34 +689,42 @@ const OPERATOR_LABELS: Record<string, string> = {
 const STATE_VALUE_LABELS: Record<string, string> = {
   rising: "上升",
   falling: "下降",
-  stable: "稳定",
+  stable: "横盘",
 };
 
-const ENUM_LABELS: Record<string, string> = {
+export const TECHNICAL_LABELS: Readonly<Record<string, string>> = {
+  main: "主板", star: "科创板", chinext: "创业板", beijing: "北交所",
+  consecutive_above: "均高于",
+  consecutive_below: "均低于",
   crosses_above: "上穿",
   crosses_below: "下穿",
   golden_cross: "金叉",
   death_cross: "死叉",
   none: "未交叉",
+  not_satisfied: "未满足",
   // 趋势字段的取值。结果表里出现的是后端算出的 `actual`，
   // 直接展示 `rising` 等于把内部枚举丢给用户看。
-  rising: "上升",
-  falling: "下降",
-  stable: "稳定",
+  ...STATE_VALUE_LABELS,
+  flat: "横盘",
+  unknown: "无法判断",
 };
 
 /**
  * 比较符的展示形式。
  *
- * 只做「`>=` → `≥`」这一层等价替换，**不**把 `rising` 这类 operator 也映射成
- * 中文词 —— 编辑器下拉框要靠 option 的取值区分选项，三个都显示成「处于」
- * 就没人分得清哪个是哪个了。
+ * 内部枚举保持不变，下拉框和结果使用统一的中文标签。
  */
 const COMPARISON_LABELS: Record<string, string> = {
+  ...TECHNICAL_LABELS,
+  consecutive_above: "均高于",
+  consecutive_below: "均低于",
   crosses_above: "上穿",
   crosses_below: "下穿",
   ">=": "≥",
   "<=": "≤",
+  between: "介于",
+  above: ">",
+  below: "<",
 };
 
 export function operatorLabel(operator: string): string {
@@ -804,7 +816,7 @@ function formatValue(node: ScreeningConditionNode, fields: readonly ScreeningFie
   }
 
   if (typeof raw === "string") {
-    return ENUM_LABELS[raw] ?? raw;
+    return TECHNICAL_LABELS[raw] ?? raw;
   }
 
   return `${raw}${unit}`;
@@ -857,8 +869,10 @@ export function describeRule(
     rows.push({
       depth,
       connector,
-      label: (node.lookback_days && node.lookback_days > 1
-        ? `最近 ${node.lookback_days} 个有效交易日内：` : "") + fieldLabel(node.field, fields),
+      label: (["consecutive_above", "consecutive_below"].includes(node.operator)
+        ? `连续 ${node.consecutive_days ?? 3} 个有效交易日：`
+        : node.lookback_days && node.lookback_days > 1
+          ? `最近 ${node.lookback_days} 个有效交易日内：` : "") + fieldLabel(node.field, fields),
       operator: OPERATOR_LABELS[node.operator] ?? node.operator,
       value: formatValue(node, fields),
       isGroup: false,
@@ -883,7 +897,7 @@ export function describeRule(
 /** 逐标的的取值展示：`actual` 为 null 表示「没有这个值」，不要显示成 0。 */
 export function formatActual(actual: number | string | null): string {
   if (actual === null || actual === undefined) return "无数据";
-  if (typeof actual === "string") return ENUM_LABELS[actual] ?? actual;
+  if (typeof actual === "string") return TECHNICAL_LABELS[actual] ?? actual;
   return String(actual);
 }
 
@@ -895,7 +909,9 @@ export function formatActual(actual: number | string | null): string {
  * 所以这里只做**展示层**的符号统一，不改 `label` 本身携带的信息。
  */
 export function displayConditionLabel(label: string): string {
-  return label.replace(/>=/g, "≥").replace(/<=/g, "≤");
+  return label.replace(/>=/g, "≥").replace(/<=/g, "≤")
+    .replace(/\b(consecutive_above|consecutive_below|crosses_above|crosses_below|golden_cross|death_cross|rising|falling|stable|flat|unknown|not_satisfied|none)\b/g,
+      (value) => TECHNICAL_LABELS[value] ?? value);
 }
 
 /** 结果区顶部的统计口径。刻意把「没数据」与「不符合条件」分开。 */

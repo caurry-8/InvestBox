@@ -11,7 +11,7 @@
  *    - 其余情况 → 「数据底座未就绪」（错误色），并把 `reason` 带出来
  * 2. **底座已就绪**（`is_ready=true`）→ 正常。
  *    - 若**当前能力依赖的**数据源里还有 `failed`，**不隐藏**：降为预警色并点名，
- *      例如「已更新（部分数据源异常）」。
+ *      例如「本地数据可用（部分数据源异常）」。
  *
  * 两处容易做错的边界，都在这里被钉住：
  *
@@ -122,10 +122,17 @@ export function pickDataStatusLabel(report: StatusSignal): DataStatusLabel {
         state.sync_status === "failed" && BADGE_RELEVANT_DATA_TYPES.has(state.data_type),
     )
     .map(describeIssue);
-  if (faults.length === 0) {
-    return { text: "已更新", tone: "ready", issues: [] };
+  const coverageWarnings = report.sync_states
+    .filter((state) => state.data_type === "daily_quote" && state.sync_status === "pending"
+      && /待核实|覆盖|未验证/.test(state.notes ?? ""))
+    .map(describeIssue);
+  if (coverageWarnings.length) {
+    return { text: "本地数据可用（行情覆盖待核实）", tone: "pending", issues: [...faults, ...coverageWarnings] };
   }
-  return { text: "已更新（部分数据源异常）", tone: "pending", issues: faults };
+  if (faults.length === 0) {
+    return { text: "本地数据可用", tone: "ready", issues: [] };
+  }
+  return { text: "本地数据可用（部分数据源异常）", tone: "pending", issues: faults };
 }
 
 /** 从未成功同步过时的文案。 */
@@ -190,12 +197,13 @@ export function formatUtcToLocal(
  */
 export function formatLastSuccessfulSync(
   report: {
-    sync_states: ReadonlyArray<{ last_successful_sync_at?: string | null }>;
+    sync_states: ReadonlyArray<{ data_type?: string; last_successful_sync_at?: string | null }>;
   },
-  options: { timeZone?: string } = {},
+  options: { timeZone?: string; dataType?: string } = {},
 ): string {
   // 都是同一格式的 UTC 串，字典序最大值就是时间最大值
   const latest = report.sync_states
+    .filter((state) => !options.dataType || state.data_type === options.dataType)
     .map((state) => state.last_successful_sync_at)
     .filter((value): value is string => !!value)
     .sort()

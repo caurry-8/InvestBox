@@ -1,6 +1,14 @@
 import type { NextConfig } from "next";
+import { resolve } from "node:path";
+
+const workspaceRoot = resolve(__dirname, "../..");
 
 const nextConfig: NextConfig = {
+  turbopack: { root: workspaceRoot },
+  ...(process.env.INVESTBOX_DESKTOP_BUILD === "1" ? {
+    output: "standalone" as const,
+    outputFileTracingRoot: workspaceRoot,
+  } : {}),
   // monorepo 内的共享包以源码形式存在，需要显式转译。
   transpilePackages: ["@investbox/shared"],
 

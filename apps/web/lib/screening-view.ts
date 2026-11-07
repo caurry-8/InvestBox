@@ -115,6 +115,7 @@ export function simplifyRule(rule: ScreeningGroupNode | null): ScreeningGroupNod
 
 /** 字段业务分类的展示名。与后端 `FieldCategory` 一一对应。 */
 export const CATEGORY_LABELS: Record<ScreeningFieldCategory, string> = {
+  identity: "市场板块",
   financial: "财务",
   valuation: "估值",
   market: "行情",
@@ -124,6 +125,7 @@ export const CATEGORY_LABELS: Record<ScreeningFieldCategory, string> = {
 
 /** 卡片顺序：基本面 → 估值 → 当日行情 → 趋势 → 技术。 */
 export const CATEGORY_ORDER: readonly ScreeningFieldCategory[] = [
+  "identity",
   "financial",
   "valuation",
   "market",

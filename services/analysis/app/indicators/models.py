@@ -40,7 +40,21 @@ class CrossingWindow:
     key: str
     coverage_key: str
 
+
+@dataclass(frozen=True, slots=True)
+class ConsecutiveWindow:
+    """最新日结束的连续关系计划，与交叉事件窗口分开。"""
+
+    left: str
+    right: str
+    direction: str
+    days: int
+    key: str
+    coverage_key: str
+
+
 __all__ = [
+    "ConsecutiveWindow",
     "IndicatorInputError",
     "MacdSignal",
     "PriceBasis",
@@ -126,8 +140,15 @@ class TechnicalMetrics:
 
     ma5: float | None = None
     ma10: float | None = None
+    ma120: float | None = None
+    ma120_trend: TrendState | None = None
+    nxx_decision: float | None = None
+    nxx_bull: float | None = None
+    bbi: float | None = None
+    expma12: float | None = None
+    expma50: float | None = None
     close: float | None = None
-    #: 内部预计算事件，不作为可自由选择的筛选字段暴露。
+    #: 内部预计算关系（交叉与连续状态），不作为可自由选择的筛选字段暴露。
     ma_crosses: dict[str, str | None] = field(default_factory=dict)
 
     def to_dict(self) -> dict[str, object]:
@@ -142,6 +163,13 @@ class TechnicalMetrics:
             "ma10": self.ma10,
             "close": self.close,
             "ma60": self.ma60,
+            "ma120": self.ma120,
+            "nxx_decision": self.nxx_decision,
+            "nxx_bull": self.nxx_bull,
+            "bbi": self.bbi,
+            "expma12": self.expma12,
+            "expma50": self.expma50,
+            "ma120_trend": self.ma120_trend.value if self.ma120_trend else None,
             "ma20_trend": self.ma20_trend.value if self.ma20_trend else None,
             "ma60_trend": self.ma60_trend.value if self.ma60_trend else None,
             "macd": self.macd,

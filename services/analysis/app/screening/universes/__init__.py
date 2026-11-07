@@ -28,10 +28,11 @@ from app.datasource.financial_provider import FinancialProvider
 from app.datasource.market_provider import MarketProvider
 from app.datasource.quote_provider import QuoteProvider
 from app.datasource.valuation_provider import ValuationProvider
+from app.indicators.family import FAMILY_FIELDS
 from app.repository import StockRepository
-from app.screening.domain.rules import Condition
+from app.screening.domain.rules import Condition, field_reference_name
 from app.screening.technical_adapter import required_quote_days
-from app.screening.universes.a_share import AShareUniverseProvider
+from app.screening.universes.a_share import AllAShareUniverseProvider, AShareUniverseProvider
 from app.screening.universes.base import (
     DEFAULT_UNIVERSE,
     UNIVERSE_PROVIDER_NAMES,
@@ -74,6 +75,7 @@ UNIVERSE_PROVIDERS: Mapping[str, type[ScreeningUniverseProvider]] = MappingProxy
     {
         MockUniverseProvider.name: MockUniverseProvider,
         AShareUniverseProvider.name: AShareUniverseProvider,
+        AllAShareUniverseProvider.name: AllAShareUniverseProvider,
     }
 )
 
@@ -110,14 +112,18 @@ def create_universe_provider(
     明确的 400，而不是等构造失败。
     """
     provider = UNIVERSE_PROVIDERS[name]
-    if provider is AShareUniverseProvider:
+    if issubclass(provider, AShareUniverseProvider):
         quote_days = settings.screening_quote_days
         if technical_conditions and any(
-            condition.lookback_days is not None or condition.field == "close"
+            condition.lookback_days is not None
+            or condition.field in ("close", "ma120", "ma120_trend")
+            or field_reference_name(condition.value) == "ma120"
+            or condition.field in FAMILY_FIELDS
+            or field_reference_name(condition.value) in FAMILY_FIELDS
             for condition in technical_conditions
         ):
             quote_days = required_quote_days(technical_conditions, quote_days)
-        return AShareUniverseProvider(
+        return provider(
             repository,
             quote_provider,
             financial_provider,

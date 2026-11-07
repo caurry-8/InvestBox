@@ -29,6 +29,14 @@ import {
 } from "./data-status";
 import { SCREENING_SCOPE } from "./screening-scope";
 
+it("日线成功时间不使用更晚的财务同步时间", () => {
+  const report = { sync_states: [
+    { data_type: "daily_quote", last_successful_sync_at: "2026-10-16T08:00:00Z" },
+    { data_type: "financial", last_successful_sync_at: "2026-10-19T08:00:00Z" },
+  ] };
+  assert.equal(formatLastSuccessfulSync(report, { dataType: "daily_quote", timeZone: "UTC" }), "2026-10-16 08:00");
+});
+
 function signal(overrides: Partial<StatusSignal> = {}): StatusSignal {
   return {
     is_ready: true,
@@ -39,7 +47,7 @@ function signal(overrides: Partial<StatusSignal> = {}): StatusSignal {
 }
 
 describe("pickDataStatusLabel", () => {
-  it("底座已就绪且没有失败类别 → 已更新", () => {
+  it("底座已就绪且没有失败类别 → 本地数据可用", () => {
     const label = pickDataStatusLabel(
       signal({
         sync_states: [
@@ -49,7 +57,7 @@ describe("pickDataStatusLabel", () => {
       }),
     );
 
-    assert.equal(label.text, "已更新");
+    assert.equal(label.text, "本地数据可用");
     assert.equal(label.tone, "ready");
     assert.deepEqual(label.issues, []);
   });
@@ -75,10 +83,10 @@ describe("pickDataStatusLabel", () => {
 
     assert.notEqual(label.text, "数据源异常");
     assert.equal(label.tone, "pending");
-    assert.equal(label.text, "已更新（部分数据源异常）");
+    assert.equal(label.text, "本地数据可用（部分数据源异常）");
   });
 
-  it("**本轮修复**：trade_cal 不可用但 daily 回退成功 → 状态就是「已更新」", () => {
+  it("**本轮修复**：trade_cal 不可用但 daily 回退成功 → 状态就是「本地数据可用」", () => {
     // 同步侧改用 success 收尾（并把 trade_cal + fallback 写进 notes），
     // 徽标因此不再报警 —— 「不要因为一个辅助数据源失败就把行情整体标成异常」。
     const label = pickDataStatusLabel(
@@ -94,7 +102,7 @@ describe("pickDataStatusLabel", () => {
       }),
     );
 
-    assert.equal(label.text, "已更新");
+    assert.equal(label.text, "本地数据可用");
     assert.equal(label.tone, "ready");
     assert.deepEqual(label.issues, []);
   });
@@ -113,7 +121,7 @@ describe("pickDataStatusLabel", () => {
       }),
     );
 
-    assert.equal(label.text, "已更新（部分数据源异常）");
+    assert.equal(label.text, "本地数据可用（部分数据源异常）");
     assert.equal(label.tone, "pending");
     assert.equal(label.issues.length, 1);
     assert.match(label.issues[0]!, /^每日指标：/);
@@ -138,7 +146,7 @@ describe("pickDataStatusLabel", () => {
       }),
     );
 
-    assert.equal(label.text, "已更新");
+    assert.equal(label.text, "本地数据可用");
     assert.equal(label.tone, "ready");
     assert.deepEqual(label.issues, [], "不影响当前筛选能力的失败不在这里报警");
   });
@@ -292,4 +300,11 @@ describe("describeScope", () => {
     assert.equal(describeScope({ stock_count: 5222 }).excludedCount, null);
     assert.equal(describeScope({ stock_count: 5000 }).excludedCount, null);
   });
+});
+
+it("available local data keeps pending coverage warning without claiming sync success", () => {
+  const result = pickDataStatusLabel({ is_ready: true, reason: null, sync_states: [{ data_type: "daily_quote", sync_status: "pending", notes: "存在待核实日期或市场，本地可用不代表完整更新" }] });
+  assert.equal(result.tone, "pending");
+  assert.match(result.text, /本地数据可用.*覆盖待核实/);
+  assert.match(result.issues.join(""), /待核实/);
 });

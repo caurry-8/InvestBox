@@ -49,6 +49,8 @@ class Operator(StrEnum):
     BELOW = "below"
     CROSSES_ABOVE = "crosses_above"
     CROSSES_BELOW = "crosses_below"
+    CONSECUTIVE_ABOVE = "consecutive_above"
+    CONSECUTIVE_BELOW = "consecutive_below"
 
 
 #: 值形态
@@ -57,6 +59,8 @@ class Operator(StrEnum):
 #: - enum:   枚举字符串（取值必须在字段的 allowed_values 内）
 #: - none:   不需要值
 ValueKind = Literal["number", "range", "enum", "none", "field_ref"]
+
+CONSECUTIVE_OPERATORS = frozenset({Operator.CONSECUTIVE_ABOVE, Operator.CONSECUTIVE_BELOW})
 
 CROSS_OPERATORS = frozenset({Operator.CROSSES_ABOVE, Operator.CROSSES_BELOW})
 
@@ -106,6 +110,8 @@ OPERATOR_LABELS: dict[Operator, str] = {
     Operator.BELOW: "低于",
     Operator.CROSSES_ABOVE: "上穿",
     Operator.CROSSES_BELOW: "下穿",
+    Operator.CONSECUTIVE_ABOVE: "均高于",
+    Operator.CONSECUTIVE_BELOW: "均低于",
 }
 
 #: 与字段无关时 operator 期望的值形态。
@@ -125,6 +131,8 @@ OPERATOR_REQUIREMENTS: dict[Operator, ValueKind] = {
     Operator.STABLE: "none",
     Operator.CROSSES_ABOVE: "field_ref",
     Operator.CROSSES_BELOW: "field_ref",
+    Operator.CONSECUTIVE_ABOVE: "field_ref",
+    Operator.CONSECUTIVE_BELOW: "field_ref",
 }
 
 

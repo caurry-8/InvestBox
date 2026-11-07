@@ -15,13 +15,13 @@ const draft: DraftCondition = {
 };
 
 describe("均线交叉编辑与提交", () => {
-  it("四种均线组合均排除自身，切换关系不会把原数值当均线", () => {
+  it("五种均线组合均排除自身，切换关系不会把原数值当均线", () => {
     assert.deepEqual(changeDraftOperator({ ...draft, value2: "20" }, "between"), {
       ...draft, operator: "between", value2: "20",
     });
     for (const field of MA_FIELDS) {
       const options = crossReferenceOptions(field);
-      assert.equal(options.length, 3);
+      assert.equal(options.length, 4);
       assert.ok(!options.includes(field));
       const changed = changeDraftOperator({ ...draft, field }, "crosses_above");
       assert.ok(options.includes(changed.value));

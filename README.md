@@ -1,5 +1,7 @@
 # InvestBox
 
+> Windows 开发环境当前使用仓库根目录 `.venv-py313`（CPython 3.13 x64），桌面启动、模拟验收、构建及同步脚本均使用它。旧文档中的 `services/analysis/.venv` 命令保留为历史说明，不再是当前默认路径。在 `services/analysis` 下运行 Python 时请使用 `../../.venv-py313/Scripts/python.exe`；创建和安装步骤见 `apps/desktop/README.md`。旧环境不要删除或覆盖。
+
 **A 股全市场智能选股工具。**
 
 - 用一句话告诉它你想找什么样的股票，AI 只负责把话翻译成明确的筛选条件，

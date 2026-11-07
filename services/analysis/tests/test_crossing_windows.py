@@ -48,7 +48,7 @@ def evaluate(closes, payload):
 def test_all_pairs_window_and_old_single_day(left, right, direction):
     short_left = int(left[2:]) < int(right[2:])
     rise = (direction == "crosses_above") == short_left
-    closes = [10.0] * 60 + [20.0 if rise else 5.0]
+    closes = [10.0] * max(int(left[2:]), int(right[2:])) + [20.0 if rise else 5.0]
     old, status = evaluate(closes, rule(event(left, right, direction)))
     one, one_status = evaluate(closes, rule(event(left, right, direction, 1)))
     assert old == one and status == one_status == TargetDataStatus.EVALUATED
@@ -72,7 +72,7 @@ def test_event_at_each_window_position_and_outside(position, price, direction):
 @pytest.mark.parametrize("right", MA_FIELDS)
 @pytest.mark.parametrize("direction,price", [("crosses_above", 20.0), ("crosses_below", 5.0)])
 def test_close_cross_and_numeric_are_distinct(right, direction, price):
-    closes = [10.0] * 60 + [price, price]
+    closes = [10.0] * int(right[2:]) + [price, price]
     recent, _ = evaluate(closes, rule(event("close", right, direction, 2), cond("close", ">", 0)))
     latest, _ = evaluate(closes, rule(event("close", right, direction, 1)))
     assert recent.matched_total == 1 and latest.matched_total == 0

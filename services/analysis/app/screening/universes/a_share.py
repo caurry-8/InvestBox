@@ -109,10 +109,10 @@ from app.datasource.valuation_provider import (
 from app.domain.financial import FinancialMetrics
 from app.domain.market import MarketMetrics
 from app.domain.quote import DailyQuote
-from app.domain.stock import Exchange, Stock
+from app.domain.stock import CN_EXCHANGES, Exchange, Stock
 from app.domain.valuation import ValuationMetrics
 from app.repository import StockRepository
-from app.screening.domain.rules import Condition
+from app.screening.domain.rules import Condition, field_reference_name
 from app.screening.models import DataSourceDescriptor, ScreeningTarget
 from app.screening.target_adapter import TargetInput, build_target, build_targets
 from app.screening.universes.base import (
@@ -171,6 +171,7 @@ ASHARE_CAPABILITIES: frozenset[UniverseCapability] = frozenset(
         UniverseCapability.TECHNICAL,
         UniverseCapability.MARKET,
         UniverseCapability.VALUATION,
+        UniverseCapability.IDENTITY,
     }
 )
 
@@ -217,6 +218,7 @@ class AShareUniverseProvider(ScreeningUniverseProvider):
     capabilities = ASHARE_CAPABILITIES
     #: 本股票池纳入的交易所（测试与排查可以直接读它核对口径）
     exchanges = SCREENING_EXCHANGES
+    scope_label = EXCHANGE_SCOPE_LABEL
 
     def __init__(
         self,
@@ -253,6 +255,11 @@ class AShareUniverseProvider(ScreeningUniverseProvider):
         self._market_provider = market_provider
         self._quote_days = quote_days
         self._technical_conditions = technical_conditions
+        self._full_nxx_history = any(
+            name in ("nxx_decision", "nxx_bull")
+            for condition in (technical_conditions or ())
+            for name in (condition.field, field_reference_name(condition.value))
+        )
         self._quote_failure_threshold = max(1, quote_failure_threshold)
         self._financial_failure_threshold = max(1, financial_failure_threshold)
         self._valuation_failure_threshold = max(1, valuation_failure_threshold)
@@ -293,6 +300,7 @@ class AShareUniverseProvider(ScreeningUniverseProvider):
         wants_market = _wants(required, UniverseCapability.MARKET)
         wants_financial = _wants(required, UniverseCapability.FINANCIAL)
         wants_valuation = _wants(required, UniverseCapability.VALUATION)
+        wants_identity = UniverseCapability.IDENTITY in required
 
         quote_failures = _ConsecutiveFailures(self._quote_failure_threshold)
         financial_failures = _ConsecutiveFailures(self._financial_failure_threshold)
@@ -356,7 +364,7 @@ class AShareUniverseProvider(ScreeningUniverseProvider):
             has_financial = financials is not None and not financials.is_empty
             has_valuation = valuations is not None and not valuations.is_empty
 
-            if not has_technical and not has_market and not has_financial and not has_valuation:
+            if not any((has_technical, has_market, has_financial, has_valuation, wants_identity)):
                 # 四个维度都没有数据：不进执行器。
                 # 让一只「什么都没有」的标的参与判断，一条 NOT 规则会因为
                 # 取值为 None 而被翻转成满足，得出荒谬的入选结果。
@@ -366,7 +374,8 @@ class AShareUniverseProvider(ScreeningUniverseProvider):
             inputs.append(
                 TargetInput(
                     stock=stock,
-                    quotes=quotes,
+                    quotes=quotes[-self._quote_days:] if self._full_nxx_history else quotes,
+                    nxx_history=quotes if self._full_nxx_history else None,
                     financials=financials,
                     valuations=valuations,
                     market=markets,
@@ -426,7 +435,8 @@ class AShareUniverseProvider(ScreeningUniverseProvider):
         """取一只标的的日线行情；请求失败时返回空序列（已计入熔断）。"""
         try:
             quotes = await self._quote_provider.fetch_daily_quotes(
-                stock.symbol, days=self._quote_days
+                stock.ts_code if stock.exchange is Exchange.BSE else stock.symbol,
+                days=None if self._full_nxx_history else self._quote_days,
             )
         except QuoteProviderNotConfiguredError:
             # 配置缺失是整体性问题，继续遍历只会重复失败
@@ -452,10 +462,12 @@ class AShareUniverseProvider(ScreeningUniverseProvider):
         没有数据的值为空序列。整体请求失败时按一次失败计入熔断，
         并在全部失败时由 `_assert_source_alive` 判定为数据源不可用（503）。
         """
-        symbols = [stock.symbol for stock in stocks]
+        keys = {stock.symbol: stock.ts_code if stock.exchange is Exchange.BSE else stock.symbol
+                for stock in stocks}
+        symbols = list(keys.values())
         try:
             quotes = await self._quote_provider.fetch_daily_quotes_many(
-                symbols, days=self._quote_days
+                symbols, days=None if self._full_nxx_history else self._quote_days
             )
         except QuoteProviderNotConfiguredError:
             raise
@@ -467,7 +479,7 @@ class AShareUniverseProvider(ScreeningUniverseProvider):
             return {}
 
         failures.succeed(count=len(symbols))
-        return quotes
+        return {symbol: quotes.get(key, ()) for symbol, key in keys.items()}
 
     async def _fetch_markets(
         self,
@@ -569,7 +581,7 @@ class AShareUniverseProvider(ScreeningUniverseProvider):
         )
         if not stocks:
             raise UniverseUnavailableError(
-                f"{EXCHANGE_SCOPE_LABEL}股票列表为空，无法构建 A 股股票池。"
+                f"{self.scope_label}股票列表为空，无法构建 A 股股票池。"
             )
 
         return stocks
@@ -624,6 +636,11 @@ class AShareUniverseProvider(ScreeningUniverseProvider):
                 f"（每只标的 {self._quote_days} 个交易日，"
                 f"{technical_count}/{stock_count} 只标的提供行情）：{quote_info.message}"
             )
+            if self._full_nxx_history:
+                parts.append(
+                    "NXX 单独使用该股票全部可用有效日线，"
+                    "从历史起点递推；其他指标范围不变。"
+                )
 
         if wants_market:
             market_info = self._market_provider.describe()
@@ -654,7 +671,7 @@ class AShareUniverseProvider(ScreeningUniverseProvider):
                 f"{valuation_info.message}"
             )
 
-        parts.append(f"股票池范围：{EXCHANGE_SCOPE_LABEL}。")
+        parts.append(f"股票池范围：{self.scope_label}。")
         parts.append(f"股票列表来源：{stock_info.message}")
         parts.append("价格口径 raw（未复权）。")
 
@@ -671,6 +688,14 @@ class AShareUniverseProvider(ScreeningUniverseProvider):
             and (self._valuation_provider.is_live if wants_valuation else True),
             message=" ".join(parts),
         )
+
+
+class AllAShareUniverseProvider(AShareUniverseProvider):
+    """显式全 A 股范围；旧 a_share 的沪深范围保持不变。"""
+
+    name = "a_share_all"
+    exchanges = CN_EXCHANGES
+    scope_label = "全部 A 股（沪深及北交所）"
 
 
 def _wants(required: frozenset[UniverseCapability], capability: UniverseCapability) -> bool:

@@ -18,8 +18,13 @@ from __future__ import annotations
 
 from app.domain.stock import ENABLED_MARKETS, Market
 from app.screening import codes
-from app.screening.domain.fields import MA_FIELDS, FieldDefinition, get_field
-from app.screening.domain.operators import CROSS_OPERATORS, Operator
+from app.screening.domain.fields import (
+    FieldDefinition,
+    consecutive_reference_fields,
+    cross_reference_fields,
+    get_field,
+)
+from app.screening.domain.operators import CONSECUTIVE_OPERATORS, CROSS_OPERATORS, Operator
 from app.screening.domain.rules import (
     MAX_LOOKBACK_DAYS,
     Condition,
@@ -103,7 +108,7 @@ class ScreeningValidator:
                     for name in (
                         condition.field,
                         field_reference_name(condition.value)
-                        if condition.operator in CROSS_OPERATORS else None,
+                        if condition.operator in CROSS_OPERATORS | CONSECUTIVE_OPERATORS else None,
                     )
                     if name is not None
                 })
@@ -210,6 +215,16 @@ class ScreeningValidator:
                 condition.path, field=condition.field,
             ))
 
+        if condition.consecutive_days is not None and (
+            not 1 <= condition.consecutive_days <= MAX_LOOKBACK_DAYS
+            or condition.operator not in CONSECUTIVE_OPERATORS
+        ):
+            issues.append(RuleIssue(
+                codes.CODE_INVALID_VALUE_TYPE,
+                "连续天数仅适用于连续状态条件，必须是 1-20 的整数。",
+                condition.path, field=condition.field,
+            ))
+
         # 语法合法但当前阶段无法执行（趋势 / 技术指标）
         if not definition.executable and not issues:
             issues.append(
@@ -231,18 +246,27 @@ class ScreeningValidator:
         if operator in _NO_VALUE_OPERATORS:
             return []
 
+        if operator in CONSECUTIVE_OPERATORS:
+            reference = field_reference_name(value)
+            if (reference not in consecutive_reference_fields(condition.field)
+                    or not isinstance(value, dict) or set(value) != {"field_ref"}):
+                return [RuleIssue(
+                    codes.CODE_INVALID_VALUE_TYPE, "该指标不支持所选连续状态比较对象。",
+                    condition.path, field=definition.name, operator=operator.value,
+                )]
+            return []
+
         if operator in CROSS_OPERATORS:
             reference = field_reference_name(value)
             if (
-                condition.field not in (*MA_FIELDS, "close")
-                or reference not in MA_FIELDS
+                reference not in cross_reference_fields(condition.field, operator)
                 or reference == condition.field
                 or not isinstance(value, dict)
                 or set(value) != {"field_ref"}
             ):
                 return [RuleIssue(
                     codes.CODE_INVALID_VALUE_TYPE,
-                    "上穿 / 下穿必须引用另一条不同周期的 MA5、MA10、MA20 或 MA60。",
+                    "该指标不支持所选交叉关系，请选择当前可用的比较对象。",
                     condition.path,
                     field=definition.name,
                     operator=operator.value,

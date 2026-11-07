@@ -11,6 +11,8 @@
     "packages/*"
   ],
   "scripts": {
+    "desktop": "npm run build:shared && npm run start --workspace @investbox/desktop",
+    "desktop:portable": "npm run portable:build --workspace @investbox/desktop",
     "postinstall": "npm run build:shared",
     "build:shared": "npm run build --workspace @investbox/shared",
     "dev:web": "npm run build:shared && npm run dev --workspace @investbox/web",

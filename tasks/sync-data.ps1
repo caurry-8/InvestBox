@@ -20,7 +20,7 @@
     What this wrapper is responsible for:
 
       * use the project virtualenv interpreter
-        (services/analysis/.venv/Scripts/python.exe), never a global python;
+        (.venv-py313/Scripts/python.exe), never a global python;
       * run from services/analysis so pydantic picks up .env
         (STOCK_PROVIDER / SQLITE_PATH / TUSHARE_TOKEN ...);
       * append a timestamped log under tasks/logs (git-ignored via *.log);
@@ -80,7 +80,7 @@ $ErrorActionPreference = 'Stop'
 # $PSScriptRoot = <repo>/tasks  ->  repo root is its parent
 $repoRoot = Split-Path -Parent $PSScriptRoot
 $analysisDir = Join-Path $repoRoot 'services/analysis'
-$venvPython = Join-Path $analysisDir '.venv/Scripts/python.exe'
+$venvPython = Join-Path $repoRoot '.venv-py313/Scripts/python.exe'
 
 if (-not (Test-Path -LiteralPath $analysisDir -PathType Container)) {
     Write-Error "analysis service directory not found: $analysisDir"
@@ -88,7 +88,7 @@ if (-not (Test-Path -LiteralPath $analysisDir -PathType Container)) {
 }
 if (-not (Test-Path -LiteralPath $venvPython -PathType Leaf)) {
     Write-Error ("project virtualenv interpreter not found: $venvPython  " +
-        "(create it with: cd services/analysis; python -m venv .venv; .venv\Scripts\pip install -e .)")
+        "(create root .venv-py313 with CPython 3.13 and install declared dev/build requirements)")
     exit 1
 }
 

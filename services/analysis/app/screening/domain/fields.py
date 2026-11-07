@@ -34,9 +34,28 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 from app._compat import StrEnum
-from app.screening.domain.operators import CROSS_OPERATORS, Operator
+from app.screening.domain.operators import CONSECUTIVE_OPERATORS, CROSS_OPERATORS, Operator
 
-MA_FIELDS = ("ma5", "ma10", "ma20", "ma60")
+MA_FIELDS = ("ma5", "ma10", "ma20", "ma60", "ma120")
+
+
+def consecutive_reference_fields(field: str) -> tuple[str, ...]:
+    return {"nxx_decision": ("nxx_bull",), "expma12": ("expma50",), "close": ("bbi",)}.get(
+        field, (),
+    )
+
+
+def cross_reference_fields(field: str, operator: Operator) -> tuple[str, ...]:
+    """限定本阶段支持的关系；不把新增指标开放为任意组合。"""
+    if field in MA_FIELDS:
+        return tuple(name for name in MA_FIELDS if name != field)
+    if field == "close":
+        return (*MA_FIELDS, "bbi") if operator is Operator.CROSSES_ABOVE else MA_FIELDS
+    if field == "nxx_decision":
+        return ("nxx_bull",)
+    if field == "expma12" and operator is Operator.CROSSES_ABOVE:
+        return ("expma50",)
+    return ()
 
 __all__ = [
     "FIELD_REGISTRY",
@@ -54,6 +73,7 @@ class FieldKind(StrEnum):
     NUMERIC = "numeric"
     TREND = "trend"
     TECHNICAL = "technical"
+    ENUM = "enum"
 
 
 class FieldCategory(StrEnum):
@@ -67,6 +87,7 @@ class FieldCategory(StrEnum):
     #: 两者的数据来源、缺失原因与更新频率都不同。
     MARKET = "market"
     TECHNICAL = "technical"
+    IDENTITY = "identity"
 
 
 #: 常用 operator 组合。
@@ -366,8 +387,42 @@ _FIELDS: tuple[FieldDefinition, ...] = (
     # 经 `app.screening.technical_adapter` 映射为筛选标的上的取值。
     # 算法唯一来源是 `app.indicators`，执行器只负责「取值 → operator 判断」。
     FieldDefinition(
-        name="close", label="收盘价", category=FieldCategory.TECHNICAL,
-        kind=FieldKind.TECHNICAL, operators=_TECHNICAL_OPS | CROSS_OPERATORS,
+        name="board", label="市场板块", category=FieldCategory.IDENTITY,
+        kind=FieldKind.ENUM, operators=_ENUM_ONLY_OPS,
+        allowed_values=("main", "star", "chinext", "beijing"), numeric_comparable=False,
+        description="使用现有交易所及证券代码分类，不访问行情接口",
+    ),
+    FieldDefinition(
+        name="nxx_decision", label="NXX 决策线", category=FieldCategory.TECHNICAL,
+        kind=FieldKind.TECHNICAL, operators=CROSS_OPERATORS | CONSECUTIVE_OPERATORS,
+        numeric_comparable=False,
+        description="EMA((H+L+O+2*C)/5,39)，支持与牛熊线交叉及连续高于/低于",
+    ),
+    FieldDefinition(
+        name="nxx_bull", label="牛熊线", category=FieldCategory.TECHNICAL,
+        kind=FieldKind.TECHNICAL, operators=frozenset(), numeric_comparable=False,
+        description="EMA((H+L+O+2*C)/5,99)，仅作为 NXX 比较对象",
+    ),
+    FieldDefinition(
+        name="bbi", label="BBI 多头均线", category=FieldCategory.TECHNICAL,
+        kind=FieldKind.TECHNICAL, operators=frozenset(), numeric_comparable=False,
+        description="(MA3+MA6+MA12+MA24)/4，支持股价上穿及连续高于/低于",
+    ),
+    FieldDefinition(
+        name="expma12", label="EXPMA12", category=FieldCategory.TECHNICAL,
+        kind=FieldKind.TECHNICAL,
+        operators=frozenset({Operator.CROSSES_ABOVE}) | CONSECUTIVE_OPERATORS,
+        numeric_comparable=False, description="EMA(CLOSE,12)，支持上穿及连续高于/低于 EXPMA50",
+    ),
+    FieldDefinition(
+        name="expma50", label="EXPMA50", category=FieldCategory.TECHNICAL,
+        kind=FieldKind.TECHNICAL, operators=frozenset(), numeric_comparable=False,
+        description="EMA(CLOSE,50)，仅作为 EXPMA12 的比较对象",
+    ),
+    FieldDefinition(
+        name="close", label="股价（收盘价）", category=FieldCategory.TECHNICAL,
+        kind=FieldKind.TECHNICAL,
+        operators=_TECHNICAL_OPS | CROSS_OPERATORS | CONSECUTIVE_OPERATORS,
         unit="元", description="最新有效行情日的未复权收盘价；可与均线发生交叉",
     ),
     FieldDefinition(
@@ -405,6 +460,25 @@ _FIELDS: tuple[FieldDefinition, ...] = (
         operators=_TECHNICAL_OPS | CROSS_OPERATORS,
         unit="元",
         description="60 日简单移动平均；不足 60 根 K 线时无值",
+    ),
+    FieldDefinition(
+        name="ma120",
+        label="MA120",
+        category=FieldCategory.TECHNICAL,
+        kind=FieldKind.TECHNICAL,
+        operators=_TECHNICAL_OPS | CROSS_OPERATORS,
+        unit="元",
+        description="120 日简单移动平均；不足 120 根有效 K 线时无值",
+    ),
+    FieldDefinition(
+        name="ma120_trend",
+        label="MA120 趋势",
+        category=FieldCategory.TECHNICAL,
+        kind=FieldKind.TREND,
+        operators=_TREND_OPS,
+        description="MA120 相对前一根有效日 K 线的方向；不足 121 根时无法判断",
+        allowed_values=_TREND_VALUES,
+        numeric_comparable=False,
     ),
     FieldDefinition(
         name="ma20_trend",

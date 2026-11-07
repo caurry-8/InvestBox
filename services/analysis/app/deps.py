@@ -88,11 +88,14 @@ def create_screening_parser(settings: Settings) -> ScreeningParser:
 def _resolve_database(settings: Settings) -> Database:
     """根据 `settings.sqlite_path` 或环境变量构造 `Database`。"""
     if settings.sqlite_path:
-        return Database(path=Path(settings.sqlite_path).expanduser().resolve())
+        return Database(
+            path=Path(settings.sqlite_path).expanduser().resolve(),
+            read_only=settings.sqlite_read_only,
+        )
     env = os.environ.get("INVESTBOX_DB_PATH", "").strip()
     if env:
-        return Database(path=Path(env).expanduser().resolve())
-    return Database()
+        return Database(path=Path(env).expanduser().resolve(), read_only=settings.sqlite_read_only)
+    return Database(read_only=settings.sqlite_read_only)
 
 
 def create_provider(name: StockProviderName, settings: Settings) -> StockProvider:

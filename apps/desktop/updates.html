@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'self'; connect-src 'none'; base-uri 'none'; form-action 'none'">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>InvestBox · 数据更新</title>
+  <style>
+    body{margin:0;background:#f5f7fb;color:#17223b;font:15px 'Segoe UI','Microsoft YaHei',sans-serif}
+    main{max-width:660px;margin:auto;padding:28px}h1{font-size:23px;margin:0 0 20px}h2{font-size:17px}
+    section{background:white;border:1px solid #dde3ed;border-radius:12px;padding:20px;margin:16px 0}
+    p{line-height:1.7}small{display:block;color:#526178;line-height:1.7}button{padding:9px 16px;border:0;border-radius:6px;background:#2258c5;color:white;cursor:pointer;margin:6px 8px 0 0}button:disabled{opacity:.5;cursor:wait}
+    input{box-sizing:border-box;width:100%;padding:10px;border:1px solid #b7c3d7;border-radius:6px;margin:12px 0}progress{width:100%;height:14px}#mode{color:#8b4d00;font-weight:600}#credential-message{min-height:25px}#latest{font-size:21px;font-weight:600}
+  </style>
+</head>
+<body><main>
+  <h1>数据状态与更新</h1><p id="mode">正在读取更新模式…</p>
+  <section aria-live="polite"><small>本地最新行情交易日</small><p id="latest">正在读取…</p>
+    <p id="status">正在检查本地数据…</p><progress id="progress" hidden></progress><small id="counts"></small>
+    <button id="check">检查更新</button><small>网络或更新失败时保留原有数据。各股票可能有停牌等情况，实际行情日期以筛选结果为准。</small>
+  </section>
+  <section><h2>Tushare Token</h2><p id="configured">尚未配置</p>
+    <label for="token">首次配置或更换 Token</label><input id="token" type="password" autocomplete="off" spellcheck="false" maxlength="256" placeholder="仅保存到本 Windows 用户的安全存储">
+    <button id="save">修改 Token</button><button id="test">测试 Token</button><button id="clear">移除 Token</button><p id="credential-message" role="status"></p>
+    <small>保存不代表权限验证通过。仅安全连接 Tushare 后获取日线；股票池沿用初始数据，新股暂不自动加入。其他数据可能较旧，请使用本人账号。</small>
+  </section>
+</main><script src="updates-renderer.js"></script></body>
+</html>

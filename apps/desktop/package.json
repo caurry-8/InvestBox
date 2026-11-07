@@ -1,0 +1,32 @@
+{
+  "name": "@investbox/desktop",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "main": "dist/main.js",
+  "description": "InvestBox Windows desktop development shell and self-contained portable test build",
+  "engines": { "node": ">=22.12.0" },
+  "scripts": {
+    "start": "npm run build && electron .",
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "lint": "eslint src scripts runtime updates-renderer.js setup-renderer.js",
+    "smoke:updates": "npm run build && electron dist/update-smoke.js",
+    "smoke": "npm run build && electron dist/smoke.js",
+    "smoke:reuse": "npm run build && node dist/reuse-smoke.js",
+    "portable:build": "node scripts/build-portable.mjs",
+    "portable:verify": "node scripts/verify-first-use.mjs",
+    "test": "node --import tsx --test src/*.test.ts"
+  },
+  "dependencies": { "dotenv": "^18.0.0" },
+  "devDependencies": {
+    "@types/node": "^22",
+    "electron": "44.7.2",
+    "@electron/packager": "20.3.0",
+    "esbuild": "0.28.2",
+    "eslint": "^9",
+    "tsx": "^4",
+    "typescript": "^5",
+    "typescript-eslint": "^8.70.0"
+  }
+}

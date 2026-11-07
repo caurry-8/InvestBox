@@ -41,11 +41,17 @@ async def data_status(request: Request) -> dict[str, object]:
     from app.config import get_settings
     from app.deps import _resolve_database
 
-    database = _resolve_database(get_settings())
-    status = build_data_status(database)
+    settings = get_settings()
+    database = _resolve_database(settings)
+    status = build_data_status(database, require_daily_basic=not settings.desktop_daily_only)
     payload = status.to_dict()
     # 把 reason 顺手嵌到 response 顶层 —— 前端只需要一个字符串来展示
     payload["hint"] = status.reason or (
         "数据底座已就绪；最近一次同步时间见 sync_states.last_synced_at。"
     )
+    if settings.desktop_daily_only and status.is_ready:
+        payload["hint"] = (
+            "家庭版技术筛选已就绪；仅更新 daily 日线，股票池沿用导入库，"
+            "估值、换手率和财务数据未随本次更新。"
+        )
     return payload

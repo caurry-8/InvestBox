@@ -7,15 +7,30 @@ import type {
   ScreeningRunResult,
 } from "@investbox/shared";
 import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from "react";
+import { copyStockCodes } from "@/lib/screening-clipboard";
 
 import {
-  buildRule,
+  buildManualRule,
+  BOARD_OPTIONS,
+  MARKET_BOARDS,
+  manualFields,
+  manualOperators,
+  toggleBoard,
+  validateBoards,
+  validateManualFields,
+  type MarketBoard,
   changeDraftOperator,
   crossReferenceOptions,
+  createManualDraft,
   createIdFactory,
   draftsFromRule,
   isCrossOperator,
+  isConsecutiveOperator,
+  MANUAL_UNIVERSE,
   MAX_LOOKBACK_DAYS,
+  MA_FIELDS,
+  preferredOperator,
+  supportsFieldComparison,
   supportsCrossWindow,
   validateDraftWindows,
   NO_VALUE_OPERATORS,
@@ -24,6 +39,7 @@ import {
   type DraftCondition,
 } from "@/lib/screening-rule";
 import {
+  leafAtPath,
   replaceLeaf,
   verifyRunAgainstRule,
 } from "@/lib/screening-path";
@@ -46,6 +62,7 @@ import {
   UNIVERSE_LABELS,
   UNIVERSE_SHORT_LABELS,
   SELECTABLE_UNIVERSES,
+  TECHNICAL_LABELS,
   type RunOutcome,
 } from "@/lib/screening-flow";
 import {
@@ -83,15 +100,12 @@ const fetchImpl = (input: string, init?: RequestInit): Promise<Response> => fetc
  *
  * 一句话概括这个页面在做什么：
  *
- * > **我可以直接告诉它，我想找什么样的股票。**
+ * > **选择指标和条件，一键筛选。**
  *
- * 所以视觉层级是「一句话 → AI 的理解 → 结果」，
- * 而不是把行情终端那套密集表格搬过来。四块内容：
- *
- * 1. 自然语言输入（含示例、股票池、解析）
+ * 1. 手动条件编辑器（默认展开，主要入口）
  * 2. AI 理解的筛选条件（按分类成卡片；含 OR / NOT 时改用缩进表格）
  * 3. 结果（统计口径 + 命中表 + 逐条条件的通过情况）
- * 4. 手动条件编辑器（默认收起，由「修改条件」打开）
+ * 4. 自然语言输入保留为辅助入口；不改变已有解析和条件组合语义。
  *
  * 安全约束一个字都没动：`canRun` 仍然是「不确认就不执行」的唯一保证，
  * 「确认并筛选」直接复用 `parseResult.rule`，**不会**再问一次模型。
@@ -112,7 +126,9 @@ export function ScreeningBuilder() {
   /** 手动条件编辑器（与 AI 流程互相独立，但共用结果区） */
   const [drafts, setDrafts] = useState<DraftCondition[]>([]);
   const [editorNotice, setEditorNotice] = useState<string | null>(null);
-  const [editorOpen, setEditorOpen] = useState(false);
+  const [editorOpen, setEditorOpen] = useState(true);
+  const [board, setBoard] = useState<MarketBoard[]>([...MARKET_BOARDS]);
+  const [manualLogic, setManualLogic] = useState<"and" | "or">("and");
 
   /**
    * AI 理解区里「正在输入但还没成为合法数字」的文本。
@@ -152,6 +168,9 @@ export function ScreeningBuilder() {
 
   const busy = isBusy(flow);
   const fields = useMemo(() => meta?.fields ?? [], [meta]);
+  const selectableFields = useMemo(() => manualFields(fields), [fields]);
+  const manualError = validateBoards(board) ?? validateManualFields(drafts, fields)
+    ?? validateDraftWindows(drafts, meta?.crossing_window_max_days ?? 1);
 
   const fieldByName = useMemo(() => {
     const map = new Map<string, ScreeningFieldDefinition>();
@@ -173,18 +192,8 @@ export function ScreeningBuilder() {
         if (cancelled) return;
         setMeta(payload);
 
-        const first = payload.fields.find((field) => field.executable) ?? payload.fields[0];
-        if (first) {
-          setDrafts([
-            {
-              id: nextId(),
-              field: first.name,
-              operator: first.operators[0] ?? ">=",
-              value: "15",
-              value2: "",
-            },
-          ]);
-        }
+        const draft = createManualDraft(payload.fields, nextId());
+        if (draft) setDrafts([draft]);
       } catch {
         if (!cancelled) {
           setMetaError("暂时连不上筛选服务，条件编辑器需要服务启动后才能用。");
@@ -366,19 +375,8 @@ export function ScreeningBuilder() {
   /* ------------------------------------------------------------ 手动编辑 */
 
   const addDraft = useCallback(() => {
-    const first = fields.find((field) => field.executable) ?? fields[0];
-    if (!first) return;
-    setDrafts((current) => [
-      ...current,
-      {
-        id: nextId(),
-        field: first.name,
-        operator: first.operators[0] ?? ">=",
-        value: "",
-        value2: "",
-        lookbackDays: undefined,
-      },
-    ]);
+    const draft = createManualDraft(fields, nextId());
+    if (draft) setDrafts((current) => [...current, draft]);
   }, [fields]);
 
   const updateDraft = useCallback((id: string, patch: Partial<DraftCondition>) => {
@@ -394,10 +392,13 @@ export function ScreeningBuilder() {
       const definition = fieldByName.get(fieldName);
       updateDraft(id, {
         field: fieldName,
-        operator: definition?.operators[0] ?? ">=",
-        value: "",
+        operator: definition ? preferredOperator(definition) : ">=",
+        value: definition && isCrossOperator(preferredOperator(definition))
+          ? crossReferenceOptions(fieldName, preferredOperator(definition))[0] ?? "" : "",
         value2: "",
         lookbackDays: undefined,
+        consecutiveDays: undefined,
+        valueKind: undefined,
       });
     },
     [fieldByName, updateDraft],
@@ -410,28 +411,19 @@ export function ScreeningBuilder() {
    * 没必要让 LLM 再理解一遍，多一次调用只会多一次「同样的输入得到不同规则」的机会。
    */
   const handleRunDrafts = useCallback(async () => {
-    const windowError = validateDraftWindows(drafts, meta?.crossing_window_max_days ?? 1);
-    if (windowError) {
-      dispatch({ type: "run_failed", title: windowError, detail: "", code: null, issues: [] });
-      return;
-    }
-    if (drafts.length === 0) {
-      dispatch({
-        type: "run_failed",
-        title: "请至少添加一个筛选条件。",
-        detail: "",
-        code: null,
-        issues: [],
-      });
+    if (manualError) {
+      dispatch({ type: "run_failed", title: manualError, detail: "", code: null, issues: [] });
       return;
     }
 
     setEditorNotice(null);
     dispatch({ type: "run_started", source: "editor" });
     applyRunOutcome(
-      await runRule(fetchImpl, buildRule(drafts), { baseUrl: API_BASE_URL, universe }),
+      await runRule(fetchImpl, buildManualRule(drafts, board, manualLogic), {
+        baseUrl: API_BASE_URL, universe: MANUAL_UNIVERSE,
+      }),
     );
-  }, [applyRunOutcome, drafts, universe, meta]);
+  }, [applyRunOutcome, drafts, board, manualLogic, manualError]);
 
   /* ------------------------------------------------------------ 派生展示 */
 
@@ -518,6 +510,28 @@ export function ScreeningBuilder() {
     [table, resultSort],
   );
 
+  const [copying, setCopying] = useState(false);
+  const [copyNotice, setCopyNotice] = useState<{
+    forResult: ScreeningRunResult | null; message: string;
+  } | null>(null);
+
+  const handleCopyCodes = async () => {
+    if (copying) return;
+    setCopying(true);
+    try {
+      const count = await copyStockCodes(sortedTable?.rows ?? [], async (text) => {
+        if (!navigator.clipboard?.writeText) throw new Error("clipboard unavailable");
+        await navigator.clipboard.writeText(text);
+      });
+      setCopyNotice({ forResult: result, message: count ? `已复制 ${count} 只股票代码` : "暂无可复制的股票" });
+    } catch (error) {
+      setCopyNotice({ forResult: result, message: error instanceof Error && error.message.includes("非标准")
+        ? error.message : "复制失败，请允许剪贴板访问后重试。" });
+    } finally {
+      setCopying(false);
+    }
+  };
+
   /** 点表头：高→低 → 低→高 → 恢复默认（规则在 `nextSort` 里，可单测）。 */
   const handleSort = useCallback(
     (path: string) => {
@@ -561,7 +575,283 @@ export function ScreeningBuilder() {
 
   return (
     <div className={styles.container}>
-      {/* ============================================ 1. 自然语言输入区 */}
+      {/* ============================================ 1. 手动条件筛选（主要入口） */}
+      <section className={styles.editor} data-testid="screening-editor" ref={editorRef}>
+        <button
+          type="button"
+          className={styles.editorToggle}
+          onClick={() => setEditorOpen((open) => !open)}
+          aria-expanded={editorOpen}
+        >
+          <span>手动条件筛选</span>
+          <span className={styles.editorToggleMark}>{editorOpen ? "−" : "+"}</span>
+        </button>
+
+        {editorOpen ? (
+          <div className={styles.editorBody}>
+          <div className={styles.boardSection} role="group" aria-label="市场板块">
+            <span className={styles.inlineLabel}>市场板块</span>
+            <div className={styles.boardButtons}>
+              {MARKET_BOARDS.map((name) => (
+                <button key={name} type="button" className={styles.boardButton}
+                  aria-pressed={board.includes(name)}
+                  onClick={() => setBoard((current) => toggleBoard(current, name))}>
+                  {BOARD_OPTIONS[name]}{board.includes(name) ? <span aria-hidden="true"> ✓</span> : null}
+                </button>
+              ))}
+              <button type="button" className={styles.button} onClick={() => setBoard([...MARKET_BOARDS])}>全选</button>
+              <button type="button" className={styles.button} onClick={() => setBoard([])}>清空</button>
+            </div>
+          </div>
+            <p className={styles.note}>多个板块合并筛选，全选表示不限板块。已选：{board.length ? board.map((name) => BOARD_OPTIONS[name]).join("、") : "尚未选择"}。</p>
+            <label className={styles.inlineField}>
+              <span className={styles.inlineLabel}>技术条件</span>
+              <select className={styles.select} aria-label="技术条件组合" value={manualLogic}
+                onChange={(event) => setManualLogic(event.target.value as "and" | "or")}>
+                <option value="and">全部满足（且）</option>
+                <option value="or">任意一条满足（或）</option>
+              </select>
+            </label>
+            {metaError ? (
+              <p className={styles.error} role="alert">
+                {metaError}
+              </p>
+            ) : null}
+
+            {editorNotice ? (
+              <p className={styles.notice} data-testid="screening-editor-notice">
+                {editorNotice}
+              </p>
+            ) : null}
+
+            <div className={styles.rows}>
+              {drafts.map((draft, index) => {
+                const definition = fieldByName.get(draft.field);
+                const allowedOperators = definition ? manualOperators(definition) : [];
+                const isRange = draft.operator === "between";
+                const isCross = isCrossOperator(draft.operator);
+                const isConsecutive = isConsecutiveOperator(draft.operator);
+                const needsValue = !NO_VALUE_OPERATORS.has(draft.operator);
+
+                return (
+                  <div key={draft.id} className={styles.row}>
+                    <span className={styles.rowIndex}>{index + 1}</span>
+
+                    <select
+                      className={`${styles.select} ${styles.fieldSelect}`}
+                      value={draft.field}
+                      onChange={(event) => changeField(draft.id, event.target.value)}
+                      aria-label={`条件 ${index + 1} 字段`}
+                    >
+                      {!selectableFields.some((field) => field.name === draft.field) ? (
+                        <option value={draft.field} disabled>原条件暂不可用，请更换</option>
+                      ) : null}
+                      {selectableFields.map((field) => (
+                        <option key={field.name} value={field.name}>
+                          {field.label}
+                        </option>
+                      ))}
+                    </select>
+
+                    <select
+                      className={`${styles.select} ${styles.opSelect}`}
+                      value={draft.operator}
+                      onChange={(event) => updateDraft(
+                        draft.id, changeDraftOperator(draft, event.target.value),
+                      )}
+                      aria-label={`条件 ${index + 1} 比较符`}
+                    >
+                      {!allowedOperators.includes(draft.operator) ? (
+                        <option value={draft.operator} disabled>原关系请重新选择</option>
+                      ) : null}
+                      {allowedOperators.map((operator) => (
+                        <option key={operator} value={operator}>
+                          {operatorLabel(operator)}
+                        </option>
+                      ))}
+                    </select>
+
+                    {supportsFieldComparison(draft) ? (
+                      <select
+                        className={styles.select}
+                        aria-label={`条件 ${index + 1} 比较对象类型`}
+                        value={draft.valueKind ?? "number"}
+                        onChange={(event) => updateDraft(draft.id, {
+                          valueKind: event.target.value === "field" ? "field" : undefined,
+                          value: event.target.value === "field" ? crossReferenceOptions(draft.field)[0] ?? "" : "",
+                        })}
+                      >
+                        <option value="number">数值</option>
+                        <option value="field">另一条均线</option>
+                      </select>
+                    ) : null}
+
+                    {isCross || isConsecutive || (supportsFieldComparison(draft) && draft.valueKind === "field") ? (
+                      <select
+                        className={`${styles.select} ${styles.valueInput}`}
+                        value={draft.value}
+                        onChange={(event) => updateDraft(draft.id, { value: event.target.value })}
+                        aria-label={`条件 ${index + 1} 比较对象`}
+                      >
+                        <option value="" disabled>选择比较对象</option>
+                        {(isCross || isConsecutive ? crossReferenceOptions(draft.field, draft.operator) : [...MA_FIELDS]).map((name) => (
+                          <option key={name} value={name}>{fieldByName.get(name)?.label ?? name.toUpperCase()}</option>
+                        ))}
+                      </select>
+                    ) : draft.field === "macd_signal" ? (
+                      <select
+                        className={`${styles.select} ${styles.valueInput}`}
+                        value={draft.value}
+                        onChange={(event) => updateDraft(draft.id, { value: event.target.value })}
+                        aria-label={`条件 ${index + 1} MACD 事件`}
+                      >
+                        <option value="" disabled>选择 MACD 事件</option>
+                        <option value="golden_cross">{TECHNICAL_LABELS.golden_cross}</option>
+                        <option value="death_cross">{TECHNICAL_LABELS.death_cross}</option>
+                        <option value="none">最新日未交叉</option>
+                      </select>
+                    ) : needsValue && definition?.allowed_values.length ? (
+                      <select
+                        className={`${styles.select} ${styles.valueInput}`}
+                        value={draft.value}
+                        onChange={(event) => updateDraft(draft.id, { value: event.target.value })}
+                        aria-label={`条件 ${index + 1} 状态`}
+                      >
+                        <option value="" disabled>选择状态</option>
+                        {definition.allowed_values.map((value) => (
+                          <option key={value} value={value}>{TECHNICAL_LABELS[value] ?? value}</option>
+                        ))}
+                      </select>
+                    ) : needsValue ? (
+                      <input
+                        className={`${styles.input} ${styles.valueInput}`}
+                        value={draft.value}
+                        onChange={(event) => updateDraft(draft.id, { value: event.target.value })}
+                        aria-label={`条件 ${index + 1} 数值`}
+                        placeholder="数值"
+                      />
+                    ) : null}
+
+                    {isConsecutive ? (
+                      <label className={styles.inlineField}>
+                        <span className={styles.inlineLabel}>连续</span>
+                        <input
+                          className={`${styles.input} ${styles.windowInput}`}
+                          type="number" min={1} max={MAX_LOOKBACK_DAYS} step={1} required
+                          value={draft.consecutiveDays ?? "3"}
+                          onChange={(event) => updateDraft(draft.id, { consecutiveDays: event.target.value })}
+                          aria-label={`条件 ${index + 1} 连续有效交易日数`}
+                        />
+                        <span className={styles.inlineLabel}>个有效交易日均满足</span>
+                      </label>
+                    ) : null}
+                    {supportsCrossWindow(draft) && meta?.crossing_window_max_days ? (
+                      <label className={styles.inlineField}>
+                        <span className={styles.inlineLabel}>最近</span>
+                        <input
+                          className={`${styles.input} ${styles.windowInput}`}
+                          type="number" min={1} max={MAX_LOOKBACK_DAYS} step={1} required
+                          value={draft.lookbackDays ?? "1"}
+                          onChange={(event) => updateDraft(draft.id, { lookbackDays: event.target.value })}
+                          aria-label={`条件 ${index + 1} 最近有效交易日数`}
+                        />
+                        <span className={styles.inlineLabel}>个交易日</span>
+                      </label>
+                    ) : supportsCrossWindow(draft) ? (
+                      <span className={styles.hint}>最新有效交易日（多日窗口暂不可用）</span>
+                    ) : null}
+
+                    {isRange ? (
+                      <>
+                        <span className={styles.rangeSep}>至</span>
+                        <input
+                          className={`${styles.input} ${styles.valueInput}`}
+                          value={draft.value2}
+                          onChange={(event) => updateDraft(draft.id, { value2: event.target.value })}
+                          aria-label={`条件 ${index + 1} 上界`}
+                          placeholder="上限"
+                        />
+                      </>
+                    ) : null}
+
+                    {definition && !definition.executable ? (
+                      <span className={styles.hint}>当前阶段不可执行</span>
+                    ) : null}
+
+                    <button
+                      type="button"
+                      className={styles.iconButton}
+                      onClick={() => removeDraft(draft.id)}
+                      aria-label={`删除条件 ${index + 1}`}
+                    >
+                      ×
+                    </button>
+                  </div>
+                );
+              })}
+            </div>
+
+            {manualError ? (
+              <p className={styles.error} role="alert" data-testid="screening-window-error">
+                {manualError}
+              </p>
+            ) : null}
+            <div className={styles.actions}>
+              <button type="button" className={styles.button} onClick={addDraft}>
+                + 添加条件
+              </button>
+              <button
+                type="button"
+                className={`${styles.button} ${styles.primary}`}
+                onClick={() => void handleRunDrafts()}
+                disabled={busy || !!manualError || !meta}
+                data-testid="screening-run-drafts"
+              >
+                <span>
+                  {flow.status === "running"
+                    ? "筛选中…"
+                    : result
+                      ? "重新筛选"
+                      : "开始筛选"}
+                </span>
+              </button>
+            </div>
+
+            <p className={styles.note}>
+              市场板块限定筛选范围，技术条件按所选的“且 / 或”组合。上穿 / 下穿表示发生交叉，窗口内任一天发生即命中。
+              “今日”指各股票最新有效行情日；最近 N 个交易日按该股票实际日 K 线计算，最多 20 日。
+              部分日期无法判断时会提示指标不全，不能据此确认不符合条件。
+            </p>
+          </div>
+        ) : null}
+      </section>
+
+        {flow.error ? (
+          <div className={styles.error} role="alert" data-testid="screening-flow-error">
+            <p className={styles.errorTitle}>{flow.error}</p>
+            {flow.errorDetail ? <p className={styles.errorDetail}>{flow.errorDetail}</p> : null}
+            {flow.issues.length > 0 ? (
+              <ul className={styles.errorList}>
+                {flow.issues.map((issue) => (
+                  <li key={`${issue.path}-${issue.code}`}>
+                    {issue.path ? `[${issue.path}] ` : ""}
+                    {issue.message}
+                  </li>
+                ))}
+              </ul>
+            ) : null}
+            <button
+              type="button"
+              className={styles.linkButton}
+              onClick={() => dispatch({ type: "dismiss_error" })}
+            >
+              知道了
+            </button>
+          </div>
+        ) : null}
+
+      <details className={styles.disclosure}>
+        <summary className={styles.disclosureSummary}>用一句话描述条件（AI 辅助）</summary>
       <section className={styles.hero}>
         <div className={styles.heroHead}>
           <h2 className={styles.heroTitle}>你想找什么样的股票？</h2>
@@ -610,48 +900,21 @@ export function ScreeningBuilder() {
           >
             <span>{flow.status === "parsing" ? "正在理解你的条件…" : "解析筛选条件"}</span>
           </button>
-
           <label className={styles.inlineField}>
-            <span className={styles.inlineLabel}>股票池</span>
-            <select
-              className={`${styles.select} ${styles.universeSelect}`}
-              value={universe}
-              onChange={(event) => setUniverse(event.target.value)}
-              aria-label="股票池"
-            >
+            <span className={styles.inlineLabel}>AI 筛选范围</span>
+            <select className={styles.select} value={universe} aria-label="AI 筛选股票池"
+              onChange={(event) => setUniverse(event.target.value)}>
               {SELECTABLE_UNIVERSES.map((name) => (
-                <option key={name} value={name}>
-                  {UNIVERSE_LABELS[name]}
-                </option>
+                <option key={name} value={name}>{UNIVERSE_LABELS[name]}</option>
               ))}
             </select>
           </label>
         </div>
 
-        {flow.error ? (
-          <div className={styles.error} role="alert" data-testid="screening-flow-error">
-            <p className={styles.errorTitle}>{flow.error}</p>
-            {flow.errorDetail ? <p className={styles.errorDetail}>{flow.errorDetail}</p> : null}
-            {flow.issues.length > 0 ? (
-              <ul className={styles.errorList}>
-                {flow.issues.map((issue) => (
-                  <li key={`${issue.path}-${issue.code}`}>
-                    {issue.path ? `[${issue.path}] ` : ""}
-                    {issue.message}
-                  </li>
-                ))}
-              </ul>
-            ) : null}
-            <button
-              type="button"
-              className={styles.linkButton}
-              onClick={() => dispatch({ type: "dismiss_error" })}
-            >
-              知道了
-            </button>
-          </div>
-        ) : null}
+
       </section>
+
+      </details>
 
       {/* ============================================ 2. AI 理解区 */}
       {parsed ? (
@@ -998,6 +1261,17 @@ export function ScreeningBuilder() {
             ))}
           </dl>
 
+          <div className={styles.actions}>
+            <button type="button" className={styles.button} data-testid="screening-copy-codes"
+              disabled={copying || busy || !sortedTable?.rows.length}
+              onClick={() => void handleCopyCodes()}>
+              复制代码
+            </button>
+            <span role="status" aria-live="polite" data-testid="screening-copy-notice">
+              {copyNotice?.forResult === result ? copyNotice.message : ""}
+            </span>
+          </div>
+
           {result.truncated ? (
             <p className={styles.note}>
               命中的股票超过单次返回上限，本次只列出前 {result.returned_count} 只。
@@ -1021,6 +1295,8 @@ export function ScreeningBuilder() {
                         return (
                           <th
                             key={column.path}
+                            data-lookback-days={result.normalized_rule
+                              ? leafAtPath(result.normalized_rule, column.path)?.lookback_days : undefined}
                             className={`${styles.valueColumn} ${
                               active ? styles.sortHeaderActive : ""
                             }`}
@@ -1098,7 +1374,7 @@ export function ScreeningBuilder() {
                 </table>
               </div>
               <p className={styles.tableLegend}>
-                表头就是筛选条件（与上方「AI 理解的筛选条件」一一对应），
+                表头就是本次执行的筛选条件，
                 单元格是系统算出的实际值。{`${NO_DATA_TEXT} 表示该标的没有这个值，缺失部分按不满足处理。`}
                 行情日为各股票最新有效行情日；最近 N 日包含该日，按有效 K 线逐日与前一根比较，停牌股票日期可能不同。
                 {sortablePaths.size > 0
@@ -1201,182 +1477,7 @@ export function ScreeningBuilder() {
         </section>
       ) : null}
 
-      {/* ============================================ 4. 条件编辑器（默认收起） */}
-      <section className={styles.editor} data-testid="screening-editor" ref={editorRef}>
-        <button
-          type="button"
-          className={styles.editorToggle}
-          onClick={() => setEditorOpen((open) => !open)}
-          aria-expanded={editorOpen}
-        >
-          <span>{editorOpen ? "收起条件编辑器" : "手动调整条件（可选）"}</span>
-          <span className={styles.editorToggleMark}>{editorOpen ? "−" : "+"}</span>
-        </button>
 
-        {editorOpen ? (
-          <div className={styles.editorBody}>
-            {metaError ? (
-              <p className={styles.error} role="alert">
-                {metaError}
-              </p>
-            ) : null}
-
-            {editorNotice ? (
-              <p className={styles.notice} data-testid="screening-editor-notice">
-                {editorNotice}
-              </p>
-            ) : null}
-
-            <div className={styles.rows}>
-              {drafts.map((draft, index) => {
-                const definition = fieldByName.get(draft.field);
-                const allowedOperators = definition?.operators ?? [];
-                const isRange = draft.operator === "between";
-                const isCross = isCrossOperator(draft.operator);
-                const needsValue = !NO_VALUE_OPERATORS.has(draft.operator);
-
-                return (
-                  <div key={draft.id} className={styles.row}>
-                    <span className={styles.rowIndex}>{index + 1}</span>
-
-                    <select
-                      className={`${styles.select} ${styles.fieldSelect}`}
-                      value={draft.field}
-                      onChange={(event) => changeField(draft.id, event.target.value)}
-                      aria-label={`条件 ${index + 1} 字段`}
-                    >
-                      {fields.map((field) => (
-                        <option key={field.name} value={field.name}>
-                          {field.label}
-                          {field.executable ? "" : "（当前不可执行）"}
-                        </option>
-                      ))}
-                    </select>
-
-                    <select
-                      className={`${styles.select} ${styles.opSelect}`}
-                      value={draft.operator}
-                      onChange={(event) => updateDraft(
-                        draft.id, changeDraftOperator(draft, event.target.value),
-                      )}
-                      aria-label={`条件 ${index + 1} 比较符`}
-                    >
-                      {allowedOperators.map((operator) => (
-                        <option key={operator} value={operator}>
-                          {operatorLabel(operator)}
-                        </option>
-                      ))}
-                    </select>
-
-                    {isCross ? (
-                      <select
-                        className={`${styles.select} ${styles.valueInput}`}
-                        value={draft.value}
-                        onChange={(event) => updateDraft(draft.id, { value: event.target.value })}
-                        aria-label={`条件 ${index + 1} 另一条均线`}
-                      >
-                        <option value="" disabled>选择另一条均线</option>
-                        {crossReferenceOptions(draft.field).map((name) => (
-                          <option key={name} value={name}>{name.toUpperCase()}</option>
-                        ))}
-                      </select>
-                    ) : draft.field === "macd_signal" ? (
-                      <select
-                        className={`${styles.select} ${styles.valueInput}`}
-                        value={draft.value}
-                        onChange={(event) => updateDraft(draft.id, { value: event.target.value })}
-                        aria-label={`条件 ${index + 1} MACD 事件`}
-                      >
-                        <option value="" disabled>选择 MACD 事件</option>
-                        <option value="golden_cross">DIF 上穿 DEA（金叉）</option>
-                        <option value="death_cross">DIF 下穿 DEA（死叉）</option>
-                        <option value="none">最新日未交叉</option>
-                      </select>
-                    ) : needsValue ? (
-                      <input
-                        className={`${styles.input} ${styles.valueInput}`}
-                        value={draft.value}
-                        onChange={(event) => updateDraft(draft.id, { value: event.target.value })}
-                        aria-label={`条件 ${index + 1} 数值`}
-                        placeholder="数值"
-                      />
-                    ) : null}
-
-                    {supportsCrossWindow(draft) && meta?.crossing_window_max_days ? (
-                      <label className={styles.hint}>
-                        最近
-                        <input
-                          className={`${styles.input} ${styles.valueInput}`}
-                          type="number" min={1} max={MAX_LOOKBACK_DAYS} step={1}
-                          value={draft.lookbackDays ?? "1"}
-                          onChange={(event) => updateDraft(draft.id, { lookbackDays: event.target.value })}
-                          aria-label={`条件 ${index + 1} 最近有效交易日数`}
-                        />
-                        个有效交易日
-                      </label>
-                    ) : supportsCrossWindow(draft) ? (
-                      <span className={styles.hint}>最新有效交易日（多日窗口暂不可用）</span>
-                    ) : null}
-
-                    {isRange ? (
-                      <>
-                        <span className={styles.rangeSep}>至</span>
-                        <input
-                          className={`${styles.input} ${styles.valueInput}`}
-                          value={draft.value2}
-                          onChange={(event) => updateDraft(draft.id, { value2: event.target.value })}
-                          aria-label={`条件 ${index + 1} 上界`}
-                          placeholder="上限"
-                        />
-                      </>
-                    ) : null}
-
-                    {definition && !definition.executable ? (
-                      <span className={styles.hint}>当前阶段不可执行</span>
-                    ) : null}
-
-                    <button
-                      type="button"
-                      className={styles.iconButton}
-                      onClick={() => removeDraft(draft.id)}
-                      aria-label={`删除条件 ${index + 1}`}
-                    >
-                      ×
-                    </button>
-                  </div>
-                );
-              })}
-            </div>
-
-            <div className={styles.actions}>
-              <button type="button" className={styles.button} onClick={addDraft}>
-                + 添加条件
-              </button>
-              <button
-                type="button"
-                className={`${styles.button} ${styles.primary}`}
-                onClick={() => void handleRunDrafts()}
-                disabled={busy}
-                data-testid="screening-run-drafts"
-              >
-                <span>
-                  {flow.status === "running"
-                    ? "筛选中…"
-                    : result
-                      ? "重新筛选"
-                      : "开始筛选"}
-                </span>
-              </button>
-            </div>
-
-            <p className={styles.note}>
-              这里的条件会直接执行，<strong>不经过模型</strong> —— 改个阈值不需要再让 AI 理解一遍。
-              上穿 / 下穿是交叉事件，最近 N 日包含各股票最新有效行情日；窗口内任一天发生即命中。
-              默认 1 日，上限 20 日。部分日期无法判断时仍提示数据不全；未发现事件且窗口不完整时为缺失，不能确认不符合。
-            </p>
-          </div>
-        ) : null}
-      </section>
     </div>
   );
 }

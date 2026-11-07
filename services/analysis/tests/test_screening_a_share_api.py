@@ -159,7 +159,7 @@ class TestTechnicalChainIsReal:
         body = response.json()
 
         assert body["universe"] == "a_share"
-        assert body["capabilities"] == ["market", "technical", "valuation"]
+        assert body["capabilities"] == ["identity", "market", "technical", "valuation"]
         assert counts(body) == {
             "universe_size": 56,
             "evaluated_count": 5,
@@ -542,7 +542,7 @@ class TestCapabilityGate:
             body = run(client, rule(cond("pe", "<=", 30), cond("ma20", ">", 0)))
 
         assert body["matched_count"] == 1
-        assert body["capabilities"] == ["market", "technical", "valuation"]
+        assert body["capabilities"] == ["identity", "market", "technical", "valuation"]
 
     def test_only_valuation_condition_uses_valuation_provider_only(self) -> None:
         """纯估值条件只触发估值请求；行情 / 财务源不应该被打扰。
@@ -1282,7 +1282,7 @@ class TestMarketDataSourceDisclosure:
             "/screening/run", json={"universe": "a_share", **rule(cond("change_pct", ">", 1))}
         ).json()
 
-        assert body["capabilities"] == ["market", "technical", "valuation"]
+        assert body["capabilities"] == ["identity", "market", "technical", "valuation"]
 
     def test_local_seed_market_source_is_not_live(self, quotes_client: TestClient) -> None:
         body = quotes_client.post(

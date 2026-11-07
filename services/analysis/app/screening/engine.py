@@ -33,12 +33,13 @@ from __future__ import annotations
 from collections.abc import Sequence
 
 from app.domain.stock import Market
-from app.screening.domain.operators import CROSS_OPERATORS, Operator
+from app.screening.domain.operators import CONSECUTIVE_OPERATORS, CROSS_OPERATORS, Operator
 from app.screening.domain.rules import (
     Condition,
     ConditionGroup,
     LogicOperator,
     RuleNode,
+    consecutive_value_key,
     event_value_key,
     field_reference_name,
     is_cross_event,
@@ -160,7 +161,9 @@ class ScreeningEngine:
         self, condition: Condition, target: ScreeningTarget
     ) -> ConditionOutcome:
         actual = target.value_of(condition.field)
-        if is_cross_event(condition):
+        if condition.operator in CONSECUTIVE_OPERATORS:
+            actual = target.value_of(consecutive_value_key(condition))
+        elif is_cross_event(condition):
             reference = field_reference_name(condition.value)
             actual = (
                 target.value_of(event_value_key(condition))
@@ -192,7 +195,7 @@ class ScreeningEngine:
         if actual is None:
             return False
 
-        if operator in CROSS_OPERATORS:
+        if operator in CROSS_OPERATORS | CONSECUTIVE_OPERATORS:
             return actual == operator.value
 
         # 状态类 operator（rising / falling / stable）：这类写法不带 value，

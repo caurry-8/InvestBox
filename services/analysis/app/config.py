@@ -71,6 +71,10 @@ class Settings(BaseSettings):
     #: SQLite 数据库文件路径。留空 → 使用 `INVESTBOX_DB_PATH` 环境变量或
     #: `<仓库根>/database/investbox.db`。**仅 `stock_provider=sqlite` 时生效**。
     sqlite_path: str = ""
+    #: Desktop/portable runtime can read an existing database without initialization writes.
+    sqlite_read_only: bool = False
+    # Desktop technical screening needs stocks + daily, without a daily_basic permission dependency.
+    desktop_daily_only: bool = False
 
     # ---------------------------------------------------------- 数据同步（限频）
     # Tushare 的频次限制是**按接口**给的，121 积分账号尤其紧：

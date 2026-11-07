@@ -1,0 +1,9 @@
+# 兜底：确保本轮实验的凭据绝不进入 Git
+#（仓库根 .gitignore 的 `.env` 规则已覆盖，这里再明确一次）
+.env
+.env.*
+!.env.example
+*.token
+*.key
+__pycache__/
+*.pyc

@@ -46,8 +46,9 @@ describe("交叉事件窗口", () => {
     assert.equal(supportsCrossWindow({ ...cross, operator: ">", value: "5" }), false);
   });
 
-  it("收盘价只能引用四条均线，保留普通数值比较", () => {
-    assert.deepEqual(crossReferenceOptions("close"), [...MA_FIELDS]);
+  it("收盘价只能引用五条均线，保留普通数值比较", () => {
+    assert.deepEqual(crossReferenceOptions("close"), [...MA_FIELDS, "bbi"]);
+    assert.deepEqual(crossReferenceOptions("close", "crosses_below"), [...MA_FIELDS]);
     const rule = buildRule([
       { ...cross, field: "close", value: "ma60", lookbackDays: "5" },
       { ...cross, field: "close", operator: ">", value: "5", lookbackDays: "5" },

@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from collections import Counter
 from collections.abc import Sequence
 from datetime import date
 
@@ -35,6 +36,10 @@ from app.storage.repository import DailyQuoteRepository
 logger = logging.getLogger(__name__)
 
 DATA_SOURCE_NAME = "sqlite-quotes"
+
+# 仅用于批量行情连接。SQLite 按需映射已有文件页，不预分配同等大小的堆内存；
+# 上限控制虚拟地址范围，平台禁用 mmap 时 SQLite 自动沿用普通分页读取。
+_BULK_MMAP_BYTES = 512 * 1024 * 1024
 
 
 class SqliteQuoteProvider(QuoteProvider):
@@ -98,10 +103,18 @@ class SqliteQuoteProvider(QuoteProvider):
             self._authenticated = True
             self._last_error = None
 
-        return {
-            symbol: _to_quotes_for_symbol(ts_code, rows_by_ts_code.get(ts_code, ()), days)
-            for symbol, ts_code in ts_codes.items()
-        }
+        quotes_by_symbol: dict[str, list[DailyQuote]] = {}
+        remaining = Counter(ts_codes.values())
+        for symbol, ts_code in ts_codes.items():
+            quotes_by_symbol[symbol] = _to_quotes_for_symbol(
+                ts_code, rows_by_ts_code.get(ts_code, ()), days
+            )
+            remaining[ts_code] -= 1
+            if not remaining[ts_code]:
+                # 转换完成即释放原始行，避免 NXX 全历史的元组和行情对象同时
+                # 常驻；同一代码的多个别名仍分别构造，保持返回列表互不影响。
+                rows_by_ts_code.pop(ts_code, None)
+        return quotes_by_symbol
 
     def _read_quotes(
         self,
@@ -131,6 +144,10 @@ class SqliteQuoteProvider(QuoteProvider):
         """
         self._database.initialize()
         with self._database.connect() as conn:
+            # 大历史库按股票索引读取时会反复淘汰默认的小页缓存。连接级 mmap
+            # 避免这部分重复页搬运，不改变 SQL、快照、WAL 或有效行情窗口语义。
+            # 必须在创建查询游标之前设置；不写数据库，也不影响其他连接。
+            conn.query_one(f"PRAGMA mmap_size={_BULK_MMAP_BYTES}")
             repository = DailyQuoteRepository(conn)
             return {
                 ts_code: repository.list_rows_for_symbol(

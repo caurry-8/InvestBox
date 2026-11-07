@@ -71,7 +71,7 @@ def list_sync_states(database: Database) -> list[dict[str, Any]]:
     return [_state_dict(row) for row in rows]
 
 
-def build_data_status(database: Database) -> DataStatus:
+def build_data_status(database: Database, *, require_daily_basic: bool = True) -> DataStatus:
     """构造一个完整的数据状态快照。"""
     database.initialize()
     with database.connect() as conn:
@@ -88,6 +88,8 @@ def build_data_status(database: Database) -> DataStatus:
         latest_basic = DailyBasicRepository(conn).latest_trade_date()
         candidates = [v for v in (latest_quotes, latest_basic) if v]
         latest_trade_date = max(candidates) if candidates else None
+        if not require_daily_basic:
+            latest_trade_date = latest_quotes
 
         states = [_state_dict(row) for row in SyncStateRepository(conn).list_all()]
         recent = [
@@ -106,7 +108,11 @@ def build_data_status(database: Database) -> DataStatus:
             for rec in SyncRecordRepository(conn).list_recent(limit=10)
         ]
 
-    is_ready = stock_count > 0 and counts["daily_quotes"] > 0 and counts["daily_basic"] > 0
+    is_ready = (
+        stock_count > 0
+        and counts["daily_quotes"] > 0
+        and (not require_daily_basic or counts["daily_basic"] > 0)
+    )
     reason: str | None = None
     if not is_ready:
         missing = []
@@ -114,7 +120,7 @@ def build_data_status(database: Database) -> DataStatus:
             missing.append("股票列表")
         if counts["daily_quotes"] == 0:
             missing.append("日线行情")
-        if counts["daily_basic"] == 0:
+        if require_daily_basic and counts["daily_basic"] == 0:
             missing.append("每日指标")
         reason = (
             "尚未同步：" + "、".join(missing) + "。请先执行 `python -m app.sync.cli bootstrap`。"

@@ -35,7 +35,7 @@ logger = logging.getLogger(__name__)
 DEFAULT_DB_RELATIVE_PATH: Final[str] = "database/investbox.db"
 
 
-def default_database_path() -> Path:
+def default_database_path(*, create_directory: bool = True) -> Path:
     """返回默认数据库文件的绝对路径。
 
     - 若 `INVESTBOX_DB_PATH` 环境变量已设置，使用它；
@@ -53,7 +53,8 @@ def default_database_path() -> Path:
         repo_root = Path(__file__).resolve().parents[5]
         path = (repo_root / DEFAULT_DB_RELATIVE_PATH).resolve()
 
-    path.parent.mkdir(parents=True, exist_ok=True)
+    if create_directory:
+        path.parent.mkdir(parents=True, exist_ok=True)
     return path
 
 
@@ -216,8 +217,9 @@ class Database:
     Repository 内部假设已经 `initialize()` 过。
     """
 
-    def __init__(self, path: Path | None = None) -> None:
-        self._path = path or default_database_path()
+    def __init__(self, path: Path | None = None, *, read_only: bool = False) -> None:
+        self._path = path or default_database_path(create_directory=not read_only)
+        self._read_only = read_only
         # 种子连接：仅用于 initialize 时的 DDL 串行执行；不参与业务读写
         self._seed: sqlite3.Connection | None = None
         self._initialized = False
@@ -237,6 +239,21 @@ class Database:
         """创建数据库文件（如不存在）并应用 schema。幂等。"""
         with self._lock:
             if self._initialized:
+                return
+
+            if self._read_only:
+                connection = self._open_read_only()
+                try:
+                    version = connection.execute(
+                        "SELECT value FROM schema_meta WHERE key='schema_version'"
+                    ).fetchone()
+                    if version is None or version[0] != str(SCHEMA_VERSION):
+                        raise sqlite3.DatabaseError(
+                            "SQLite schema version mismatch in read-only mode"
+                        )
+                    self._initialized = True
+                finally:
+                    connection.close()
                 return
 
             self._path.parent.mkdir(parents=True, exist_ok=True)
@@ -282,10 +299,22 @@ class Database:
 
         # check_same_thread=False 让 Repository 可以在 `asyncio.to_thread` 内自由使用；
         # SQLite 在这种模式下本身是线程安全的（每个连接独立），只要不跨连接共享游标。
-        connection = sqlite3.connect(str(self._path), check_same_thread=False)
-        _apply_pragmas(connection)
+        if self._read_only:
+            connection = self._open_read_only()
+        else:
+            connection = sqlite3.connect(str(self._path), check_same_thread=False)
+            _apply_pragmas(connection)
         connection.row_factory = sqlite3.Row
         return DatabaseConnection(connection)
+
+    def _open_read_only(self) -> sqlite3.Connection:
+        connection = sqlite3.connect(
+            self._path.resolve().as_uri() + "?mode=ro", uri=True, check_same_thread=False
+        )
+        connection.execute("PRAGMA query_only=ON")
+        connection.execute("PRAGMA busy_timeout=5000")
+        connection.execute("PRAGMA temp_store=MEMORY")
+        return connection
 
     def close(self) -> None:
         """释放种子连接（业务连接应该都已 close）。"""
@@ -293,7 +322,7 @@ class Database:
             if self._seed is not None:
                 self._seed.close()
                 self._seed = None
-                self._initialized = False
+            self._initialized = False
 
     def __enter__(self) -> Database:
         self.initialize()

@@ -68,6 +68,8 @@ class TargetInput(NamedTuple):
     valuations: ValuationMetrics | None = None
     #: 某个交易日的当日行情指标；None 表示数据源没有这只标的的行情指标
     market: MarketMetrics | None = None
+    #: 仅 NXX 使用完整有效历史；quotes 保持其他技术指标原有的尾部读取范围
+    nxx_history: Sequence[DailyQuote] | None = None
 
 
 def build_target(
@@ -78,6 +80,7 @@ def build_target(
     valuations: ValuationMetrics | None = None,
     markets: MarketMetrics | None = None,
     technical_conditions: tuple[Condition, ...] | None = None,
+    nxx_history: Sequence[DailyQuote] | None = None,
 ) -> ScreeningTarget:
     """组合出完整的筛选标的。
 
@@ -85,7 +88,9 @@ def build_target(
     也**不把缺失当成 0** —— 缺失就保持缺失，由执行器统一按
     「不满足且 `actual` 为 null」处理。
     """
-    target = build_technical_target(stock, quotes, conditions=technical_conditions)
+    target = build_technical_target(
+        stock, quotes, conditions=technical_conditions, nxx_history=nxx_history,
+    )
 
     financial_payload = financial_values(financials)
     valuation_payload = valuation_values(valuations)
@@ -120,6 +125,7 @@ def build_targets(
             valuations=item.valuations,
             markets=item.market,
             technical_conditions=technical_conditions,
+            nxx_history=item.nxx_history,
         )
         for item in inputs
     ]

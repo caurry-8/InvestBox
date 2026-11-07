@@ -291,6 +291,14 @@ export interface StockTechnicalMetrics {
   price_basis: string;
   ma20: number | null;
   ma60: number | null;
+  /** 新版指标快照增加；旧服务返回时可省略。 */
+  ma120?: number | null;
+  nxx_decision?: number | null;
+  nxx_bull?: number | null;
+  bbi?: number | null;
+  expma12?: number | null;
+  expma50?: number | null;
+  ma120_trend?: "rising" | "falling" | "stable" | null;
   ma20_trend: "rising" | "falling" | "stable" | null;
   ma60_trend: "rising" | "falling" | "stable" | null;
   /** MACD 柱 = 2 × (DIF − DEA) */
@@ -380,7 +388,7 @@ export interface ApiErrorBody {
  */
 
 /** 可用股票池。 */
-export type ScreeningUniverseName = "mock" | "a_share";
+export type ScreeningUniverseName = "mock" | "a_share" | "a_share_all";
 
 /**
  * 股票池的数据能力。
@@ -390,7 +398,7 @@ export type ScreeningUniverseName = "mock" | "a_share";
  * 用某个股票池不具备的能力筛选，会在执行前返回
  * `UNSUPPORTED_DATA_CAPABILITY`，而不是静默返回「0 只符合」。
  */
-export type ScreeningUniverseCapability = "financial" | "valuation" | "technical";
+export type ScreeningUniverseCapability = "financial" | "valuation" | "technical" | "market" | "identity";
 
 /** 单个股票池的说明。 */
 export interface ScreeningUniverseInfo {
@@ -415,10 +423,10 @@ export type ScreeningDataStatus = "evaluated" | "insufficient" | "unavailable";
  */
 
 /** 字段类型。`trend` / `technical` 在 Phase 2A 只建立规则类型，不可执行。 */
-export type ScreeningFieldKind = "numeric" | "trend" | "technical";
+export type ScreeningFieldKind = "numeric" | "trend" | "technical" | "enum";
 
 /** 字段业务分类。 */
-export type ScreeningFieldCategory = "financial" | "valuation" | "market" | "trend" | "technical";
+export type ScreeningFieldCategory = "financial" | "valuation" | "market" | "trend" | "technical" | "identity";
 
 /** 字段定义。 */
 export interface ScreeningFieldDefinition {
@@ -489,6 +497,8 @@ export interface ScreeningConditionNode {
   value?: ScreeningConditionValue;
   /** 交叉事件最近 1-20 个有效交易日；缺省为 1。 */
   lookback_days?: number;
+  /** 连续状态末尾 1-20 根有效日线；缺省为 3，与交叉窗口独立。 */
+  consecutive_days?: number;
 }
 
 /** 逻辑组。顶层 `logic` 可省略（默认 and）。 */
@@ -672,7 +682,7 @@ export type ScreeningParseErrorCode =
  * 修改时必须与 Python 侧 `app/screening/universes` 的注册表同步
  * （跨语言常量无法自动共享）。
  */
-export const SCREENING_UNIVERSES = ["mock", "a_share"] as const;
+export const SCREENING_UNIVERSES = ["mock", "a_share", "a_share_all"] as const;
 
 /** 单次筛选最多返回多少只入选股票（与 Python 侧校验保持一致）。 */
 export const SCREENING_RUN_LIMIT_MAX = 200;

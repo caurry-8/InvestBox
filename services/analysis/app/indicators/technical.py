@@ -15,7 +15,7 @@ DailyQuote[]  →  compute_technical_metrics  →  TechnicalMetrics
 
 | 指标 | 参数 |
 | --- | --- |
-| MA | 5 / 10 / 20 / 60 日简单移动平均 |
+| MA | 5 / 10 / 20 / 60 / 120 日简单移动平均 |
 | MACD | fast 12 / slow 26 / signal 9 |
 | RSI | 14，Wilder 平滑 |
 | 成交量均线 | 20 日简单移动平均 |
@@ -29,7 +29,9 @@ from collections.abc import Sequence
 from itertools import pairwise
 
 from app.domain.quote import DailyQuote
+from app.indicators.family import FAMILY_FIELDS, NXX_FIELDS, family_series
 from app.indicators.models import (
+    ConsecutiveWindow,
     CrossingWindow,
     IndicatorInputError,
     MacdSignal,
@@ -56,6 +58,7 @@ __all__ = [
     "MACD_SLOW_PERIOD",
     "MA20_PERIOD",
     "MA60_PERIOD",
+    "MA120_PERIOD",
     "RSI_PERIOD",
     "VOLUME_MA_PERIOD",
     "compute_technical_metrics",
@@ -66,6 +69,7 @@ __all__ = [
 
 MA20_PERIOD = 20
 MA60_PERIOD = 60
+MA120_PERIOD = 120
 MACD_FAST_PERIOD = 12
 MACD_SLOW_PERIOD = 26
 MACD_SIGNAL_PERIOD = 9
@@ -158,6 +162,8 @@ def compute_technical_metrics(
     quotes: Sequence[DailyQuote], *,
     required_fields: frozenset[str] | None = None,
     crossing_windows: tuple[CrossingWindow, ...] = (),
+    consecutive_windows: tuple[ConsecutiveWindow, ...] = (),
+    nxx_history: Sequence[DailyQuote] | None = None,
 ) -> TechnicalMetrics:
     """计算最新交易日上的技术指标快照。
 
@@ -169,8 +175,12 @@ def compute_technical_metrics(
     volumes = [bar.volume for bar in bars]
     def needs(name: str) -> bool:
         return required_fields is None or name in required_fields
-    window_fields = {name for request in crossing_windows for name in (request.left, request.right)}
-    tail_count = max((request.days + 1 for request in crossing_windows), default=2)
+    window_fields = {
+        name for request in (*crossing_windows, *consecutive_windows)
+        for name in (request.left, request.right)
+    }
+    tail_count = max([2, *(request.days + 1 for request in crossing_windows),
+                      *(request.days for request in consecutive_windows)])
 
     # 输出是**最新交易日上的快照**（标量），所以 SMA 只需要末尾两个位置：
     # `last_defined` 读最后一个值、`trend_of` 读最后两个。结果与
@@ -178,12 +188,24 @@ def compute_technical_metrics(
     # 只是前面那些位置没有被算出来。
     ma_tails = {
         f"ma{period}": simple_moving_average_tail(closes, period, tail_count)
-        for period in (5, 10, MA20_PERIOD, MA60_PERIOD)
+        for period in (5, 10, MA20_PERIOD, MA60_PERIOD, MA120_PERIOD)
         if needs(f"ma{period}") or needs(f"ma{period}_trend")
         or f"ma{period}" in window_fields
     }
     ma20_tail = ma_tails.get("ma20", [])
     ma60_tail = ma_tails.get("ma60", [])
+    ma120_tail = ma_tails.get("ma120", [])
+    family_fields = FAMILY_FIELDS if required_fields is None else (
+        (required_fields | window_fields) & FAMILY_FIELDS
+    )
+    extras = family_series(
+        bars, family_fields if nxx_history is None else family_fields - NXX_FIELDS, tail_count,
+    )
+    if nxx_history is not None and family_fields & NXX_FIELDS:
+        history = prepare_quotes(nxx_history)
+        if (history[-1].symbol, history[-1].trade_date) != (bars[-1].symbol, bars[-1].trade_date):
+            raise IndicatorInputError("NXX 历史必须与当前行情属于同一股票并截至同一有效交易日。")
+        extras.update(family_series(history, family_fields & NXX_FIELDS, tail_count))
     ma_crosses = {
         f"_cross_{left}_{right}": detect_moving_average_cross(left_tail, right_tail)
         for left, left_tail in ma_tails.items()
@@ -194,6 +216,12 @@ def compute_technical_metrics(
         ma_crosses[f"_cross_close_{right}"] = detect_moving_average_cross(
             closes[-tail_count:], right_tail,
         )
+    all_tails = {**ma_tails, **extras}
+    for left, right in (("nxx_decision", "nxx_bull"), ("expma12", "expma50"), ("close", "bbi")):
+        if right in all_tails:
+            ma_crosses[f"_cross_{left}_{right}"] = detect_moving_average_cross(
+                closes[-tail_count:] if left == "close" else all_tails[left], all_tails[right],
+            )
     volume_ma_tail = simple_moving_average_tail(volumes, VOLUME_MA_PERIOD) if (
         needs("volume_ma20")
     ) else []
@@ -213,8 +241,8 @@ def compute_technical_metrics(
         if request.left == "macd_dif":
             events = [signal.value if signal is not None else None for signal in signals]
         else:
-            left = closes[-tail_count:] if request.left == "close" else ma_tails[request.left]
-            right = ma_tails[request.right]
+            left = closes[-tail_count:] if request.left == "close" else all_tails[request.left]
+            right = all_tails[request.right]
             events = [None] + [
                 detect_moving_average_cross(left[index - 1:index + 1], right[index - 1:index + 1])
                 for index in range(1, len(left))
@@ -222,6 +250,16 @@ def compute_technical_metrics(
         actual, complete = crossing_in_window(events, request.direction, request.days)
         ma_crosses[request.key] = actual
         ma_crosses[request.coverage_key] = "complete" if complete else None
+
+    for state_request in consecutive_windows:
+        left = (closes[-tail_count:] if state_request.left == "close"
+                else all_tails[state_request.left])
+        right = all_tails[state_request.right]
+        actual, complete = consecutive_in_window(
+            left, right, state_request.direction, state_request.days,
+        )
+        ma_crosses[state_request.key] = actual
+        ma_crosses[state_request.coverage_key] = "complete" if complete else None
 
     latest = bars[-1]
 
@@ -236,6 +274,9 @@ def compute_technical_metrics(
         ma_crosses=ma_crosses,
         ma20=last_defined(ma20_tail),
         ma60=last_defined(ma60_tail),
+        ma120=last_defined(ma120_tail),
+        ma120_trend=trend_of(ma120_tail),
+        **{name: last_defined(extras.get(name, [])) for name in FAMILY_FIELDS},
         ma20_trend=trend_of(ma20_tail),
         ma60_trend=trend_of(ma60_tail),
         macd=macd_histogram,
@@ -246,6 +287,21 @@ def compute_technical_metrics(
         volume=latest.volume,
         volume_ma20=last_defined(volume_ma_tail),
     )
+
+
+def consecutive_in_window(
+    left: Sequence[float | None], right: Sequence[float | None], direction: str, days: int,
+) -> tuple[str | None, bool]:
+    """连续 N 根都严格满足；缺失任何指标即沿用指标不足语义。"""
+    if len(left) < days or len(right) < days:
+        return None, False
+    pairs = list(zip(left[-days:], right[-days:], strict=True))
+    if any(a is None or b is None for a, b in pairs):
+        return None, False
+    above = direction == "consecutive_above"
+    matched = all((a > b if above else a < b) for a, b in pairs
+                  if a is not None and b is not None)
+    return (direction if matched else "not_satisfied"), True
 
 
 def crossing_in_window(
